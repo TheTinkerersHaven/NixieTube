@@ -101,16 +101,19 @@ class PoTokenMinter {
   }) async {
     if (visitorData.isEmpty) return null;
     try {
-      final session = await _ensure(videoId, visitorData, cookie);
-      final player = await _generate(session, visitorData);
-      final video = await _generate(session, videoId);
-      if (player.isEmpty || video.isEmpty) return null;
-      _log.d('minted PO tokens for $videoId');
-      return PoTokenPair(
-        playerRequest: player,
-        streamingData: video,
-        expiresAt: session.expiresAt,
-      );
+      // A whole mint is bounded too: the watch page, the interpreter, the
+      // snapshot and two tokens each have their own timeout, and their sum
+      // used to sit in front of a resolve with no ceiling at all.
+      return await _mintWithin(
+        videoId,
+        visitorData,
+        cookie,
+      ).timeout(const Duration(seconds: 45));
+    } on TimeoutException {
+      _log.w('PO token mint timed out for $videoId');
+      _session = null;
+      _pending = null;
+      return null;
     } catch (error) {
       _log.w('PO token mint failed for $videoId: $error');
       _session = null;
@@ -119,10 +122,21 @@ class PoTokenMinter {
     }
   }
 
-  /// Drops the BotGuard session; the next mint builds a new one.
-  void invalidate() {
-    _session = null;
-    _pending = null;
+  Future<PoTokenPair?> _mintWithin(
+    String videoId,
+    String visitorData,
+    String? cookie,
+  ) async {
+    final session = await _ensure(videoId, visitorData, cookie);
+    final player = await _generate(session, visitorData);
+    final video = await _generate(session, videoId);
+    if (player.isEmpty || video.isEmpty) return null;
+    _log.d('minted PO tokens for $videoId');
+    return PoTokenPair(
+      playerRequest: player,
+      streamingData: video,
+      expiresAt: session.expiresAt,
+    );
   }
 
   Future<_Session> _ensure(

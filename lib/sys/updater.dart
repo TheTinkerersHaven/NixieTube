@@ -66,6 +66,15 @@ class Updater {
 
   final Dio _dio;
 
+  /// The install in flight, if any.
+  ///
+  /// The tray builds its own [Updater] and installs from its own menu, so a
+  /// guard in the UI cannot cover every path. Two installs would download
+  /// into the same temp file: the second truncates the first's download,
+  /// and a size check on the hole then passes on a file that will not
+  /// start. One install app-wide, with both callers sharing its result.
+  static Future<String?>? _installing;
+
   /// Test seam: the `.AppImage` file to replace instead of resolving it
   /// from the environment.
   final String? _appImagePathOverride;
@@ -165,7 +174,17 @@ class Updater {
   /// which the AppImage runtime sets. [Platform.executable] points at
   /// the *mounted* bundle (`/tmp/.mount_…/usr/bin/nixietube`), not the
   /// `.AppImage` file, so it cannot be used to find the file to replace.
-  Future<String?> applyUpdate(UpdateInfo info) async {
+  Future<String?> applyUpdate(UpdateInfo info) {
+    final running = _installing;
+    if (running != null) return running;
+    final future = _install(info);
+    _installing = future;
+    return future.whenComplete(() {
+      if (identical(_installing, future)) _installing = null;
+    });
+  }
+
+  Future<String?> _install(UpdateInfo info) async {
     final appImagePath = _appImagePathOverride ?? _appImagePath();
     if (appImagePath == null) {
       _log.w(
@@ -179,10 +198,23 @@ class Updater {
       _log.w('AppImage not found: $appImagePath');
       return null;
     }
-    final newFile = File('$appImagePath.new');
+    final newFile = File('$appImagePath.new.$pid');
 
     try {
       await newFile.parent.create(recursive: true);
+      // Leftovers of attempts that were killed mid-download: the name is
+      // per process, so only an explicit sweep finds the previous run's.
+      try {
+        final dir = newFile.parent;
+        await for (final entry in dir.list(followLinks: false)) {
+          if (entry is! File) continue;
+          if (!entry.path.startsWith('$appImagePath.new')) continue;
+          if (entry.path == newFile.path) continue;
+          try {
+            await entry.delete();
+          } catch (_) {}
+        }
+      } catch (_) {}
       if (await newFile.exists()) await newFile.delete();
       await _download(info.downloadUrl, newFile.path);
 
@@ -199,9 +231,16 @@ class Updater {
         return null;
       }
 
-      // Make the replacement executable.
+      // Make the replacement executable. `Process.run` does not throw on
+      // a non-zero exit, and renaming a file without the execute bit over
+      // a working AppImage leaves an app that cannot start again.
       if (Platform.isLinux) {
-        await Process.run('chmod', ['755', newFile.path]);
+        final chmod = await Process.run('chmod', ['755', newFile.path]);
+        if (chmod.exitCode != 0) {
+          _log.w('chmod 755 failed (${chmod.exitCode}); not replacing');
+          await newFile.delete();
+          return null;
+        }
       }
 
       // Atomic replace on the same filesystem. The running process

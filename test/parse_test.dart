@@ -414,6 +414,70 @@ void main() {
       final song = s.items.single as SongItem;
       expect(song.track.artists.map((a) => a.name), ['Plain Artist']);
     });
+
+    test('reads the more-items token of a song shelf', () {
+      // The shelf rows are responsive list items, and the token rides on a
+      // trailing continuationItemRenderer as a continuationCommand: the
+      // shape the home and Explore feeds use.
+      final shelf = {
+        'musicShelfRenderer': {
+          'title': {
+            'runs': [_run('Quick picks')],
+          },
+          'contents': [
+            {
+              'musicResponsiveListItemRenderer': {
+                'playlistItemData': {'videoId': 'QP1'},
+                'flexColumns': [
+                  _col([_run('Quick Song', videoId: 'QP1')]),
+                  _col([
+                    _run('Quick Artist', browseId: 'UCQP'),
+                    _run(' • 3:25'),
+                  ]),
+                ],
+              },
+            },
+            {
+              'continuationItemRenderer': {
+                'continuationEndpoint': {
+                  'continuationCommand': {'token': 'more-token'},
+                },
+              },
+            },
+          ],
+        },
+      };
+      final s = parseShelf(shelf)!;
+      expect(s.items, hasLength(1));
+      expect(s.continuation, 'more-token');
+    });
+
+    test('a shelf without a token offers no load more', () {
+      final shelf = {
+        'musicCarouselShelfRenderer': {
+          'header': {
+            'musicCarouselShelfBasicHeaderRenderer': {
+              'title': {
+                'runs': [_run('Listen again')],
+              },
+            },
+          },
+          'contents': [
+            {
+              'musicTwoRowItemRenderer': {
+                'title': {
+                  'runs': [_run('Quick Song')],
+                },
+                'navigationEndpoint': {
+                  'watchEndpoint': {'videoId': 'Q1'},
+                },
+              },
+            },
+          ],
+        },
+      };
+      expect(parseShelf(shelf)!.continuation, isNull);
+    });
   });
 
   group('buildPlaylist', () {
@@ -749,6 +813,26 @@ void main() {
       ];
       final ranked = rankSearchSongs(songs, 'xyzzy');
       expect(ranked.map((s) => s.track.videoId).toList(), ['a', 'b']);
+    });
+
+    test('view counts grouped the European way still count', () {
+      // YouTube writes the count with the viewer's separator: "1.234.567
+      // views" in German. Reading that as unparsable would drop the tie
+      // break and let the smaller recording win.
+      SongItem withViews(String id, String artist, String views) => SongItem(
+        Track(
+          videoId: id,
+          title: 'Kid Again',
+          artists: [ArtistRef(artist)],
+          durationSec: 200,
+          views: views,
+        ),
+      );
+      final ranked = rankSearchSongs([
+        withViews('small', 'Tribute Band', '9.999 views'),
+        withViews('big', 'Tribute Band', '1.234.567 views'),
+      ], 'kid again');
+      expect(ranked.first.track.videoId, 'big');
     });
   });
 

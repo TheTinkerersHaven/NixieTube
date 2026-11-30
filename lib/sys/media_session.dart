@@ -15,6 +15,7 @@
 // cover that job there.
 
 import 'dart:async';
+import 'dart:io' show File;
 
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/services.dart';
@@ -23,6 +24,7 @@ import '../core/models/models.dart';
 import '../core/player/player_controller.dart';
 import '../core/player/player_state.dart';
 import 'log.dart';
+import 'paths.dart';
 
 const _log = TaggedLog('media');
 
@@ -52,6 +54,10 @@ class PlaybackAudioHandler extends BaseAudioHandler {
   String _mediaKey = '';
   String _queueKey = '';
   String _playbackKey = '';
+
+  /// Whether the last mirrored state was playing, so a pause can be
+  /// noticed and [PlaybackAudioHandler._syncWakeLock] can act on it.
+  bool _wasPlaying = false;
 
   /// Position the last [playbackState] emission carried, and when it went
   /// out. The OS projects the live position from those two, so a later
@@ -123,7 +129,11 @@ class PlaybackAudioHandler extends BaseAudioHandler {
   /// was reopened before the process was reaped) the session picks up
   /// again on the next play.
   Future<void> closeForGood() async {
-    _controller.stop();
+    // Stop, but keep the saved queue and position: on a phone this is how
+    // the app is closed (the activity finishes, or the task is removed),
+    // and the next launch is meant to resume where it left off. Deleting
+    // the session here is why that never worked on Android.
+    _controller.stop(forgetSession: false);
     mediaItem.add(null);
     queue.add(const []);
     playbackState.add(
@@ -143,9 +153,14 @@ class PlaybackAudioHandler extends BaseAudioHandler {
     // --- now playing ---------------------------------------------------
     // Rebuilt only when the track, its length or its cover changes: the
     // 500ms position ticks must not re-send the artwork.
+    // Title, credits and album go in the key too: enrichment lands right
+    // after a track starts and can fill in an artist and album the row
+    // was missing, and the notification would otherwise keep showing the
+    // sparse ones for the whole song.
     final mediaKey = track == null
         ? ''
-        : '${track.videoId}|${s.durationMs}|${track.displayArtwork ?? ''}';
+        : '${track.videoId}|${s.durationMs}|${track.displayArtwork ?? ''}'
+              '|${track.title}|${track.artistNames()}|${track.album?.name ?? ''}';
     if (mediaKey != _mediaKey) {
       _mediaKey = mediaKey;
       mediaItem.add(track == null ? null : mediaItemFor(track, s.durationMs));
@@ -187,6 +202,36 @@ class PlaybackAudioHandler extends BaseAudioHandler {
     _sentAt = DateTime.now();
 
     playbackState.add(playbackStateFor(s, canRate: canRate));
+    _syncWakeLock(s.playing);
+  }
+
+  /// Drops the CPU wake lock a paused session would otherwise hold.
+  ///
+  /// audio_service acquires a `PARTIAL_WAKE_LOCK` when its foreground
+  /// service starts playing and releases it on pause only when
+  /// `androidStopForegroundOnPause` is set. That flag cannot be set here:
+  /// the plugin's README is explicit that stopping the foreground on
+  /// pause makes its own `startForegroundService` throw
+  /// `ForegroundServiceStartNotAllowedException` on Android 12+ when
+  /// playback resumes from the notification in the background. Keeping
+  /// the service and releasing the lock by hand keeps both: the
+  /// notification survives a pause, and a paused app lets the phone
+  /// suspend. Playback re-acquires the lock in the plugin's own
+  /// `enterPlayingState`.
+  void _syncWakeLock(bool playing) {
+    final wasPlaying = _wasPlaying;
+    _wasPlaying = playing;
+    if (!wasPlaying || playing) return;
+    unawaited(_lifecycle('releaseWakeLock'));
+  }
+
+  Future<void> _lifecycle(String method) async {
+    try {
+      await const MethodChannel('nixietube/lifecycle')
+          .invokeMethod<void>(method);
+    } catch (error) {
+      _log.w('$method unavailable: $error');
+    }
   }
 
   /// Whether [s]'s position has left the window the last emission
@@ -297,10 +342,17 @@ const forwardInterval = Duration(seconds: 10);
 /// the catalog length when the backend reported one, so the seek bar
 /// matches what the player actually has.
 MediaItem mediaItemFor(Track track, int durationMs) {
-  final art = track.displayArtwork;
-  final artUri = (art != null && art.startsWith('http'))
+  // The notification is a square card: take the biggest artwork on offer
+  // rather than the square crop when the crop is the small one.
+  final art = track.notificationArtwork;
+  final parsed = (art != null && art.startsWith('http'))
       ? Uri.tryParse(art)
       : null;
+  // No cover at all: fall back to the app's own logo, so the card is
+  // never a blank square. The path is written at startup.
+  final artUri =
+      parsed ??
+      (notificationLogoPath == null ? null : Uri.file(notificationLogoPath!));
   return MediaItem(
     id: track.videoId,
     title: track.title,
@@ -455,6 +507,26 @@ bool positionDrifted({
   return (live - expected).abs() > tolerance;
 }
 
+/// Path of the app logo on disk, used as the notification's artwork when
+/// the track has none. Written by [cacheNotificationLogo] at startup.
+String? notificationLogoPath;
+
+/// Copies the bundled app logo into the cache directory and returns its
+/// path, so the media notification can show it as a local file (the OS
+/// loads `file://` artwork itself; a Flutter asset is not reachable from
+/// the notification).
+Future<String?> cacheNotificationLogo() async {
+  try {
+    final data = await rootBundle.load('assets/icon/app_icon.png');
+    final file = File('${cacheDir().path}/notification-logo.png');
+    await file.writeAsBytes(data.buffer.asUint8List(), flush: false);
+    return notificationLogoPath = file.path;
+  } catch (error) {
+    _log.d('notification logo unavailable: $error');
+    return null;
+  }
+}
+
 /// The live handler, once [startBackgroundAudio] has registered one.
 /// Process-wide: a second session would fight the first for the OS media
 /// session, and the platform allows one notification.
@@ -480,6 +552,9 @@ Future<PlaybackAudioHandler?> startBackgroundAudio(
         // which Android 12+ refuses to start from the background.
         androidStopForegroundOnPause: false,
         notificationColor: Color(0xFFB3261E),
+        // A monochrome glyph, not the launcher PNG: Android keeps only a
+        // status icon's alpha, so the default turned into a white blob.
+        androidNotificationIcon: 'drawable/ic_stat_nixietube',
       ),
     );
   } catch (error) {
@@ -514,13 +589,6 @@ Future<void> _askForNotifications() async {
   } catch (error) {
     _log.w('notification permission unavailable: $error');
   }
-}
-
-/// Drops the media session (and its notification).
-Future<void> stopBackgroundAudio() async {
-  final handler = backgroundAudio;
-  backgroundAudio = null;
-  await handler?.disconnect();
 }
 
 /// Closes the app for good on a phone: stops playback and takes the

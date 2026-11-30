@@ -162,7 +162,8 @@ void main() {
         maxBytes: () => 100,
         resolveUrl: (videoId) async => null,
       );
-      final old = File('${dir.path}/old.audio')..writeAsBytesSync(List.filled(80, 1));
+      final old = File('${dir.path}/old.audio')
+        ..writeAsBytesSync(List.filled(80, 1));
       old.setLastModifiedSync(DateTime.now().subtract(const Duration(days: 2)));
       File('${dir.path}/new.audio').writeAsBytesSync(List.filled(80, 2));
 
@@ -172,65 +173,77 @@ void main() {
       expect(File('${dir.path}/new.audio').existsSync(), isTrue);
     });
 
-    test('the cap is read per trim, so a new size applies at runtime',
-        () async {
-      final dir = await Directory.systemTemp.createTemp('nt-cache-cap');
-      addTearDown(() => dir.delete(recursive: true));
-      var cap = 1000;
-      final cache = AudioCache(
-        dirPath: dir.path,
-        maxBytes: () => cap,
-        resolveUrl: (videoId) async => null,
-      );
-      final first = File('${dir.path}/first.audio')
-        ..writeAsBytesSync(List.filled(80, 1));
-      first.setLastModifiedSync(DateTime.now().subtract(const Duration(days: 2)));
-      File('${dir.path}/second.audio').writeAsBytesSync(List.filled(80, 2));
+    test(
+      'the cap is read per trim, so a new size applies at runtime',
+      () async {
+        final dir = await Directory.systemTemp.createTemp('nt-cache-cap');
+        addTearDown(() => dir.delete(recursive: true));
+        var cap = 1000;
+        final cache = AudioCache(
+          dirPath: dir.path,
+          maxBytes: () => cap,
+          resolveUrl: (videoId) async => null,
+        );
+        final first = File('${dir.path}/first.audio')
+          ..writeAsBytesSync(List.filled(80, 1));
+        first.setLastModifiedSync(
+          DateTime.now().subtract(const Duration(days: 2)),
+        );
+        File('${dir.path}/second.audio').writeAsBytesSync(List.filled(80, 2));
 
-      await cache.trim();
-      expect(first.existsSync(), isTrue);
+        await cache.trim();
+        expect(first.existsSync(), isTrue);
 
-      // Dropping the setting under the current usage evicts oldest-first
-      // on the next pass, without a restart.
-      cap = 100;
-      await cache.trim();
+        // Dropping the setting under the current usage evicts oldest-first
+        // on the next pass, without a restart.
+        cap = 100;
+        await cache.trim();
 
-      expect(first.existsSync(), isFalse);
-      expect(File('${dir.path}/second.audio').existsSync(), isTrue);
-    });
+        expect(first.existsSync(), isFalse);
+        expect(File('${dir.path}/second.audio').existsSync(), isTrue);
+      },
+    );
   });
 
   group('AudioCache captured prefix', () {
-    test('a partial capture survives, and is dropped on a track change',
-        () async {
-      final dir = await Directory.systemTemp.createTemp('nt-cache-prefix');
-      addTearDown(() => dir.delete(recursive: true));
-      final cache = AudioCache(dirPath: dir.path, resolveUrl: (_) async => null);
+    test(
+      'a partial capture survives, and is dropped on a track change',
+      () async {
+        final dir = await Directory.systemTemp.createTemp('nt-cache-prefix');
+        addTearDown(() => dir.delete(recursive: true));
+        final cache = AudioCache(
+          dirPath: dir.path,
+          resolveUrl: (_) async => null,
+        );
 
-      final capture = cache.beginCapture('keep1', 0, total: 1000)!;
-      capture.add(List.filled(400, 7));
-      await capture.close();
+        final capture = cache.beginCapture('keep1', 0, total: 1000)!;
+        capture.add(List.filled(400, 7));
+        await capture.close();
 
-      // The bytes stay: they are what a seek back inside the track will
-      // be answered from.
-      expect(cache.capturedPrefix('keep1', total: 1000)?.length, 400);
-      expect(cache.capturedPrefix('keep1', total: 10), isNull);
+        // The bytes stay: they are what a seek back inside the track will
+        // be answered from.
+        expect(cache.capturedPrefix('keep1', total: 1000)?.length, 400);
+        expect(cache.capturedPrefix('keep1', total: 10), isNull);
 
-      // Only the playing track's capture is worth the disk.
-      cache.dropCapturesExcept('other');
-      expect(cache.capturedPrefix('keep1'), isNull);
+        // Only the playing track's capture is worth the disk.
+        cache.dropCapturesExcept('other');
+        expect(cache.capturedPrefix('keep1'), isNull);
 
-      final second = cache.beginCapture('keep2', 0, total: 1000)!;
-      second.add(List.filled(10, 7));
-      await second.close();
-      cache.dropCapturesExcept('keep2');
-      expect(cache.capturedPrefix('keep2')?.length, 10);
-    });
+        final second = cache.beginCapture('keep2', 0, total: 1000)!;
+        second.add(List.filled(10, 7));
+        await second.close();
+        cache.dropCapturesExcept('keep2');
+        expect(cache.capturedPrefix('keep2')?.length, 10);
+      },
+    );
 
     test('a leftover of an earlier run is not served', () async {
       final dir = await Directory.systemTemp.createTemp('nt-cache-leftover');
       addTearDown(() => dir.delete(recursive: true));
-      final cache = AudioCache(dirPath: dir.path, resolveUrl: (_) async => null);
+      final cache = AudioCache(
+        dirPath: dir.path,
+        resolveUrl: (_) async => null,
+      );
       // What a previous run left behind: no capture of ours wrote it, so
       // a different bitrate could have.
       File('${dir.path}/stale.audio.part').writeAsBytesSync(List.filled(64, 9));
@@ -241,7 +254,10 @@ void main() {
     test('one writer at a time on the same capture file', () async {
       final dir = await Directory.systemTemp.createTemp('nt-cache-writers');
       addTearDown(() => dir.delete(recursive: true));
-      final cache = AudioCache(dirPath: dir.path, resolveUrl: (_) async => null);
+      final cache = AudioCache(
+        dirPath: dir.path,
+        resolveUrl: (_) async => null,
+      );
 
       final first = cache.beginCapture('both', 0, total: 200)!;
       // A second request that would land on the same offset gets no
@@ -260,7 +276,10 @@ void main() {
     test('a complete stream becomes a cache hit', () async {
       final dir = await Directory.systemTemp.createTemp('nt-cache-capture');
       addTearDown(() => dir.delete(recursive: true));
-      final cache = AudioCache(dirPath: dir.path, resolveUrl: (_) async => null);
+      final cache = AudioCache(
+        dirPath: dir.path,
+        resolveUrl: (_) async => null,
+      );
 
       final capture = cache.beginCapture('track4', 0, total: 6);
       expect(capture, isNotNull);
@@ -273,28 +292,36 @@ void main() {
       expect(await file!.readAsBytes(), [1, 2, 3, 4, 5, 6]);
     });
 
-    test('a short stream is kept for a seek but never served as the track',
-        () async {
-      final dir = await Directory.systemTemp.createTemp('nt-cache-short');
-      addTearDown(() => dir.delete(recursive: true));
-      final cache = AudioCache(dirPath: dir.path, resolveUrl: (_) async => null);
+    test(
+      'a short stream is kept for a seek but never served as the track',
+      () async {
+        final dir = await Directory.systemTemp.createTemp('nt-cache-short');
+        addTearDown(() => dir.delete(recursive: true));
+        final cache = AudioCache(
+          dirPath: dir.path,
+          resolveUrl: (_) async => null,
+        );
 
-      final capture = cache.beginCapture('track5', 0, total: 100);
-      capture!.add([1, 2, 3]);
-      await capture.close();
+        final capture = cache.beginCapture('track5', 0, total: 100);
+        capture!.add([1, 2, 3]);
+        await capture.close();
 
-      // The track is not complete, so playback never gets it from disk…
-      expect(cache.completeFile('track5'), isNull);
-      // …but its bytes stay for a seek back, until the next track.
-      expect(cache.capturedPrefix('track5')?.length, 3);
-      cache.dropCapturesExcept('other');
-      expect(dir.listSync(), isEmpty);
-    });
+        // The track is not complete, so playback never gets it from disk…
+        expect(cache.completeFile('track5'), isNull);
+        // …but its bytes stay for a seek back, until the next track.
+        expect(cache.capturedPrefix('track5')?.length, 3);
+        cache.dropCapturesExcept('other');
+        expect(dir.listSync(), isEmpty);
+      },
+    );
 
     test('a seek that leaves a hole is not captured', () async {
       final dir = await Directory.systemTemp.createTemp('nt-cache-seek');
       addTearDown(() => dir.delete(recursive: true));
-      final cache = AudioCache(dirPath: dir.path, resolveUrl: (_) async => null);
+      final cache = AudioCache(
+        dirPath: dir.path,
+        resolveUrl: (_) async => null,
+      );
       final first = cache.beginCapture('track6', 0, total: 10);
 
       expect(cache.beginCapture('track6', 4000, total: 10), isNull);
@@ -310,7 +337,10 @@ void main() {
       addTearDown(() => dir.delete(recursive: true));
       final body = _payload(4096);
       File('${dir.path}/cached1.audio').writeAsBytesSync(body);
-      final cache = AudioCache(dirPath: dir.path, resolveUrl: (_) async => null);
+      final cache = AudioCache(
+        dirPath: dir.path,
+        resolveUrl: (_) async => null,
+      );
       StreamProxy.instance.cache = cache;
       expect(StreamProxy.instance.servesCache, isTrue);
 
@@ -324,8 +354,10 @@ void main() {
       request.headers.set(HttpHeaders.rangeHeader, 'bytes=100-199');
       final response = await request.close();
       expect(response.statusCode, HttpStatus.partialContent);
-      expect(response.headers.value(HttpHeaders.contentRangeHeader),
-          'bytes 100-199/4096');
+      expect(
+        response.headers.value(HttpHeaders.contentRangeHeader),
+        'bytes 100-199/4096',
+      );
       final received = await response.fold<List<int>>(
         <int>[],
         (all, chunk) => all..addAll(chunk),
@@ -336,7 +368,10 @@ void main() {
     test('a seek back inside the capture never reaches the edge', () async {
       final dir = await Directory.systemTemp.createTemp('nt-cache-seekback');
       addTearDown(() => dir.delete(recursive: true));
-      final cache = AudioCache(dirPath: dir.path, resolveUrl: (_) async => null);
+      final cache = AudioCache(
+        dirPath: dir.path,
+        resolveUrl: (_) async => null,
+      );
       StreamProxy.instance.cache = cache;
 
       // What playback pulled down before the listener seeked away.
@@ -367,14 +402,16 @@ void main() {
       expect(received, _payload(20000).sublist(5000));
     });
 
-    test('a seek past the capture goes to the edge and continues it',
-        () async {
+    test('a seek past the capture goes to the edge and continues it', () async {
       final dir = await Directory.systemTemp.createTemp('nt-cache-seekfwd');
       addTearDown(() => dir.delete(recursive: true));
       final edge = _Edge(_payload(20 * 1024));
       await edge.start();
       addTearDown(() => edge.server.close(force: true));
-      final cache = AudioCache(dirPath: dir.path, resolveUrl: (_) async => null);
+      final cache = AudioCache(
+        dirPath: dir.path,
+        resolveUrl: (_) async => null,
+      );
       StreamProxy.instance.cache = cache;
 
       final capture = cache.beginCapture('seek2', 0, total: edge.body.length)!;
@@ -408,32 +445,37 @@ void main() {
       expect(await file!.readAsBytes(), edge.body);
     });
 
-    test('a URL that refused a range is asked for a bounded one next time',
-        () async {
-      final dir = await Directory.systemTemp.createTemp('nt-cache-strict');
-      addTearDown(() => dir.delete(recursive: true));
-      final edge = _Edge(_payload(8 * 1024));
-      await edge.start();
-      addTearDown(() => edge.server.close(force: true));
-      final cache = AudioCache(dirPath: dir.path, resolveUrl: (_) async => null);
-      StreamProxy.instance.cache = cache;
+    test(
+      'a URL that refused a range is asked for a bounded one next time',
+      () async {
+        final dir = await Directory.systemTemp.createTemp('nt-cache-strict');
+        addTearDown(() => dir.delete(recursive: true));
+        final edge = _Edge(_payload(8 * 1024));
+        await edge.start();
+        addTearDown(() => edge.server.close(force: true));
+        final cache = AudioCache(
+          dirPath: dir.path,
+          resolveUrl: (_) async => null,
+        );
+        StreamProxy.instance.cache = cache;
 
-      final client = HttpClient();
-      addTearDown(() => client.close(force: true));
-      final url = await StreamProxy.instance.wrap(
-        'http://127.0.0.1:${edge.server.port}/deny?clen=${edge.body.length}',
-        videoId: 'strict1',
-      );
-      // The first request discovers the refusal (one wasted round trip)…
-      final first = await (await client.getUrl(Uri.parse(url))).close();
-      await first.drain<void>();
-      expect(edge.requests, 2);
-      // …and the next one starts from a bounded range: a seek after the
-      // first refusal is one round trip, not two.
-      final second = await (await client.getUrl(Uri.parse(url))).close();
-      await second.drain<void>();
-      expect(edge.requests, 3);
-    });
+        final client = HttpClient();
+        addTearDown(() => client.close(force: true));
+        final url = await StreamProxy.instance.wrap(
+          'http://127.0.0.1:${edge.server.port}/deny?clen=${edge.body.length}',
+          videoId: 'strict1',
+        );
+        // The first request discovers the refusal (one wasted round trip)…
+        final first = await (await client.getUrl(Uri.parse(url))).close();
+        await first.drain<void>();
+        expect(edge.requests, 2);
+        // …and the next one starts from a bounded range: a seek after the
+        // first refusal is one round trip, not two.
+        final second = await (await client.getUrl(Uri.parse(url))).close();
+        await second.drain<void>();
+        expect(edge.requests, 3);
+      },
+    );
 
     test('captures what it relays and replays it from disk', () async {
       final dir = await Directory.systemTemp.createTemp('nt-cache-relay');
@@ -441,7 +483,10 @@ void main() {
       final edge = _Edge(_payload(20 * 1024));
       await edge.start();
       addTearDown(() => edge.server.close(force: true));
-      final cache = AudioCache(dirPath: dir.path, resolveUrl: (_) async => null);
+      final cache = AudioCache(
+        dirPath: dir.path,
+        resolveUrl: (_) async => null,
+      );
       StreamProxy.instance.cache = cache;
 
       final client = HttpClient();

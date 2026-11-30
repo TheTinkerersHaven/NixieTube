@@ -71,9 +71,7 @@ Color? coverAccent(List<Color>? palette) {
   var bestScore = 0.0;
   for (final cell in palette) {
     final hsl = HSLColor.fromColor(cell);
-    if (hsl.saturation < 0.22 ||
-        hsl.lightness < 0.06 ||
-        hsl.lightness > 0.94) {
+    if (hsl.saturation < 0.22 || hsl.lightness < 0.06 || hsl.lightness > 0.94) {
       continue;
     }
     // Vivid, mid-toned cells win: a dark or pastel cell is a weak seed
@@ -98,10 +96,8 @@ Color? coverAccent(List<Color>? palette) {
 /// mood on every song change.
 ColorScheme coverAccentScheme(ColorScheme base, Color accent) {
   final hsl = HSLColor.fromColor(accent);
-  Color tone(double saturation, double lightness) => hsl
-      .withSaturation(saturation)
-      .withLightness(lightness)
-      .toColor();
+  Color tone(double saturation, double lightness) =>
+      hsl.withSaturation(saturation).withLightness(lightness).toColor();
   return base.copyWith(
     primary: accent,
     onPrimary: tone(0.45, 0.12),
@@ -151,6 +147,81 @@ class CoverAccent extends StatelessWidget {
       child: child,
     );
   }
+}
+
+/// A [CoverAccent] that also requests its own palette, the way
+/// [ArtworkBackdrop] requests its wash: [paletteFor] reads the computed
+/// cache, [ensurePalette] computes it on a miss, and [tick] notifies when a
+/// palette lands so the page's accent crossfades in.
+///
+/// Artist pages use it with their hero banner, so the pills, See all and
+/// the playing row take the artist's own colour instead of the theme's.
+class ArtworkAccent extends StatefulWidget {
+  const ArtworkAccent({
+    super.key,
+    required this.artUrl,
+    required this.paletteFor,
+    required this.ensurePalette,
+    required this.child,
+    this.tick,
+  });
+
+  /// Artwork whose palette should tint the page's controls.
+  final String? artUrl;
+
+  /// Cache read: the computed palette for [artUrl], or null.
+  final List<Color>? Function(String? url) paletteFor;
+
+  /// Computes and caches the palette for [artUrl] when missing.
+  final Future<List<Color>?> Function(String? url) ensurePalette;
+
+  /// Bumped when any palette is computed; drives the accent rebuild.
+  final Listenable? tick;
+
+  final Widget child;
+
+  @override
+  State<ArtworkAccent> createState() => _ArtworkAccentState();
+}
+
+class _ArtworkAccentState extends State<ArtworkAccent> {
+  String? _requestedUrl;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _requestPalette();
+  }
+
+  @override
+  void didUpdateWidget(ArtworkAccent oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _requestPalette();
+  }
+
+  void _requestPalette() {
+    final url = widget.artUrl;
+    if (url == null || url.isEmpty || url == _requestedUrl) return;
+    _requestedUrl = url;
+    if (widget.paletteFor(url) == null) {
+      unawaited(widget.ensurePalette(url));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tick = widget.tick;
+    if (tick == null) return _accented();
+    return ListenableBuilder(
+      listenable: tick,
+      builder: (context, _) => _accented(),
+    );
+  }
+
+  Widget _accented() => CoverAccent(
+    palette: widget.paletteFor(widget.artUrl),
+    child: widget.child,
+  );
 }
 
 /// Backdrop built from a cover-art [palette] (5x5 grid

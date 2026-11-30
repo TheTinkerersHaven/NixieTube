@@ -50,20 +50,23 @@ void main() {
     addTearDown(controller.dispose);
   }
 
-  List<Track> queue(int count) =>
-      [for (var i = 1; i <= count; i++) _track('v$i')];
+  List<Track> queue(int count) => [
+    for (var i = 1; i <= count; i++) _track('v$i'),
+  ];
 
-  test('the setting decides how many rows past the current one download',
-      () async {
-    build();
-    ahead = 5;
+  test(
+    'the setting decides how many rows past the current one download',
+    () async {
+      build();
+      ahead = 5;
 
-    controller.playTracks(queue(10));
+      controller.playTracks(queue(10));
 
-    await _until(() => downloads.length >= 5);
-    // Never the track being played: the proxy captures that one.
-    expect(downloads, ['v2', 'v3', 'v4', 'v5', 'v6']);
-  });
+      await _until(() => downloads.length >= 5);
+      // Never the track being played: the proxy captures that one.
+      expect(downloads, ['v2', 'v3', 'v4', 'v5', 'v6']);
+    },
+  );
 
   test('a count below one still downloads the immediate next row', () async {
     build();

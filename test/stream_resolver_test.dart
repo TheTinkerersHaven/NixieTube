@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:nixietube/core/innertube/auth_session.dart';
 import 'package:nixietube/core/innertube/js_challenge_solver.dart';
 import 'package:nixietube/core/innertube/player_presolver.dart';
+import 'package:nixietube/core/models/audio_quality.dart';
 import 'package:nixietube/core/innertube/stream_resolver.dart';
 
 import 'mock_dio.dart';
@@ -57,7 +58,130 @@ Map<String, dynamic> _hlsPlayer(String url) => {
   'streamingData': {'hlsManifestUrl': url},
 };
 
+Map<String, dynamic> _loudPlayer(
+  String url, {
+  double? trackLoudness,
+  double? formatLoudness,
+  double? perceptualLoudness,
+  double? target,
+}) => {
+  'playabilityStatus': {'status': 'OK'},
+  'videoDetails': {'lengthSeconds': '201'},
+  if (trackLoudness != null || perceptualLoudness != null || target != null)
+    'playerConfig': {
+      'audioConfig': {
+        'loudnessDb': ?trackLoudness,
+        'perceptualLoudnessDb': ?perceptualLoudness,
+        'loudnessTargetLkfs': ?target,
+      },
+    },
+  'streamingData': {
+    'adaptiveFormats': [
+      {
+        'mimeType': 'audio/webm; codecs="opus"',
+        'bitrate': 160000,
+        'url': url,
+        'loudnessDb': ?formatLoudness,
+      },
+    ],
+  },
+};
+
+Future<ResolvedStream?> _resolvePlayer(Map<String, dynamic> player) async {
+  final dio = mockDio((options) async {
+    if (options.method == 'GET') return (200, _visitorPage);
+    return (200, jsonEncode(player));
+  });
+  final resolver = StreamResolver(dio: dio);
+  addTearDown(resolver.close);
+  return resolver.resolve('vid');
+}
+
 void main() {
+  group('loudness', () {
+    test('the track value from audioConfig travels with the stream', () async {
+      final stream = await _resolvePlayer(
+        _loudPlayer('https://example.com/a', trackLoudness: 2.29),
+      );
+
+      expect(stream, isNotNull);
+      expect(stream!.loudnessDb, closeTo(2.29, 1e-9));
+    });
+
+    test('a format that names its own loudness wins', () async {
+      final stream = await _resolvePlayer(
+        _loudPlayer(
+          'https://example.com/b',
+          trackLoudness: 2.29,
+          formatLoudness: -1.4,
+        ),
+      );
+
+      expect(stream!.loudnessDb, closeTo(-1.4, 1e-9));
+    });
+
+    test('an absolute level is measured against the target', () async {
+      final stream = await _resolvePlayer(
+        _loudPlayer(
+          'https://example.com/c',
+          perceptualLoudness: -11.71,
+          target: -14,
+        ),
+      );
+
+      // -11.71 LUFS sits 2.29 dB above a -14 LUFS reference.
+      expect(stream!.loudnessDb, closeTo(2.29, 1e-9));
+    });
+
+    test('without a target the -14 LUFS reference stands in', () async {
+      final stream = await _resolvePlayer(
+        _loudPlayer('https://example.com/d', perceptualLoudness: -11.71),
+      );
+
+      expect(stream!.loudnessDb, closeTo(2.29, 1e-9));
+    });
+
+    test('a native client that says nothing leaves it unset', () async {
+      final stream = await _resolvePlayer(_loudPlayer('https://example.com/e'));
+
+      expect(stream!.loudnessDb, isNull);
+    });
+  });
+
+  group('bestStreamFor', () {
+    ResolvedStream stream(int bitrate) =>
+        ResolvedStream(url: 'https://x/$bitrate', bitrate: bitrate);
+
+    test('auto takes the highest bitrate', () {
+      expect(
+        bestStreamFor([
+          stream(128000),
+          stream(256000),
+          stream(48000),
+        ], AudioQuality.auto)?.bitrate,
+        256000,
+      );
+    });
+
+    test('a ceiling takes the best stream under it', () {
+      final streams = [stream(128000), stream(160000), stream(256000)];
+      expect(bestStreamFor(streams, AudioQuality.balanced)?.bitrate, 160000);
+      expect(bestStreamFor(streams, AudioQuality.saver)?.bitrate, 128000);
+      expect(bestStreamFor(streams, AudioQuality.high)?.bitrate, 256000);
+    });
+
+    test('everything above the ceiling falls back to the smallest', () {
+      // A track that only offers a high-bitrate stream must still play:
+      // the ceiling is a preference, not a filter.
+      final streams = [stream(256000), stream(192000)];
+      expect(bestStreamFor(streams, AudioQuality.saver)?.bitrate, 192000);
+    });
+
+    test('nothing to play is null', () {
+      expect(bestStreamFor(const [], AudioQuality.high), isNull);
+    });
+  });
+
   test('visionos resolve uses the VISIONOS client', () async {
     final requests = <RequestOptions>[];
     final dio = mockDio((options) async {

@@ -10,19 +10,16 @@ import '../models/models.dart';
 /// YouTube topic id for music.
 const musicTopicId = '/m/04rlf';
 
+/// Every run that is not a letter or a digit, in any script.
+///
+/// ASCII-only narrowing used to erase Japanese, Korean, Cyrillic and Greek
+/// credits outright: their canonical form came out empty, which the byline
+/// filter then read as noise, so those tracks showed no artist at all.
+final RegExp _nonAlnum = RegExp(r'[^\p{L}\p{N}]+', unicode: true);
+
 /// Lowercases, maps every non-alphanumeric run to a single space, trims.
-String canonical(String value) {
-  final buf = StringBuffer();
-  for (final c in value.runes) {
-    final ch = String.fromCharCode(c);
-    if (RegExp(r'[a-zA-Z0-9]').hasMatch(ch)) {
-      buf.write(ch.toLowerCase());
-    } else if (!buf.toString().endsWith(' ')) {
-      buf.write(' ');
-    }
-  }
-  return buf.toString().split(RegExp(r'\s+')).join(' ').trim();
-}
+String canonical(String value) =>
+    value.toLowerCase().replaceAll(_nonAlnum, ' ').trim();
 
 bool _isFourDigitYear(String v) =>
     v.length == 4 &&

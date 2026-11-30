@@ -10,18 +10,72 @@ import 'dart:io' show Directory, Platform;
 
 import 'package:path_provider/path_provider.dart';
 
-String? _mobileRoot;
+/// Persistent root: settings, credentials and logs. On Android this is
+/// the app's `files/` directory, which neither the system nor the user's
+/// "clear cache" wipes.
+String? _mobileSupportRoot;
 
-/// Resolves the writable root for Android/iOS. Call from [main] after
+/// Regenerable root: audio, artwork and the pre-solved player scripts.
+/// On Android this is the app's `cache/` directory, which the system is
+/// free to trim under storage pressure — which is exactly right for data
+/// the app can fetch again, and keeps them out of the user's data quota.
+String? _mobileCacheRoot;
+
+/// Resolves the writable roots for Android/iOS. Call from [main] after
 /// [WidgetsFlutterBinding.ensureInitialized] and before any service asks
 /// for a directory. Desktop keeps its XDG roots and needs no setup.
 Future<void> initPlatformPaths() async {
   if (!Platform.isAndroid && !Platform.isIOS) return;
+  _mobileSupportRoot = await _resolveSupportRoot();
+  _mobileCacheRoot = await _resolveCacheRoot();
+  _dropLegacyCache();
+}
+
+/// Deletes the cache directory earlier releases kept inside the support
+/// root (`<support>/cache`), now that caches live in the platform's own
+/// cache directory.
+///
+/// Everything in it is regenerable, and nothing resolves there any more,
+/// so leaving it would only duplicate the audio cache — up to its 4 GB cap
+/// — for the rest of the install's life. Best effort: a read-only sandbox
+/// keeps it and the app works the same.
+void _dropLegacyCache() {
+  final support = _mobileSupportRoot;
+  final cache = _mobileCacheRoot;
+  if (support == null || cache == null) return;
+  final legacy = Directory('$support/cache');
+  if (!legacy.existsSync()) return;
+  // Never when the two roots happen to coincide.
+  if (legacy.absolute.path == Directory(cache).absolute.path) return;
   try {
-    _mobileRoot = (await getApplicationSupportDirectory()).path;
+    legacy.deleteSync(recursive: true);
+  } catch (_) {}
+}
+
+Future<String?> _resolveSupportRoot() async {
+  try {
+    return (await getApplicationSupportDirectory()).path;
   } catch (_) {
-    _mobileRoot = (await getApplicationDocumentsDirectory()).path;
+    // No plugin (a unit test) or an unmounted sandbox: documents is the
+    // next best persistent store.
   }
+  try {
+    return (await getApplicationDocumentsDirectory()).path;
+  } catch (_) {
+    return null;
+  }
+}
+
+Future<String?> _resolveCacheRoot() async {
+  try {
+    return (await getApplicationCacheDirectory()).path;
+  } catch (_) {}
+  try {
+    return (await getTemporaryDirectory()).path;
+  } catch (_) {}
+  // Never cached rather than crashed: a sandbox with no writable cache
+  // still plays, it just re-downloads everything.
+  return null;
 }
 
 /// Resolves one XDG base directory and appends [leaf] to it, creating
@@ -35,19 +89,18 @@ Directory _xdgDir(String envKey, String fallback, String leaf) {
   return Directory('$base/$leaf')..createSync(recursive: true);
 }
 
-Directory _mobileDir(String leaf) =>
-    Directory('$_mobileRoot/$leaf')..createSync(recursive: true);
-
 /// Application config dir (`~/.config/nixietube` on desktop, `config`
 /// inside the app sandbox on mobile), created on access.
 Directory configDir() {
-  final root = _mobileRoot;
-  if (root != null) return _mobileDir('config');
+  final root = _mobileSupportRoot;
+  if (root != null) {
+    return Directory('$root/config')..createSync(recursive: true);
+  }
   return _xdgDir('XDG_CONFIG_HOME', '.config', 'nixietube');
 }
 
-/// Application cache dir (`~/.cache/nixietube` on desktop, `cache`
-/// inside the app sandbox on mobile), created on access.
+/// Application cache dir (`~/.cache/nixietube` on desktop, the app's own
+/// cache directory on mobile), created on access.
 Directory cacheDir() => Directory(cacheDirPath())..createSync(recursive: true);
 
 /// [cacheDir]'s path, resolved without creating the directory.
@@ -56,8 +109,8 @@ Directory cacheDir() => Directory(cacheDirPath())..createSync(recursive: true);
 /// [cacheDir], so a run that never writes (the tests, a first launch)
 /// leaves no directories of the user's behind.
 String cacheDirPath() {
-  final root = _mobileRoot;
-  if (root != null) return '$root/cache';
+  final root = _mobileCacheRoot;
+  if (root != null) return root;
   final configured = Platform.environment['XDG_CACHE_HOME'];
   final base = (configured != null && configured.isNotEmpty)
       ? configured
@@ -65,7 +118,14 @@ String cacheDirPath() {
   return '$base/nixietube';
 }
 
-/// Application log dir (`~/.cache/nixietube/logs`), created on access.
+/// Application log dir (`~/.cache/nixietube/logs` on desktop, `logs`
+/// beside the settings on mobile), created on access.
+///
+/// On mobile the logs stay in the persistent root rather than the cache
+/// directory: they are what a bug report reads, so a system cache trim
+/// must not take them.
 Directory logDir() {
+  final root = _mobileSupportRoot;
+  if (root != null) return Directory('$root/logs')..createSync(recursive: true);
   return Directory('${cacheDir().path}/logs')..createSync(recursive: true);
 }

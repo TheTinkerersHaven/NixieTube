@@ -97,6 +97,23 @@ abstract class ChallengeSolver {
   });
 }
 
+/// [presolvedSolveScript] for a worker isolate.
+///
+/// Top-level so the isolate closure cannot capture the solver (an
+/// unsendable `this`), and separate so the megabytes of interpolation
+/// never touch the thread that draws the frame.
+String _presolvedCall(
+  String playerId,
+  String? preprocessed,
+  List<String> sigChallenges,
+  List<String> nChallenges,
+) => presolvedSolveScript(
+  playerId: playerId,
+  preprocessed: preprocessed,
+  sigChallenges: sigChallenges,
+  nChallenges: nChallenges,
+);
+
 /// The script that answers [sigChallenges] and [nChallenges] from a
 /// pre-solved player, keeping the compiled script in the engine.
 ///
@@ -252,20 +269,20 @@ class JsChallengeSolver implements ChallengeSolver {
     final retainId = usePresolved && mobile ? playerId : null;
     String output;
     if (retainId != null && retainId.isNotEmpty) {
+      // The artifact is megabytes: building the call string on the thread
+      // that draws the frame is a visible hitch exactly when a track
+      // starts, so both calls are assembled in a worker (the desktop path
+      // already did this).
       output = await _run(
-        presolvedSolveScript(
-          playerId: retainId,
-          sigChallenges: sigChallenges,
-          nChallenges: nChallenges,
+        await Isolate.run(
+          () => _presolvedCall(retainId, null, sigChallenges, nChallenges),
         ),
       );
       if (_isCold(_decode(output))) {
         output = await _run(
-          presolvedSolveScript(
-            playerId: retainId,
-            preprocessed: presolved,
-            sigChallenges: sigChallenges,
-            nChallenges: nChallenges,
+          await Isolate.run(
+            () =>
+                _presolvedCall(retainId, presolved, sigChallenges, nChallenges),
           ),
         );
       }

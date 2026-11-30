@@ -2,7 +2,11 @@ package com.example.nixietube
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.content.ComponentName
 import android.os.Build
+import android.os.PowerManager
+import java.lang.reflect.Modifier
+import android.util.Log
 import android.webkit.CookieManager
 import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -49,6 +53,16 @@ class MainActivity : AudioServiceActivity() {
                         ?: "https://music.youtube.com"
                     result.success(CookieManager.getInstance().getCookie(url))
                 }
+                "clearCookies" -> {
+                    // Signing out has to take Google's session with it:
+                    // the in-app sign-in page reads this same jar, so
+                    // without this the next "Sign in with Google" hands
+                    // back the account that just signed out — and a second
+                    // person can adopt it one tap after opening the app.
+                    CookieManager.getInstance().removeAllCookies(null)
+                    CookieManager.getInstance().flush()
+                    result.success(true)
+                }
                 else -> result.notImplemented()
             }
         }
@@ -75,6 +89,103 @@ class MainActivity : AudioServiceActivity() {
                 }
                 else -> result.notImplemented()
             }
+        }
+        // Launcher icon: android cannot repaint an icon at runtime, so the
+        // manifest carries one activity-alias per hue and this channel turns
+        // the one closest to the phone's accent on (see lib/sys/app_icon.dart).
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "nixietube/app_icon",
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "setIcon" -> {
+                    val alias = call.argument<String>("alias")
+                    if (alias == null || alias !in launcherIcons) {
+                        result.error("unknown_alias", "no icon alias $alias", null)
+                    } else {
+                        applyLauncherIcon(alias)
+                        result.success(alias)
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
+        // Wake lock: audio_service holds a PARTIAL_WAKE_LOCK for as long
+        // as its foreground service plays, and only lets go of it on
+        // pause when `androidStopForegroundOnPause` is set — which Dart
+        // cannot set, because the plugin's own foreground restart then
+        // throws on Android 12+ when playback resumes from the
+        // notification. The playback notification must survive a pause,
+        // so the lock is released here instead, and the plugin takes it
+        // again by itself on the next play.
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "nixietube/lifecycle",
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "releaseWakeLock" -> {
+                    releaseMediaWakeLock()
+                    result.success(null)
+                }
+                else -> result.notImplemented()
+            }
+        }
+    }
+
+    /**
+     * Releases the playback wake lock held by audio_service.
+     *
+     * The lock is a private field of the plugin's service, which this
+     * package cannot change, so it is reached reflectively. Release builds
+     * are R8-shrunk, and R8 renames members it is not told to keep, so the
+     * fields are found by type instead of by name: the service's own static
+     * self-reference, then its `PowerManager.WakeLock`. Every step is
+     * best-effort: a plugin update that changes either shape must leave
+     * playback working, just without the extra battery saving.
+     */
+    private fun releaseMediaWakeLock() {
+        try {
+            val serviceClass = Class.forName("com.ryanheise.audioservice.AudioService")
+            val instance = serviceClass.declaredFields
+                .firstOrNull { Modifier.isStatic(it.modifiers) && it.type == serviceClass }
+                ?.apply { isAccessible = true }
+                ?.get(null) ?: return
+            val lock = serviceClass.declaredFields
+                .firstOrNull { PowerManager.WakeLock::class.java.isAssignableFrom(it.type) }
+                ?.apply { isAccessible = true }
+                ?.get(instance) as? PowerManager.WakeLock ?: return
+            if (lock.isHeld) lock.release()
+        } catch (error: Exception) {
+            Log.w("NixieTube", "wake lock not released: $error")
+        }
+    }
+
+    /** The launcher entries declared in the manifest, one per icon colour. */
+    private val launcherIcons =
+        listOf("IconNeutral") + (0 until 8).map { "IconHue$it" }
+
+    /**
+     * Shows [alias] on the launcher and hides the others.
+     *
+     * The new entry is enabled before the old ones are disabled, so the app
+     * never has zero launcher icons; the app itself is not restarted
+     * ([DONT_KILL_APP]), and the launcher repaints the icon when it next
+     * reloads its shortcuts.
+     */
+    private fun applyLauncherIcon(alias: String) {
+        val wanted = ComponentName(this, "$packageName.$alias")
+        packageManager.setComponentEnabledSetting(
+            wanted,
+            PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+            PackageManager.DONT_KILL_APP,
+        )
+        for (other in launcherIcons) {
+            if (other == alias) continue
+            packageManager.setComponentEnabledSetting(
+                ComponentName(this, "$packageName.$other"),
+                PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                PackageManager.DONT_KILL_APP,
+            )
         }
     }
 

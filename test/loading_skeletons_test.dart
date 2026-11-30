@@ -253,12 +253,11 @@ void main() {
     ]);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
-    // Stage the tabs past the Now Playing transition, then open
-    // the Lyrics tab.
+    // Stage the pane past the Now Playing transition; the desktop stage
+    // opens on the lyrics, so no tab has to be picked.
     env.state.openNow();
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
-    await tester.tap(find.text('Lyrics'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     // The failed fetch clears the flag instead of sticking on

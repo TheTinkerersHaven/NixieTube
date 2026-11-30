@@ -44,14 +44,26 @@ class DesktopWebViewChallengeSolver {
         ),
       ),
     );
-    await web.addScriptToExecuteOnDocumentCreated(
-      '$lib\nObject.assign(globalThis, lib);\n$core',
-    );
-    // A data: URL gives the solver its own blank document without the
-    // default composer page's Trusted Types CSP, which rejects the
-    // solver's `Function(...)` evaluation on every load after the first.
-    await web.launch('data:text/html;charset=utf-8,<html><body></body></html>');
-    await _waitUntilLoaded(web);
+    try {
+      await web.addScriptToExecuteOnDocumentCreated(
+        '$lib\nObject.assign(globalThis, lib);\n$core',
+      );
+      // A data: URL gives the solver its own blank document without the
+      // default composer page's Trusted Types CSP, which rejects the
+      // solver's `Function(...)` evaluation on every load after the first.
+      await web.launch(
+        'data:text/html;charset=utf-8,<html><body></body></html>',
+      );
+      await _waitUntilLoaded(web);
+    } catch (_) {
+      // The window exists already: closing it here is what keeps a failing
+      // solve from leaving a hidden browser (tens of MB) behind for the
+      // rest of the run.
+      try {
+        await web.close();
+      } catch (_) {}
+      rethrow;
+    }
     _web = web;
     _opening = null;
     return web;
@@ -99,7 +111,19 @@ class DesktopWebViewChallengeSolver {
     required bool retire,
   }) async {
     final web = await _ensure(lib, core);
-    final result = await web.evaluateJavaScript(script);
+    final Object? result;
+    try {
+      // Bounded inside the serialized unit: the caller's timeout rejects
+      // its own future but leaves this one — and therefore [_tail] —
+      // pending, so every later solve queued behind a wedged document and
+      // timed out too.
+      result = await web
+          .evaluateJavaScript(script)
+          .timeout(const Duration(seconds: 30));
+    } catch (_) {
+      await _discard(web);
+      rethrow;
+    }
     if (retire) {
       // WebKit's composer enforces a Trusted Types policy that rejects
       // the solver's `Function(...)` evaluation after the first script
@@ -108,6 +132,16 @@ class DesktopWebViewChallengeSolver {
       unawaited(_retireAndPrepare(lib, core, web));
     }
     return result?.toString() ?? '';
+  }
+
+  /// Drops a WebView that stopped answering, so the next solve opens a
+  /// fresh document instead of queueing behind the dead one.
+  Future<void> _discard(Webview web) async {
+    if (identical(_web, web)) _web = null;
+    _opening = null;
+    try {
+      await web.close();
+    } catch (_) {}
   }
 
   Future<void> _retireAndPrepare(String lib, String core, Webview web) async {

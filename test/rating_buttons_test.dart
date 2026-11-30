@@ -19,6 +19,7 @@ import 'package:nixietube/core/player/player_controller.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/screens/now_playing_screen.dart';
+import 'package:nixietube/ui/widgets/player_bar.dart';
 import 'package:nixietube/ui/theme.dart';
 
 class _SlowTube extends FakeTube {
@@ -72,7 +73,14 @@ Future<AppState> _boot(WidgetTester tester, FakeTube tube) async {
       home: Scaffold(
         body: ChangeNotifierProvider.value(
           value: state,
-          child: const NowPlayingScreen(),
+          // The window draws the page and the one player bar over it: the
+          // thumbs belong to the bar.
+          child: const Stack(
+            children: [
+              Positioned.fill(child: NowPlayingScreen()),
+              Positioned(left: 0, right: 0, bottom: 0, child: PlayerBar()),
+            ],
+          ),
         ),
       ),
     ),

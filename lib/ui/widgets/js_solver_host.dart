@@ -32,10 +32,23 @@ class JsSolverHost extends StatefulWidget {
   State<JsSolverHost> createState() => _JsSolverHostState();
 }
 
+/// How long the document may take to finish loading before the WebView
+/// hook is written off and the core solver takes over.
+const _readyTimeout = Duration(seconds: 20);
+
+/// Ceiling for one `runJavaScriptReturningResult`, so a wedged platform
+/// channel cannot hang a resolve either.
+const _evalTimeout = Duration(seconds: 30);
+
 class _JsSolverHostState extends State<JsSolverHost> {
   WebViewController? _controller;
   final Completer<void> _ready = Completer<void>();
   WebViewSolveHook? _hook;
+
+  /// Set when the document failed to load or the WebView could not be
+  /// created. The hook then fails at once: waiting out [_readyTimeout] on
+  /// every play would add its 20 s to each age-restricted track.
+  bool _failed = false;
 
   @override
   void initState() {
@@ -62,6 +75,12 @@ class _JsSolverHostState extends State<JsSolverHost> {
             onPageFinished: (_) {
               if (!_ready.isCompleted) _ready.complete();
             },
+            onWebResourceError: (error) {
+              if (error.isForMainFrame != false) {
+                _failed = true;
+                _log.w('WebView document failed: ${error.description}');
+              }
+            },
           ),
         ),
       );
@@ -76,8 +95,26 @@ class _JsSolverHostState extends State<JsSolverHost> {
       );
       _controller = controller;
       _hook = (script) async {
-        await _ready.future;
-        final result = await controller.runJavaScriptReturningResult(script);
+        if (_failed) {
+          throw const JsChallengeException('WebView solver unavailable');
+        }
+        // A document that never finishes loading must not hold the whole
+        // resolve: the core solver falls back to its own engine when this
+        // throws, which is far better than a play that never starts. The
+        // failure is remembered, so the next play does not wait out the
+        // same timeout again.
+        try {
+          await _ready.future.timeout(_readyTimeout);
+        } on TimeoutException {
+          _failed = true;
+          rethrow;
+        }
+        if (_failed) {
+          throw const JsChallengeException('WebView solver unavailable');
+        }
+        final result = await controller
+            .runJavaScriptReturningResult(script)
+            .timeout(_evalTimeout);
         return result.toString();
       };
       webviewSolveHook = _hook;
@@ -85,6 +122,7 @@ class _JsSolverHostState extends State<JsSolverHost> {
     } catch (error) {
       // The core solver falls back to its own engine; a failed WebView
       // must not take the app down.
+      _failed = true;
       _log.w('WebView solver host failed: $error');
     }
   }

@@ -33,7 +33,20 @@ class DesktopBotGuardRuntime {
 
   Future<String> _evaluateNow(String script) async {
     final web = await _ensure();
-    final result = await web.evaluateJavaScript(script);
+    // Bounded: the JS side has its own deadline, but that never starts if
+    // the call itself never returns, and a wedged WebView would then hold
+    // the resolve (and every later evaluation behind [_tail]) forever.
+    final Object? result;
+    try {
+      result = await web
+          .evaluateJavaScript(script)
+          .timeout(const Duration(seconds: 20));
+    } catch (_) {
+      // A document that stopped answering stays broken: drop it, or every
+      // later mint pays the same timeout before falling back.
+      await reset();
+      rethrow;
+    }
     return result?.toString() ?? '';
   }
 
@@ -68,8 +81,17 @@ class DesktopBotGuardRuntime {
         ),
       ),
     );
-    await web.launch(botGuardOriginUrl);
-    await _waitUntilLoaded(web);
+    try {
+      await web.launch(botGuardOriginUrl);
+      await _waitUntilLoaded(web);
+    } catch (_) {
+      // Close it: the window already exists, and a load that fails would
+      // otherwise leave a hidden browser behind for every later attempt.
+      try {
+        await web.close();
+      } catch (_) {}
+      rethrow;
+    }
     _log.d('BotGuard document ready');
     return web;
   }

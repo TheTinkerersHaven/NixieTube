@@ -11,6 +11,7 @@ import 'package:provider/provider.dart';
 import 'app_state.dart';
 import 'app_shell_desktop.dart';
 import 'app_shell_mobile.dart';
+import 'widgets/player_bar.dart';
 import 'navigation.dart';
 import 'screens/now_playing_screen.dart';
 import 'screens/onboarding_screen.dart';
@@ -35,6 +36,10 @@ class _AppShellState extends State<AppShell> {
   /// What a back press does, in the order the user sees it: close what
   /// covers the page, then step back a page, then leave the app.
   void _handleBack() {
+    // The keyboard is a layer of its own, as it is on Android: while a
+    // field holds it, the press only puts it away and the step the user
+    // aimed at (a page, or leaving) stays for the next press.
+    if (_dismissKeyboard()) return;
     final state = context.read<AppState>();
     if (state.lyricsFull) {
       state.collapseLyrics();
@@ -76,6 +81,21 @@ class _AppShellState extends State<AppShell> {
     final shell = compact
         ? AppShellMobile(body: body, navIndex: navIndex, onNavTap: _onNavTap)
         : AppShellDesktop(body: body, navIndex: navIndex, onNavTap: _onNavTap);
+    // Desktop draws the player bar once, at the top of the window's stack:
+    // the pages and the Now Playing overlay pass behind it, and it is never
+    // unmounted — entering the player only switches its layout. On phones
+    // the bar belongs to the shell's column, above the navigation bar.
+    final window = Stack(
+      children: [
+        shell,
+        _NowPlayingOverlay(),
+        const _DialogWatcher(),
+        const _ErrorWatcher(),
+        // Pinned to the bottom edge, above everything else.
+        if (!compact)
+          const Positioned(left: 0, right: 0, bottom: 0, child: PlayerBar()),
+      ],
+    );
     return PopScope(
       // The shell owns the platform's back press, because the screens
       // below live in a nested navigator the system cannot address. It
@@ -102,10 +122,7 @@ class _AppShellState extends State<AppShell> {
           if (event is KeyDownEvent &&
               event.logicalKey == LogicalKeyboardKey.space) {
             final focused = FocusManager.instance.primaryFocus;
-            final editing =
-                focused?.context
-                    ?.findAncestorWidgetOfExactType<EditableText>() !=
-                null;
+            final editing = focused != null && _isTextField(focused);
             if (!editing) {
               final state = context.read<AppState>();
               if (state.playerState.current != null) {
@@ -116,17 +133,26 @@ class _AppShellState extends State<AppShell> {
           }
           return KeyEventResult.ignored;
         },
-        child: Stack(
-          children: [
-            shell,
-            _NowPlayingOverlay(),
-            const _DialogWatcher(),
-            const _ErrorWatcher(),
-          ],
-        ),
+        child: window,
       ),
     );
   }
+}
+
+/// Whether [node] is a text field's focus node, i.e. the platform
+/// keyboard is up for it and typing keys belong to it.
+bool _isTextField(FocusNode node) =>
+    node.context?.findAncestorWidgetOfExactType<EditableText>() != null;
+
+/// Puts the platform keyboard away when a text field holds it, and says
+/// whether it did. A field that something covers is only hidden, never
+/// unmounted, so it keeps its IME connection: it has to give up focus,
+/// not just be asked to stop showing the keyboard.
+bool _dismissKeyboard() {
+  final focused = FocusManager.instance.primaryFocus;
+  if (focused == null || !_isTextField(focused)) return false;
+  focused.unfocus();
+  return true;
 }
 
 int? _navIndex(Screen screen) {
@@ -503,6 +529,10 @@ class _NowPlayingOverlayState extends State<_NowPlayingOverlay>
     if (open != _lastOpen) {
       _lastOpen = open;
       if (open) {
+        // The covered page keeps its focus — and with it the keyboard,
+        // which would draw over the player and pop back up when the
+        // overlay closes.
+        _dismissKeyboard();
         _controller.forward();
       } else {
         _controller.reverse();
@@ -585,19 +615,38 @@ class _ErrorWatcherState extends State<_ErrorWatcher> {
   @override
   Widget build(BuildContext context) {
     final error = context.select<AppState, String?>((s) => s.playerState.error);
-    if (error != _shownFor) {
-      _shownFor = error;
+    // A one-shot message from a failed user action (a "load more" that
+    // could not reach YouTube) rides the same SnackBar.
+    final transient = context.select<AppState, String?>(
+      (s) => s.transientMessage,
+    );
+    final shown = transient ?? error;
+    if (shown != _shownFor) {
+      _shownFor = shown;
       // The engine reports MPV's benign file-cache notice as an error;
       // it resolves on its own and must not page the user.
-      if (error != null && !error.contains('Failed to create file cache')) {
+      if (shown != null && !shown.contains('Failed to create file cache')) {
         final messenger = ScaffoldMessenger.of(context);
+        final action = context.read<AppState>().transientAction;
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted) return;
           messenger.showSnackBar(
-            SnackBar(behavior: SnackBarBehavior.floating, content: Text(error)),
+            SnackBar(
+              behavior: SnackBarBehavior.floating,
+              content: Text(shown),
+              action: action == null
+                  ? null
+                  : SnackBarAction(label: 'Retry', onPressed: action),
+            ),
           );
         });
       }
+    }
+    if (transient != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        context.read<AppState>().clearTransientMessage();
+      });
     }
     return const SizedBox.shrink();
   }

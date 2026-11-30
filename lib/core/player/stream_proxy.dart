@@ -30,13 +30,13 @@ class StreamProxy {
 
   static final StreamProxy instance = StreamProxy._();
 
+  Future<HttpServer>? _starting;
   HttpServer? _server;
   HttpClient? _client;
+  static const _tokenAlphabet = 'abcdefghijklmnopqrstuvwxyz0123456789';
   final String _token = List.generate(
     16,
-    (_) => 'abcdefghijklmnopqrstuvwxyz0123456789'.codeUnitAt(
-      Random.secure().nextInt(36),
-    ),
+    (_) => _tokenAlphabet[Random.secure().nextInt(_tokenAlphabet.length)],
   ).join();
 
   /// Resolves a fresh raw URL for [videoId]. Wired by the app to the
@@ -63,6 +63,14 @@ class StreamProxy {
   final Set<String> _strictUrls = {};
   static const _maxStrict = 32;
 
+  /// Connecting to the edge is bounded, and so is waiting for its headers:
+  /// a URL the edge has quietly stopped answering would otherwise leave the
+  /// engine waiting on a request that never resolves.
+  static const _connectTimeout = Duration(seconds: 10);
+  static const _headerTimeout = Duration(seconds: 20);
+  static const _idleTimeout = Duration(seconds: 20);
+  static const _bodyIdleTimeout = Duration(seconds: 30);
+
   /// The track whose bytes the capture holds, so a track change can drop
   /// what the previous one left behind.
   String? _lastTrack;
@@ -70,7 +78,7 @@ class StreamProxy {
   /// Returns a loopback URL that proxies [url]. [videoId] lets the
   /// proxy re-resolve when the URL's 1 MB budget runs out.
   Future<String> wrap(String url, {String? videoId}) async {
-    final server = _server ??= await _start();
+    final server = await _serverOrStart();
     final query = {
       's': url,
       if (videoId != null && videoId.isNotEmpty) 'v': videoId,
@@ -79,9 +87,28 @@ class StreamProxy {
         '?${Uri(queryParameters: query).query}';
   }
 
+  /// The bound server, starting it once. Concurrent callers share one
+  /// [HttpServer.bind]: the second one would otherwise race the first and
+  /// leave a socket listening with nobody serving it.
+  Future<HttpServer> _serverOrStart() async {
+    final running = _server;
+    if (running != null) return running;
+    final starting = _starting ??= _start();
+    try {
+      return _server ??= await starting;
+    } catch (_) {
+      // A failed bind leaves nothing to share: the next call retries.
+      _starting = null;
+      rethrow;
+    }
+  }
+
   Future<HttpServer> _start() async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    final client = HttpClient()..autoUncompress = false;
+    final client = HttpClient()
+      ..autoUncompress = false
+      ..connectionTimeout = _connectTimeout
+      ..idleTimeout = _idleTimeout;
     _client = client;
     server.listen((request) {
       unawaited(_handle(request, client));
@@ -203,7 +230,10 @@ class StreamProxy {
       }
       // Capture what the engine is already streaming, so a track played
       // once is on disk for the next time without a second download.
-      final capture = (request.method == 'GET' && videoId != null)
+      final serveable =
+          upstream.statusCode == HttpStatus.ok ||
+          upstream.statusCode == HttpStatus.partialContent;
+      final capture = (request.method == 'GET' && videoId != null && serveable)
           ? cache?.beginCapture(
               videoId,
               _startOf(upstream, clientRange),
@@ -211,17 +241,19 @@ class StreamProxy {
             )
           : null;
       if (capture == null) {
-        await upstream.pipe(response);
+        await _pipeBody(response, _relay(upstream));
       } else {
         try {
-          await response.addStream(
-            upstream.map((chunk) {
-              capture.add(chunk);
-              return chunk;
-            }),
+          await _pipeBody(
+            response,
+            _relay(
+              upstream.map((chunk) {
+                capture.add(chunk);
+                return chunk;
+              }),
+            ),
           );
         } finally {
-          await response.close();
           await capture.close();
         }
       }
@@ -233,6 +265,34 @@ class StreamProxy {
       } catch (_) {}
     }
   }
+
+  /// Relays [body] into [response] and closes it whatever happens, so a
+  /// stalled or failed body cannot leave the client waiting on a response
+  /// that is never finished.
+  Future<void> _pipeBody(HttpResponse response, Stream<List<int>> body) async {
+    try {
+      await response.addStream(body);
+    } finally {
+      try {
+        await response.close();
+      } catch (_) {}
+    }
+  }
+
+  /// Relays [body], giving up when no byte arrives for [_bodyIdleTimeout].
+  ///
+  /// The upstream client's `idleTimeout` only expires connections sitting in
+  /// the pool; an in-flight response whose socket goes quiet never times out
+  /// on its own. Without this the request handler waits for the OS to give
+  /// up (minutes), and with capture on, its `.part` stays claimed the whole
+  /// time: `trim()` and `dropCapturesExcept()` skip it, and `beginCapture()`
+  /// refuses the track.
+  Stream<List<int>> _relay(Stream<List<int>> body) => body.timeout(
+    _bodyIdleTimeout,
+    onTimeout: (sink) => sink.addError(
+      TimeoutException('upstream body stalled', _bodyIdleTimeout),
+    ),
+  );
 
   /// Opens [target] with the client's own range first. Only when the edge
   /// refuses it does the request fall back to a bounded chunk: an
@@ -304,16 +364,21 @@ class StreamProxy {
       'bytes $start-$end/${total ?? '*'}',
     );
     response.headers.set(HttpHeaders.contentLengthHeader, '${end - start + 1}');
-    _log.d('$track $start-$end from the capture '
-        '(${prefix.length} bytes held)');
+    _log.d(
+      '$track $start-$end from the capture '
+      '(${prefix.length} bytes held)',
+    );
     try {
       await response.addStream(prefix.file.openRead(start, end + 1));
       await response.close();
     } catch (error) {
-      // A half-written capture is not worth failing the request over:
-      // the client asks again and the network answers it.
+      // The headers are already out, so this request cannot be answered
+      // again: a second response on it throws and leaves it unclosed. Cut
+      // the body short and let the client's next request take the network.
       _log.d('capture serve failed: $error');
-      return false;
+      try {
+        await response.close();
+      } catch (_) {}
     }
     return true;
   }
@@ -348,8 +413,20 @@ class StreamProxy {
       await response.close();
       return;
     }
-    final start = int.tryParse(match.group(1) ?? '') ?? 0;
-    final requestedEnd = int.tryParse(match.group(2) ?? '');
+    final requestedStart = int.tryParse(match.group(1) ?? '');
+    final suffix = int.tryParse(match.group(2) ?? '');
+    // `bytes=-N` asks for the last N bytes, not for the first N.
+    final start =
+        requestedStart ??
+        (suffix == null ? 0 : (total - suffix < 0 ? 0 : total - suffix));
+    if (start >= total) {
+      response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
+      response.headers.set(HttpHeaders.contentRangeHeader, 'bytes */$total');
+      response.headers.set(HttpHeaders.contentLengthHeader, '0');
+      await response.close();
+      return;
+    }
+    final requestedEnd = requestedStart == null ? null : suffix;
     final end = (requestedEnd ?? total - 1).clamp(start, total - 1);
     response.statusCode = HttpStatus.partialContent;
     response.headers.set(
@@ -386,7 +463,9 @@ class StreamProxy {
     String target,
     String? range,
   ) async {
-    final upstream = await client.openUrl(method, Uri.parse(target));
+    final upstream = await client
+        .openUrl(method, Uri.parse(target))
+        .timeout(_connectTimeout);
     upstream.headers.set(
       HttpHeaders.userAgentHeader,
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
@@ -395,7 +474,12 @@ class StreamProxy {
     if (range != null) {
       upstream.headers.set(HttpHeaders.rangeHeader, range);
     }
-    return upstream.close();
+    try {
+      return await upstream.close().timeout(_headerTimeout);
+    } on TimeoutException {
+      upstream.abort();
+      rethrow;
+    }
   }
 
   void _rememberFresh(String original, String fresh) {
@@ -439,8 +523,19 @@ class StreamProxy {
 
   /// Stops the proxy and closes its client.
   Future<void> close() async {
-    await _server?.close(force: true);
+    final started = _starting;
+    _starting = null;
+    final server = _server;
     _server = null;
+    await server?.close(force: true);
+    // A start still in flight has no server yet: wait for it so the
+    // socket it is binding is closed rather than leaked, and never handed
+    // to the next caller.
+    if (started != null) {
+      try {
+        await (await started).close(force: true);
+      } catch (_) {}
+    }
     _client?.close(force: true);
     _client = null;
     _freshByOriginal.clear();

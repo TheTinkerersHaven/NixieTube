@@ -208,6 +208,164 @@ void main() {
     });
   });
 
+  group('verifyLogin', () {
+    InnerTube tubeFor(Object body, {int status = 200}) {
+      final client = mockDio((options) async => (status, jsonEncode(body)));
+      final tube = InnerTube(
+        dio: client,
+        auth: const AuthSession(cookie: 'SAPISID=abc', sapisidHash: 'hash'),
+      );
+      addTearDown(tube.close);
+      return tube;
+    }
+
+    test('a library page with shelves is a good cookie', () async {
+      final tube = tubeFor({
+        'contents': {
+          'musicShelfRenderer': {'contents': <dynamic>[]},
+        },
+      });
+      expect(await tube.verifyLogin(), LoginCheck.ok);
+    });
+
+    test('an empty library page is not a refusal', () async {
+      // A brand-new account renders exactly this; it used to be read as
+      // "YouTube rejected that cookie".
+      final tube = tubeFor({'contents': <String, dynamic>{}});
+      expect(await tube.verifyLogin(), LoginCheck.unreachable);
+    });
+
+    test('throttling is not a refusal', () async {
+      final tube = tubeFor({
+        'error': {'code': 429},
+      });
+      expect(await tube.verifyLogin(), LoginCheck.unreachable);
+    });
+
+    test('a 401 is a refusal', () async {
+      final tube = tubeFor({
+        'error': {'code': 401},
+      }, status: 401);
+      expect(await tube.verifyLogin(), LoginCheck.rejected);
+    });
+  });
+
+  group('shelf continuation', () {
+    Map<String, dynamic> row(String title, String videoId) => {
+      'musicResponsiveListItemRenderer': {
+        'playlistItemData': {'videoId': videoId},
+        'flexColumns': [
+          {
+            'musicResponsiveListItemFlexColumnRenderer': {
+              'text': {
+                'runs': [
+                  {
+                    'text': title,
+                    'navigationEndpoint': {
+                      'watchEndpoint': {'videoId': videoId},
+                    },
+                  },
+                ],
+              },
+            },
+          },
+          {
+            'musicResponsiveListItemFlexColumnRenderer': {
+              'text': {
+                'runs': [
+                  {'text': 'Artist • 3:25'},
+                ],
+              },
+            },
+          },
+        ],
+      },
+    };
+
+    test(
+      'a continued page appends its rows and keeps the next token',
+      () async {
+        final sent = <Map<String, dynamic>>[];
+        final client = mockDio((options) async {
+          sent.add(jsonDecode(options.data as String) as Map<String, dynamic>);
+          // The shape YouTube answers a continuation with: appended items,
+          // not a tab layout.
+          return _envelope({
+            'onResponseReceivedActions': [
+              {
+                'appendContinuationItemsAction': {
+                  'continuationItems': [
+                    row('Later Song', 'later'),
+                    {
+                      'continuationItemRenderer': {
+                        'continuationEndpoint': {
+                          'continuationCommand': {'token': 'next-token'},
+                        },
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          });
+        });
+        final tube = InnerTube(dio: client);
+        addTearDown(tube.close);
+
+        final more = await tube.loadMoreShelf('page-token');
+        expect(sent.single['continuation'], 'page-token');
+        expect(more.items, hasLength(1));
+        expect((more.items.single as SongItem).track.videoId, 'later');
+        expect(more.continuation, 'next-token');
+      },
+    );
+
+    test('a renderer-shaped continuation is read like a page', () async {
+      final client = mockDio((options) async {
+        return _envelope({
+          'continuationContents': {
+            'sectionListContinuation': {
+              'contents': [
+                {
+                  'musicCarouselShelfRenderer': {
+                    'header': {
+                      'musicCarouselShelfBasicHeaderRenderer': {
+                        'title': {
+                          'runs': [
+                            {'text': 'Row'},
+                          ],
+                        },
+                      },
+                    },
+                    'contents': [
+                      {
+                        'musicTwoRowItemRenderer': {
+                          'title': {
+                            'runs': [
+                              {'text': 'Carousel Song'},
+                            ],
+                          },
+                          'navigationEndpoint': {
+                            'watchEndpoint': {'videoId': 'carousel'},
+                          },
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          },
+        });
+      });
+      final tube = InnerTube(dio: client);
+      addTearDown(tube.close);
+
+      final more = await tube.loadMoreShelf('page-token');
+      expect((more.items.single as SongItem).track.videoId, 'carousel');
+    });
+  });
+
   group('clientVersion', () {
     test('matches 1.YYYYMMDD.01.00', () {
       expect(

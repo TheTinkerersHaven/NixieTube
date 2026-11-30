@@ -42,6 +42,7 @@ class TrackRow extends StatefulWidget {
     this.removable = false,
     this.onRemove,
     this.showViews = false,
+    this.preferViews = false,
     this.albumRows = false,
     this.flush = false,
     this.contextMenu = true,
@@ -66,6 +67,11 @@ class TrackRow extends StatefulWidget {
   /// Shows the row's play count under the duration (artist top
   /// songs, album tracks) when the backend provided one.
   final bool showViews;
+
+  /// Phones: the play count takes the trailing slot instead of the
+  /// like/dislike buttons, which move into the row's menu. Artist pages
+  /// rank songs by plays, so the count earns the space the thumbs took.
+  final bool preferViews;
 
   /// Album detail rows: the hero card already shows the cover and the
   /// album name, so on phones the row drops the artwork thumbnail and
@@ -151,6 +157,10 @@ class _TrackRowState extends State<TrackRow> with TrackMenuHost<TrackRow> {
     // and the album name, and keep a fixed 28dp index.
     final compact = isCompactLayout(context);
     final albumRows = widget.albumRows;
+    // A phone row has room for one trailing thing: on pages that rank songs
+    // by plays, that thing is the count, and the thumbs move to the menu.
+    final viewsLabel = _viewsLabel;
+    final viewsAsTrailing = compact && widget.preferViews && viewsLabel != null;
     final subtitle = [
       track.artistNames(),
       if (!albumRows) track.album?.name ?? '',
@@ -232,39 +242,47 @@ class _TrackRowState extends State<TrackRow> with TrackMenuHost<TrackRow> {
           // space instead of crammed into the row's far corner. On
           // phones the duration lives in the subtitle, so this column
           // would only steal width from the title.
-          if (!compact && (track.durationSec > 0 || _viewsLabel != null))
-            Builder(
-              builder: (context) {
-                // Locals promote; the getter does not.
-                final viewsLabel = _viewsLabel;
-                return SizedBox(
-                  width: 72,
-                  child: Padding(
-                    padding: const EdgeInsets.only(right: 4),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        if (track.durationSec > 0)
-                          Text(
-                            formatDuration(track.durationSec),
-                            style: Theme.of(context).textTheme.bodySmall,
-                          ),
-                        if (viewsLabel != null)
-                          Text(
-                            viewsLabel,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.bodySmall
-                                ?.copyWith(color: scheme.onSurfaceVariant),
-                          ),
-                      ],
-                    ),
-                  ),
-                );
-              },
+          if (viewsAsTrailing)
+            Padding(
+              padding: const EdgeInsets.only(right: 12),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 96),
+                child: Text(
+                  viewsLabel,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(context).textTheme.bodySmall
+                      ?.copyWith(color: scheme.onSurfaceVariant),
+                ),
+              ),
             ),
-          if (rateable && signedIn) ...[
+          if (!compact && (track.durationSec > 0 || viewsLabel != null))
+            SizedBox(
+              width: 72,
+              child: Padding(
+                padding: const EdgeInsets.only(right: 4),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    if (track.durationSec > 0)
+                      Text(
+                        formatDuration(track.durationSec),
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    if (viewsLabel != null)
+                      Text(
+                        viewsLabel,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodySmall
+                            ?.copyWith(color: scheme.onSurfaceVariant),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          if (rateable && signedIn && !viewsAsTrailing) ...[
             IconButton(
               icon: Icon(
                 liked ? Icons.thumb_up_rounded : Icons.thumb_up_outlined,
@@ -299,7 +317,7 @@ class _TrackRowState extends State<TrackRow> with TrackMenuHost<TrackRow> {
                 track: track,
               ),
             ),
-          ] else ...[
+          ] else if (!viewsAsTrailing) ...[
             if (track.rating == RatingStatus.like ||
                 track.rating == RatingStatus.dislike)
               // Same 48dp box as the buttons, so the static icon keeps
@@ -359,6 +377,9 @@ class _TrackRowState extends State<TrackRow> with TrackMenuHost<TrackRow> {
               context,
               track,
               showPlaylists: widget.showPlaylists,
+              // Phones that spent the trailing slot on the play count keep
+              // rating reachable here.
+              showRating: viewsAsTrailing && rateable && signedIn,
               onRemove: widget.removable ? widget.onRemove : null,
             ),
             onClose: () {
@@ -376,10 +397,11 @@ class _TrackRowState extends State<TrackRow> with TrackMenuHost<TrackRow> {
             child: card,
           )
         : card;
-    // Hosts with their own row menu (Up Next) opt out of the row-local
-    // right-click. On phones there is no hover to reveal the ⋮ either,
-    // so press-and-hold opens the same menu at the press point.
-    if (!contextMenu && !compact) return anchored;
+    // A host that owns the row menu (Up Next) owns it on a phone too: the
+    // row must not wire a long press to a *different* menu underneath it,
+    // which is what made the queue sheet's own actions (remove, play next)
+    // unreachable by touch.
+    if (!contextMenu) return anchored;
     return GestureDetector(
       onSecondaryTapDown: contextMenu
           ? (details) => openTrackMenu(
@@ -406,9 +428,26 @@ List<Widget> trackMenuItems(
   BuildContext context,
   Track track, {
   bool showPlaylists = true,
+  bool showRating = false,
   VoidCallback? onRemove,
 }) {
   final state = context.read<AppState>();
+
+  /// Rates [track] the way the row's thumb buttons do.
+  M3EMenuItemButton rating(
+    RatingStatus target, {
+    required IconData icon,
+    required String label,
+  }) {
+    return M3EMenuItemButton(
+      onPressed: () =>
+          state.rateTrackFeedback(context, track.videoId, target, track: track),
+      leadingIcon: Icon(icon),
+      child: Text(label),
+    );
+  }
+
+  final liked = state.isLiked(track.videoId);
   return [
     M3EMenuItemButton(
       onPressed: () =>
@@ -416,6 +455,30 @@ List<Widget> trackMenuItems(
       leadingIcon: const Icon(Icons.playlist_play_rounded),
       child: const Text('Play next'),
     ),
+    if (showRating) ...[
+      liked
+          ? rating(
+              RatingStatus.indifferent,
+              icon: Icons.thumb_up_rounded,
+              label: 'Remove like',
+            )
+          : rating(
+              RatingStatus.like,
+              icon: Icons.thumb_up_outlined,
+              label: 'Like',
+            ),
+      track.rating == RatingStatus.dislike
+          ? rating(
+              RatingStatus.indifferent,
+              icon: Icons.thumb_down_rounded,
+              label: 'Remove dislike',
+            )
+          : rating(
+              RatingStatus.dislike,
+              icon: Icons.thumb_down_outlined,
+              label: 'Dislike',
+            ),
+    ],
     if (showPlaylists)
       M3EMenuItemButton(
         onPressed: () =>

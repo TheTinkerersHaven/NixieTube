@@ -37,6 +37,7 @@ import '../core/models/models.dart';
 import '../core/player/player_controller.dart';
 import '../core/player/player_state.dart';
 import '../sys/cache_store.dart';
+import 'widgets/browser_login_mobile.dart' show clearSystemCookies;
 import '../sys/updater.dart';
 import '../sys/sys_config.dart';
 import '../sys/log.dart';
@@ -57,6 +58,9 @@ typedef LrclibLyrics =
 
 /// Loads one track's lyrics from YouTube Music.
 typedef YtmLyrics = Future<List<LyricLine>> Function(Track track);
+
+/// Loads one track's lyrics from one provider of the priority chain.
+typedef LyricsFetch = Future<List<LyricLine>> Function(Track track);
 
 /// Loaded state of the home feed.
 ///
@@ -224,6 +228,15 @@ int queueSignature(List<Track> queue) {
 /// its 0→actual latch reveals the duration label; `seekEpoch` because
 /// sliders re-anchor on it.
 bool isProgressOnlyUpdate(PlayerState prev, PlayerState next) {
+  // A new instance of the track or the queue means the player rebuilt them:
+  // a track change, or the late enrichment merging fuller credits into a
+  // sparse row. That is a content change even when the ids and ratings
+  // match, and treating it as progress is what left the player bar and the
+  // Now Playing header showing the pre-enrichment row for the whole song.
+  if (!identical(prev.current, next.current) ||
+      !identical(prev.queue, next.queue)) {
+    return false;
+  }
   return prev.current?.videoId == next.current?.videoId &&
       prev.current?.rating == next.current?.rating &&
       prev.playing == next.playing &&
@@ -238,8 +251,7 @@ bool isProgressOnlyUpdate(PlayerState prev, PlayerState next) {
       prev.autoplay == next.autoplay &&
       prev.error == next.error &&
       prev.sleepTimerMode == next.sleepTimerMode &&
-      prev.sleepTimerEndsAtMs == next.sleepTimerEndsAtMs &&
-      queueSignature(prev.queue) == queueSignature(next.queue);
+      prev.sleepTimerEndsAtMs == next.sleepTimerEndsAtMs;
 }
 
 /// True when [next] differs from [prev] only in volume: everything a
@@ -358,6 +370,8 @@ class AppState extends ChangeNotifier {
     // LRCLIB and YT Music over the network.
     LrclibLyrics? lrclibLyrics,
     YtmLyrics? ytmLyrics,
+    // Test seam: replaces any of the chain's providers wholesale.
+    Map<LyricsSource, LyricsFetch>? lyricFetchers,
     // Test seam: cookie session file. Production uses the shared
     // config dir; tests must pass a temp path — the login/logout
     // flows create and delete this file, and must never touch the
@@ -371,6 +385,15 @@ class AppState extends ChangeNotifier {
     _openUrl = openUrl;
     _lrclibLyrics = lrclibLyrics ?? _fetchLrclibLyrics;
     _ytmLyrics = ytmLyrics ?? _fetchYtmLyrics;
+    _lyricFetchers = {
+      LyricsSource.betterLyrics: _fetchBetterLyrics,
+      LyricsSource.unison: _fetchUnisonLyrics,
+      LyricsSource.lyricsPlus: _fetchLyricsPlus,
+      LyricsSource.kugou: _fetchKugou,
+      LyricsSource.lrclib: _lrclibChainFetch,
+      LyricsSource.ytmusic: _ytmLyrics,
+      ...?lyricFetchers,
+    };
     _streamResolver = streamResolver ?? StreamResolver();
     _updater = updater ?? Updater();
     _rating = RatingService(likesTrack: _isLikedTrack);
@@ -381,11 +404,7 @@ class AppState extends ChangeNotifier {
       recordEnrichedRating: _recordEnrichedRating,
       onChanged: _safeNotify,
     );
-    _playback = PlaybackReporter(
-      tube: tube,
-      config: config,
-      notify: _safeNotify,
-    );
+    _playback = PlaybackReporter(tube: tube, notify: _safeNotify);
     _playerSub = _player.states.listen(_onPlayerState);
     _loadLocalRecents();
     _loadTrackMeta();
@@ -665,15 +684,28 @@ class AppState extends ChangeNotifier {
   /// Navigates forward, pushing [screen] on top of the current page.
   /// A detail page starts loading its item before its route is built.
   void go(Screen screen, {BrowseItem? detail}) {
+    final from = _nav.screen;
     if (!_nav.go(screen, detail: detail)) return;
     if (screen == Screen.detail) _ensureDetail(detail);
+    // A section left behind starts fresh: moving on to another tab must not
+    // bring the last query and its results back. A detail page opened from
+    // the results keeps them — that is the same search, one page deeper.
+    if (from == Screen.search &&
+        screen != Screen.search &&
+        screen != Screen.detail) {
+      _resetSearch();
+    }
     _safeNotify();
   }
 
   /// Returns to the page below, if any. The popped page's route animates
   /// out of the way; the page revealed under it is the target's.
   void goBack() {
+    final from = _nav.screen;
     if (!_nav.goBack()) return;
+    // Leaving the search page drops what was searched for; the next visit
+    // starts on the field.
+    if (from == Screen.search) _resetSearch();
     _safeNotify();
   }
 
@@ -681,8 +713,19 @@ class AppState extends ChangeNotifier {
   /// gesture or the platform's back button. A page the app popped itself
   /// is already gone from the stack, so this is a no-op for it.
   void navPopped(int id) {
+    final wasSearch = _nav.pages.any(
+      (entry) => entry.id == id && entry.screen == Screen.search,
+    );
     if (!_nav.popped(id)) return;
+    if (wasSearch) _resetSearch();
     _safeNotify();
+  }
+
+  /// Drops the search page's own state: the query, its results and the live
+  /// suggestions. The query history is the user's, and survives.
+  void _resetSearch() {
+    _searchState.clearSearch();
+    _searchState.clearSuggestions();
   }
 
   /// Reloads the current detail page in place (used after edits such as
@@ -993,18 +1036,42 @@ class AppState extends ChangeNotifier {
     try {
       final more = await tube.loadMoreShelf(shelf.continuation!);
       if (more.items.isEmpty) return;
+      // The row must still be the one that asked: a pull-to-refresh while
+      // this page was in flight replaced it, and appending to the old row
+      // would drop the fresh one's items. The token is what identifies
+      // that page, and it changes with every page fetched.
+      bool isSameRow(Shelf s) =>
+          s.title == shelf.title && s.continuation == shelf.continuation;
+      // The row can come from either feed: Explore's pinned rails
+      // ("New releases", "Trending") live in `explore`, and a page
+      // fetched for them used to be dropped on the floor.
+      final inShelves = home.shelves.any(isSameRow);
+      final inExplore = home.explore.any(isSameRow);
+      if (!inShelves && !inExplore) return;
       final updated = Shelf(shelf.title, [
         ...shelf.items,
         // The feed's suggested "Liked Music" card never shows.
         ...more.items.where((item) => !isLikedPlaylistCard(item)),
       ], continuation: more.continuation);
       home = home.copyWith(
-        shelves: [
-          for (final s in home.shelves)
-            if (s.title == shelf.title) updated else s,
-        ],
+        shelves: inShelves
+            ? [
+                for (final s in home.shelves)
+                  if (isSameRow(s)) updated else s,
+              ]
+            : null,
+        explore: inExplore
+            ? [
+                for (final s in home.explore)
+                  if (isSameRow(s)) updated else s,
+              ]
+            : null,
       );
       _safeNotify();
+    } catch (error) {
+      // A load more that fails leaves the button up with nothing to show:
+      // say so instead of swallowing it.
+      showTransient('Couldn\'t load more: ${friendlyError(error)}');
     } finally {
       _loadingMoreShelves.remove(shelf.title);
       _safeNotify();
@@ -1090,10 +1157,32 @@ class AppState extends ChangeNotifier {
 
   int _homeGen = 0;
 
+  /// Library generation: bumped whenever the lists are cleared (sign-out),
+  /// so a fetch that started under the old session cannot republish its
+  /// rows over the cleared state.
+  int _libraryGen = 0;
+
   /// Last queue identity seen on the player stream (video ids only;
   /// rating restamps must not retrigger). A change means new tracks
   /// entered Up Next, so their like states need a stamp pass.
   String _lastQueueKey = '';
+
+  /// The queue a [_queueKey] value was built from, and that value.
+  ///
+  /// The ticker emits twice a second with the same queue list, so building
+  /// the key anew meant a full join (tens of KB for a big playlist) on
+  /// every tick, asleep or paused. Every queue edit allocates a new list,
+  /// so the instance is a sound key.
+  List<Track>? _queueKeySource;
+  String _queueKeyValue = '';
+
+  /// The queue's video ids, memoised against the queue instance.
+  String _queueKey(List<Track> queue) {
+    if (identical(queue, _queueKeySource)) return _queueKeyValue;
+    _queueKeySource = queue;
+    _queueKeyValue = queue.map((t) => t.videoId).join(',');
+    return _queueKeyValue;
+  }
 
   /// Reloads the home shelves feed from InnerTube.
   ///
@@ -1477,7 +1566,10 @@ class AppState extends ChangeNotifier {
         }
       } catch (e) {
         if (_detailStale(key, gen)) return;
-        _publishDetail(key, DetailUiState(loading: false, error: friendlyError(e)));
+        _publishDetail(
+          key,
+          DetailUiState(loading: false, error: friendlyError(e)),
+        );
       }
       if (_detailGens[key] == gen) _detailLoading.remove(key);
       _safeNotify();
@@ -1488,7 +1580,25 @@ class AppState extends ChangeNotifier {
   /// not publish into it.
   bool _detailStale(String key, int gen) => _detailGens[key] != gen;
 
-  void _publishDetail(String key, DetailUiState detail) => _details[key] = detail;
+  /// Bound on remembered detail pages. Each one holds a whole parsed page
+  /// — a 5000-song playlist is thousands of tracks — and nothing else in
+  /// this class is unbounded, so a long browsing session used to keep
+  /// every page it had ever opened.
+  static const _detailsCap = 16;
+
+  void _publishDetail(String key, DetailUiState detail) {
+    _details[key] = detail;
+    final pinned = {key, _detailKey(detailItem)};
+    while (_details.length > _detailsCap) {
+      final oldest = _details.keys.firstWhere(
+        (k) => !pinned.contains(k) && !_detailLoading.contains(k),
+        orElse: () => '',
+      );
+      if (oldest.isEmpty) break;
+      _details.remove(oldest);
+      _detailGens.remove(oldest);
+    }
+  }
 
   /// Loads an artist detail, enriching its top songs with durations and
   /// views from the songs playlist BEFORE publishing, so the first paint
@@ -2375,6 +2485,7 @@ class AppState extends ChangeNotifier {
   /// wipe the library — liked songs included.
   Future<void> loadLibrary() async {
     final api = _api;
+    final gen = ++_libraryGen;
     _libraryLoading = true;
     _quickPicksLoading = true;
     // Discover is built from this library, so its slot is held open from
@@ -2400,7 +2511,9 @@ class AppState extends ChangeNotifier {
 
     Future<void> playlists() async {
       try {
-        _playlists = await api.playlists();
+        final rows = await api.playlists();
+        if (gen != _libraryGen) return;
+        _playlists = rows;
         // The liked entry is derived, not served: re-add it so whichever
         // slot answers second cannot drop it.
         _updateLikedPlaylistEntry();
@@ -2413,11 +2526,13 @@ class AppState extends ChangeNotifier {
 
     Future<void> activity() async {
       try {
-        _activity = mergeLocalRecents(
-          _stampKnownRatings(_stampTrackMeta(await api.recentActivity())),
-          _localRecents,
+        final rows = _stampKnownRatings(
+          _stampTrackMeta(await api.recentActivity()),
         );
-        _refreshRecentArtists();
+        if (gen == _libraryGen) {
+          _activity = mergeLocalRecents(rows, _localRecents);
+          _refreshRecentArtists();
+        }
       } catch (_) {}
       gridSlotLanded();
       _safeNotify();
@@ -2425,16 +2540,32 @@ class AppState extends ChangeNotifier {
 
     Future<void> artists() async {
       try {
-        _artists = (await api.subscriptions()).whereType<BrowseItem>().toList();
+        final rows = (await api.subscriptions())
+            .whereType<BrowseItem>()
+            .toList();
+        if (gen != _libraryGen) return;
+        _artists = rows;
+        // These are the channels the account follows: without seeding the
+        // subscribed set from them, every artist page offered "Subscribe"
+        // to an artist already followed, and tapping it could only ever
+        // subscribe again — unfollowing took two taps.
+        _subscribed
+          ..clear()
+          ..addAll(rows.map((a) => a.browseId));
       } catch (_) {}
       _safeNotify();
     }
 
     Future<void> liked() async {
       try {
-        _liked = _stampKnownRatings(
+        final rows = _stampKnownRatings(
           _stampTrackMeta(await api.likedVideos(max: _likedHead)),
         );
+        if (gen != _libraryGen) {
+          gridSlotLanded();
+          return;
+        }
+        _liked = rows;
         // The playlist's own count, which can exceed the rows the shelf
         // renders.
         _likedCount = api.likedCount;
@@ -2458,6 +2589,10 @@ class AppState extends ChangeNotifier {
     unawaited(() async {
       try {
         final full = await api.likedVideos();
+        // Same fence as the four slots: this walk is the slowest call in
+        // the method, so signing out while it pages through must not
+        // republish the previous account's hearts and "Liked songs".
+        if (gen != _libraryGen) return;
         if (full.length > _liked.length) {
           // The grid and the liked card read the head of this list, which
           // the first request already served: repaint only when it moved,
@@ -2785,10 +2920,31 @@ class AppState extends ChangeNotifier {
     _libraryLoading = true;
     _enterPlaylistView();
     try {
-      final detail = await _fetchPlaylistDetail(browseId, params);
-      final tracks = await _playlistTracks(detail, id);
+      final page = await _fetchPlaylistDetail(browseId, params);
+      final tracks = await _playlistTracks(page.detail, id);
       if (gen != _openPlaylistGen) return;
-      _publishPlaylist(detail, tracks, current, id, initialSubtitle);
+      if (page.failure != null && tracks.isEmpty) {
+        // Nothing answered and the row fallback had nothing either: keep
+        // the seed row's title, artwork and count, and offer a retry,
+        // instead of painting an empty playlist over it.
+        _openPlaylist = OpenPlaylist(
+          current,
+          const [],
+          subtitle: initialSubtitle,
+          editable: _playlists.any((p) => p.id == id),
+        );
+        showTransient(
+          'Couldn\'t load this playlist',
+          action: () => _loadOpenPlaylist(
+            current,
+            browseId: browseId,
+            params: params,
+            initialSubtitle: initialSubtitle,
+          ),
+        );
+        return;
+      }
+      _publishPlaylist(page.detail, tracks, current, id, initialSubtitle);
       _stampOpenPlaylistRatings(tracks, id, gen);
     } finally {
       // A stale load must not clear the new view's spinner.
@@ -2799,16 +2955,23 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  /// Reads the playlist page, tolerating a failed request.
-  Future<PlaylistDetail?> _fetchPlaylistDetail(
+  /// Reads the playlist page, reporting whether it answered at all.
+  ///
+  /// A failure used to be indistinguishable from an empty playlist: the
+  /// page came back null, the row-list fallback came back empty, and the
+  /// view published a playlist of zero songs with no way to retry.
+  Future<({PlaylistDetail? detail, Object? failure})> _fetchPlaylistDetail(
     String browseId,
     String? params,
   ) async {
     try {
       final pageId = browseId.startsWith('PL') ? 'VL$browseId' : browseId;
-      return await _tube.playlist(pageId, params: params);
-    } catch (_) {
-      return null;
+      return (
+        detail: await _tube.playlist(pageId, params: params),
+        failure: null,
+      );
+    } catch (error) {
+      return (detail: null, failure: error);
     }
   }
 
@@ -3556,140 +3719,336 @@ class AppState extends ChangeNotifier {
     return (track: results[0] as Track, likeCount: likes);
   }
 
-  /// The tab's provider lookups: production fetches, or the seams a test
-  /// injects. Independent on purpose — neither ever answers for the other.
+  /// The tab's provider lookups, keyed by source: production fetches, or
+  /// the seams a test injects. Each provider is asked on its own — none
+  /// ever answers for another — and the chain below decides which one the
+  /// tab ends up showing.
   late final LrclibLyrics _lrclibLyrics;
   late final YtmLyrics _ytmLyrics;
+  late final Map<LyricsSource, LyricsFetch> _lyricFetchers;
+
+  /// Providers the priority chain asks, highest first: the persisted order
+  /// minus anything switched off.
+  List<LyricsSource> get lyricsProviders {
+    final out = <LyricsSource>[];
+    for (final key in _config.lyricsProviders.split(',')) {
+      final source = LyricsSource.tryFromKey(key.trim());
+      if (source != null && !out.contains(source)) out.add(source);
+    }
+    return out;
+  }
+
+  /// Rewrites the priority chain and reloads the current track, so a
+  /// reorder or a switch shows its effect without skipping a track.
+  void setLyricsProviders(List<LyricsSource> providers) {
+    final value = providers.map((s) => s.name).join(',');
+    if (_config.lyricsProviders == value) return;
+    _config.lyricsProviders = value;
+    // The cached answer was the previous chain's verdict.
+    _lyricsCache.clear();
+    final key = _player.state.current?.videoId;
+    if (key == null || key.isEmpty) {
+      _safeNotify();
+      return;
+    }
+    _lyrics = [];
+    _lyricsProvider = null;
+    _resetLyricsChoices();
+    _safeNotify();
+    unawaited(_loadLyrics(key));
+  }
 
   List<LyricLine> _lyrics = [];
   List<LyricLine> get lyrics => _lyrics;
 
-  /// True while the shown provider's lyrics are being fetched (cache
-  /// hits publish immediately and never flash a skeleton). Drives the
-  /// shimmering placeholder lines.
+  /// Provider the shown lyrics came from: null while fetching, and null
+  /// when every enabled provider missed the track.
+  LyricsSource? _lyricsProvider;
+  LyricsSource? get lyricsProvider => _lyricsProvider;
+
+  /// True while the chain is still asking providers (cache hits publish
+  /// immediately and never flash a skeleton). Drives the shimmering
+  /// placeholder lines.
   bool _lyricsLoading = false;
   bool get lyricsLoading => _lyricsLoading;
 
-  /// Fences concurrent lyric fetches (track skips, provider
-  /// switches): only the latest fetch may publish its result.
+  /// Fences concurrent chains (track skips, a reorder mid-fetch): only the
+  /// latest one may publish its result.
   int _lyricsGen = 0;
 
-  /// Provider the Lyrics tab is showing. Follows the persisted choice,
-  /// except when LRCLIB has nothing for the track: the tab then moves
-  /// to YT Music for that track without touching the preference.
-  LyricsSource _lyricsView = LyricsSource.lrclib;
-  LyricsSource get lyricsSource => _lyricsView;
+  /// One track's resolved lyrics with the provider that answered, so a
+  /// revisit or a provider switch costs nothing. Only resolved lookups are
+  /// stored — an empty one included, because every enabled provider was
+  /// asked and the answer is the answer. Evicts the oldest entry past
+  /// [lyricsCacheCap] so a long queue cannot grow the map without bound.
+  final Map<String, ({LyricsSource source, List<LyricLine> lines})>
+  _lyricsCache = {};
 
-  /// Switches the lyrics provider, persisting the choice and loading the
-  /// newly selected source for the current track.
-  void setLyricsSource(LyricsSource source) {
-    if (_config.lyricsSource != source.name) {
-      _config.lyricsSource = source.name;
-    }
-    if (_lyricsView == source) return;
-    _showLyricsSource(source, autoSwitch: false);
-  }
-
-  /// Lyrics results per track and provider (`$videoId:${source.name}`),
-  /// so re-tapping a provider never refetches. Only successful lookups
-  /// are stored — an empty one included — because a failure has to be
-  /// retried the next time the provider is shown. Evicts the oldest
-  /// entries past [lyricsCacheCap] so a long queue can't grow the map
-  /// without bound.
-  final Map<String, List<LyricLine>> _lyricsCache = {};
-
-  /// Upper bound on the per-provider lyric cache.
   static const lyricsCacheCap = 96;
 
-  /// Stores a provider's result under [cacheKey], evicting the oldest
-  /// entry when the cap is reached.
-  void _cacheLyrics(String cacheKey, List<LyricLine> lines) {
+  /// Stores a chain result under [key], evicting the oldest entry when the
+  /// cap is reached.
+  void _cacheLyrics(String key, List<LyricLine> lines, LyricsSource? source) {
+    if (source == null) return;
     if (_lyricsCache.length >= lyricsCacheCap &&
-        !_lyricsCache.containsKey(cacheKey)) {
+        !_lyricsCache.containsKey(key)) {
       _lyricsCache.remove(_lyricsCache.keys.first);
     }
-    _lyricsCache[cacheKey] = lines;
+    _lyricsCache[key] = (source: source, lines: lines);
   }
 
-  /// Shows [source] for the current track, taking its lyrics from the
-  /// per-provider cache or fetching them from the network.
-  void _showLyricsSource(LyricsSource source, {required bool autoSwitch}) {
-    _lyricsView = source;
-    final key = _player.state.current?.videoId;
-    _lyrics = [];
-    _lyricsLoading = false;
-    _safeNotify();
-    if (key == null || key.isEmpty) return;
-    unawaited(_loadLyrics(key, source, autoSwitch: autoSwitch));
+  /// How good an answer is, best last: word timing with the voices told
+  /// apart, then word timing, then timed lines, then plain text.
+  ///
+  /// The voices only count at the top. A provider that says who sings what
+  /// is worth more than one that does not — but only when it can also stamp
+  /// the words, because that is the only place the attribution shows: a
+  /// line-synced duet cannot mark which of two voices is singing when.
+  static int _lyricsRank(List<LyricLine> lines) {
+    final timing = lyricTimingOf(lines).index;
+    if (timing < LyricTiming.word.index) return timing;
+    return timing * 2 + (lyricVoiceCount(lines) > 1 ? 1 : 0);
   }
 
-  /// Loads [source]'s lyrics for [key] into the tab. The providers stay
-  /// independent: a result is only ever shown under the provider that
-  /// produced it, and a miss shows that provider's empty state. With
-  /// [autoSwitch], an LRCLIB miss moves the tab to YT Music instead.
-  Future<void> _loadLyrics(
-    String key,
-    LyricsSource source, {
-    required bool autoSwitch,
-  }) async {
+  /// The best rank [_lyricsRank] can give: word timing with two voices.
+  static final int _lyricsTopRank = _lyricsRank(const [
+    LyricLine(
+      timeMs: 0,
+      text: 'a',
+      words: [LyricWord(startMs: 0, endMs: 1, text: 'a')],
+      singer: 'v1',
+    ),
+    LyricLine(
+      timeMs: 2,
+      text: 'b',
+      words: [LyricWord(startMs: 2, endMs: 3, text: 'b')],
+      singer: 'v2',
+    ),
+  ]);
+
+  /// Asks the enabled providers in priority order for [key] and keeps the
+  /// best answer.
+  ///
+  /// A miss (or a failure) moves on to the next provider instead of ending
+  /// the search, and so does a hit that could be bettered: word-by-word
+  /// lyrics that tell two voices apart beat word-by-word lyrics that do
+  /// not, which beat a timed line, which beats untimed text — with the list
+  /// order deciding between two answers of the same rank. Each improvement
+  /// is published as it arrives, so the tab shows a timed line while a lower
+  /// provider is still being asked for the same song sung word by word.
+  Future<void> _loadLyrics(String key) async {
     final gen = ++_lyricsGen;
-    final cacheKey = '$key:${source.name}';
-    final cached = _lyricsCache[cacheKey];
+    final cached = _lyricsCache[key];
     if (cached != null) {
-      _publishLyrics(cached, source, autoSwitch: autoSwitch);
+      _publishLyrics(cached.lines, cached.source);
       return;
     }
-
     _lyricsLoading = true;
     _safeNotify();
-    var lines = const <LyricLine>[];
-    var loaded = false;
-    try {
-      lines = await _fetchLyrics(key, source);
-      loaded = true;
-    } catch (_) {
-      // A failed lookup ends on the same empty state as "no lyrics"
-      // and is left uncached, so showing the provider tries again.
+    final providers = lyricsProviders;
+    ({LyricsSource source, List<LyricLine> lines})? best;
+    var bestRank = -1;
+    for (final source in providers) {
+      final track = _player.state.current;
+      if (gen != _lyricsGen || track == null || track.videoId != key) return;
+      final fetch = _lyricFetchers[source];
+      if (fetch == null) continue;
+      var lines = const <LyricLine>[];
+      try {
+        // Above the 30 s each provider request allows, not below it: a slow
+        // but working lookup must finish, or the tab shows the empty state
+        // and repeats the whole lookup next time.
+        lines = await fetch(track).timeout(const Duration(seconds: 35));
+      } catch (_) {
+        // A provider that fails is a miss for this track; the chain goes on.
+        continue;
+      }
+      if (lines.isEmpty) continue;
+      // Providers that stamp a voice per line often leave it unnamed; the
+      // track's credits can name it for the ordinary duet.
+      lines = inSongOrder(
+        withSingerNames(
+          lines,
+          artists: [for (final artist in track.artists) artist.name],
+          title: track.title,
+        ),
+      );
+      _lyricsOffers[source] = LyricsOffer(lines: lines);
+      final rank = _lyricsRank(lines);
+      if (rank <= bestRank) continue;
+      best = (source: source, lines: lines);
+      bestRank = rank;
+      _lyricsAutoSource = source;
+      if (gen != _lyricsGen) return;
+      if (_player.state.current?.videoId != key) return;
+      // Show the improvement at once: a line-synced answer is already
+      // useful while the providers below it are still being asked for a
+      // word-synced cut of the same song.
+      _publishLyrics(lines, source);
+      if (rank >= _lyricsTopRank) break;
     }
-    // Cache a completed lookup even when a newer fetch owns the tab:
-    // the entry is keyed by its own track and provider.
-    if (loaded) _cacheLyrics(cacheKey, lines);
-    if (gen != _lyricsGen || _player.state.current?.videoId != key) return;
-    _publishLyrics(lines, source, autoSwitch: autoSwitch);
+    if (gen != _lyricsGen) return;
+    if (_player.state.current?.videoId != key) return;
+    final winner = best;
+    _lyricsAsking.clear();
+    if (winner == null) {
+      _lyrics = const [];
+      _lyricsProvider = null;
+      _lyricsLoading = false;
+      _safeNotify();
+      return;
+    }
+    _cacheLyrics(key, winner.lines, winner.source);
+  }
+
+  /// What each enabled provider has for the song on screen, filling in as
+  /// the answers land.
+  ///
+  /// Separate from [_loadLyrics], which stops as soon as it has the best
+  /// answer it can hope for: the sheet has to name what *every* provider
+  /// would give before the user can pick between them.
+  final Map<LyricsSource, LyricsOffer> _lyricsOffers = {};
+
+  /// The providers [_collectLyricsOffers] is still waiting on.
+  final Set<LyricsSource> _lyricsAsking = {};
+
+  /// What the chain itself chose for this song, so "automatic" can be put
+  /// back without asking again.
+  LyricsSource? _lyricsAutoSource;
+  LyricsSource? get lyricsAutoSource => _lyricsAutoSource;
+
+  /// The provider the user picked for this song, or null while the chain is
+  /// choosing. Cleared when the song changes: the choice is about the track
+  /// in front of them, not a new default.
+  LyricsSource? _lyricsPinned;
+  LyricsSource? get lyricsPinned => _lyricsPinned;
+
+  /// What each provider has for the current track. Missing entries are
+  /// providers that have not been asked yet.
+  Map<LyricsSource, LyricsOffer> get lyricsOffers =>
+      Map.unmodifiable(_lyricsOffers);
+
+  /// True while [collectLyricsOffers] is still waiting on [source].
+  bool lyricsAsking(LyricsSource source) => _lyricsAsking.contains(source);
+
+  /// Asks every enabled provider for the current track, publishing each
+  /// answer as it arrives. Cheap to call twice: a provider already settled
+  /// is not asked again.
+  Future<void> collectLyricsOffers() async {
+    final track = _player.state.current;
+    if (track == null) return;
+    final key = track.videoId;
+    for (final source in lyricsProviders) {
+      if (_lyricsOffers.containsKey(source) || _lyricsAsking.contains(source)) {
+        continue;
+      }
+      final fetch = _lyricFetchers[source];
+      if (fetch == null) continue;
+      // No notification here: the row reads "Asking…" from the missing
+      // offer anyway, and this runs from a widget's initState — notifying
+      // then marks the state provider dirty during the build phase, which
+      // the framework refuses and which leaves every dependent widget below
+      // it stale.
+      _lyricsAsking.add(source);
+      List<LyricLine> lines;
+      try {
+        lines = await fetch(track).timeout(const Duration(seconds: 35));
+      } catch (_) {
+        lines = const [];
+      }
+      _lyricsAsking.remove(source);
+      if (_player.state.current?.videoId != key) return;
+      _lyricsOffers[source] = LyricsOffer(
+        lines: lines.isEmpty
+            ? const []
+            : inSongOrder(
+                withSingerNames(
+                  lines,
+                  artists: [for (final artist in track.artists) artist.name],
+                  title: track.title,
+                ),
+              ),
+      );
+      _safeNotify();
+    }
+  }
+
+  /// Shows [source]'s answer for this song instead of the chain's.
+  void useLyricsSource(LyricsSource source) {
+    final offer = _lyricsOffers[source];
+    final key = _player.state.current?.videoId;
+    if (offer == null || key == null || offer.lines.isEmpty) return;
+    _lyricsPinned = source;
+    _publishLyrics(offer.lines, source);
+    _cacheLyrics(key, offer.lines, source);
+  }
+
+  /// Goes back to the chain's own choice for this song.
+  void useAutomaticLyrics() {
+    _lyricsPinned = null;
+    final auto = _lyricsAutoSource;
+    final offer = auto == null ? null : _lyricsOffers[auto];
+    if (auto == null || offer == null || offer.lines.isEmpty) {
+      _safeNotify();
+      return;
+    }
+    _publishLyrics(offer.lines, auto);
+  }
+
+  /// Forgets the per-song choice and what was learned about it, so the next
+  /// track is chosen automatically.
+  void _resetLyricsChoices() {
+    _lyricsOffers.clear();
+    _lyricsAsking.clear();
+    _lyricsAutoSource = null;
+    _lyricsPinned = null;
   }
 
   /// Publishes [lines] as the tab's lyrics, ending the loading phase.
-  void _publishLyrics(
-    List<LyricLine> lines,
-    LyricsSource source, {
-    required bool autoSwitch,
-  }) {
+  void _publishLyrics(List<LyricLine> lines, LyricsSource? source) {
     _lyrics = lines;
+    _lyricsProvider = source;
     _lyricsLoading = false;
     _safeNotify();
-    if (autoSwitch && lines.isEmpty && source == LyricsSource.lrclib) {
-      _showLyricsSource(LyricsSource.ytmusic, autoSwitch: false);
-    }
   }
 
-  /// Fetches one provider's lyrics for the current track.
-  Future<List<LyricLine>> _fetchLyrics(String key, LyricsSource source) async {
-    final current = _player.state.current;
-    if (current == null || current.videoId != key) return const <LyricLine>[];
-    switch (source) {
-      case LyricsSource.lrclib:
-        final result = await _lrclibLyrics(current);
-        // LRCLIB also knows the album YTM sometimes omits; fill it in.
-        final album = result.album;
-        if (album != null &&
-            album.isNotEmpty &&
-            _player.state.current?.videoId == key) {
-          _player.updateTrackAlbum(key, album);
-        }
-        return result.lines;
-      case LyricsSource.ytmusic:
-        return _ytmLyrics(current);
+  /// Production lookups for the word-sync providers. Each one answers with
+  /// lines or nothing; the chain treats a throw as a miss.
+  Future<List<LyricLine>> _fetchBetterLyrics(Track track) => fetchBetterLyrics(
+    track.artistNames(),
+    track.title,
+    track.album?.name ?? '',
+    track.durationSec,
+  );
+
+  Future<List<LyricLine>> _fetchUnisonLyrics(Track track) => fetchUnisonLyrics(
+    track.videoId,
+    track.artistNames(),
+    track.title,
+    track.durationSec,
+  );
+
+  Future<List<LyricLine>> _fetchLyricsPlus(Track track) => fetchLyricsPlus(
+    track.artistNames(),
+    track.title,
+    track.album?.name ?? '',
+    track.durationSec,
+  );
+
+  Future<List<LyricLine>> _fetchKugou(Track track) =>
+      fetchKugouLyrics(track.artistNames(), track.title, track.durationSec);
+
+  /// The LRCLIB provider as the chain sees it: lines, plus the album name
+  /// LRCLIB knows that YTM sometimes omits.
+  Future<List<LyricLine>> _lrclibChainFetch(Track track) async {
+    final result = await _lrclibLyrics(track);
+    final album = result.album;
+    if (album != null &&
+        album.isNotEmpty &&
+        _player.state.current?.videoId == track.videoId) {
+      _player.updateTrackAlbum(track.videoId, album);
     }
+    return result.lines;
   }
 
   /// The production LRCLIB lookup behind [_lrclibLyrics].
@@ -3702,6 +4061,9 @@ class AppState extends ChangeNotifier {
       track.album?.name ?? '',
       track.durationSec,
     );
+    // Nothing answered: report a failure so the tab is not left holding an
+    // authoritative empty result for a track nobody asked about successfully.
+    if (!result.ok) throw const LyricsUnavailable();
     return (lines: result.lines, album: result.album);
   }
 
@@ -3755,7 +4117,7 @@ class AppState extends ChangeNotifier {
     // stamp their like states and track lengths. Keyed on ids only so the
     // restamp's own emission doesn't retrigger; progress ticks share the
     // queue, so this is a cheap string join twice a second at most.
-    final queueKey = s.queue.map((t) => t.videoId).join(',');
+    final queueKey = _queueKey(s.queue);
     if (queueKey != _lastQueueKey) {
       _lastQueueKey = queueKey;
       _stampQueueMetadata();
@@ -3767,9 +4129,8 @@ class AppState extends ChangeNotifier {
     if (track != null && key != null && key != _lastLyricKey) {
       _lastLyricKey = key;
       _lyrics = [];
-      // Each track starts on the persisted provider; an LRCLIB miss may
-      // move the tab to YT Music for this track only.
-      _lyricsView = LyricsSource.fromKey(_config.lyricsSource);
+      _lyricsProvider = null;
+      _resetLyricsChoices();
       _noteLocalHistory(track);
       _safeNotify();
       unawaited(_resolveCurrentMetadata(track));
@@ -3813,7 +4174,15 @@ class AppState extends ChangeNotifier {
   /// Last snapshot seen on the player stream, for progress detection.
   PlayerState? _lastNotified;
 
+  /// Bumped per palette request, so a late decode cannot publish over a
+  /// newer one.
+  int _paletteGen = 0;
+
   Future<void> _refreshPalette(String? url) async {
+    // The newest request wins: a slow decode of the previous track's cover
+    // used to land after the next one's palette and repaint the wash in
+    // the wrong hue for the rest of the song.
+    final gen = ++_paletteGen;
     if (url == null || url.isEmpty) {
       _coverPalette = [];
       _safeNotify();
@@ -3827,10 +4196,8 @@ class AppState extends ChangeNotifier {
       return;
     }
     try {
-      final image = await _art.image(url);
-      if (image == null || _disposed) return;
-      final bands = coverBands(image);
-      if (bands == null) return;
+      final bands = await _art.coverBandsOf(url);
+      if (bands == null || _disposed || gen != _paletteGen) return;
       final colors = bands
           .map((b) => Color.fromRGBO(b.$1, b.$2, b.$3, 1))
           .toList();
@@ -3955,7 +4322,14 @@ class AppState extends ChangeNotifier {
   /// Computes and caches the cover palette for [url] if not already
   /// present. Used by album/playlist views that need a backdrop wash
   /// independent of the Now Playing cover.
-  Future<List<Color>?> ensurePalette(String? url) async {
+  ///
+  /// [fromSource] samples the full-size artwork a page hero renders from
+  /// (the artist banner) instead of the square cover crop, so a page accent
+  /// taken from a banner costs no second download.
+  Future<List<Color>?> ensurePalette(
+    String? url, {
+    bool fromSource = false,
+  }) async {
     if (url == null || url.isEmpty) {
       _safeNotify();
       return null;
@@ -3963,12 +4337,9 @@ class AppState extends ChangeNotifier {
     final cached = _paletteCache[url];
     if (cached != null) return cached;
     try {
-      final image = await _art.image(url);
-      if (image == null) {
-        _safeNotify();
-        return null;
-      }
-      final bands = coverBands(image);
+      final bands = fromSource
+          ? await _art.sourceBandsOf(url)
+          : await _art.coverBandsOf(url);
       if (bands == null) {
         _safeNotify();
         return null;
@@ -3988,10 +4359,10 @@ class AppState extends ChangeNotifier {
 
   Future<void> _resolveCurrentMetadata(Track track) async {
     final key = track.videoId;
-    // Prefetch the tab's provider in parallel with the (slow) metadata
+    // Prefetch the tab's lyrics in parallel with the (slow) metadata
     // enrichment so the Lyrics tab is never waiting behind enrichTrack,
     // and the result is cached for instant re-serving on a later revisit.
-    unawaited(_loadLyrics(key, _lyricsView, autoSwitch: true));
+    unawaited(_loadLyrics(key));
     // Paint locally known like-state first: queue copies from search,
     // radio or shelves often carry unknown ratings for liked songs, and
     // the network read below may fail while the answer is known locally.
@@ -4162,8 +4533,17 @@ class AppState extends ChangeNotifier {
       }
       final previous = _tube.auth;
       _tube.auth = session;
-      final ok = await _tube.verifyLogin();
-      if (!ok) {
+      final check = await _tube.verifyLogin();
+      if (check == LoginCheck.unreachable) {
+        // The cookie was never judged: keep it and say so, instead of
+        // telling the user YouTube rejected a session it never saw.
+        _tube.auth = previous;
+        _loginDetail =
+            'Could not check that cookie: YouTube answered nothing, or '
+            'answered without a library. Try again in a moment.';
+        return false;
+      }
+      if (check == LoginCheck.rejected) {
         _tube.auth = previous;
         _loginDetail = 'YouTube rejected that cookie. Copy a fresh Cookie header while logged in.';
         return false;
@@ -4185,7 +4565,6 @@ class AppState extends ChangeNotifier {
           );
         }
       } catch (_) {}
-      await _saveAuth();
       _streamResolver.auth = _tube.auth;
       await _saveAuth();
       unawaited(_refreshAvatar());
@@ -4219,6 +4598,12 @@ class AppState extends ChangeNotifier {
     config.remove('cookie');
     config.remove('sapisidHash');
     config.remove('sessionToken');
+    // The removals queue behind the secret store's writes: a quit right
+    // after signing out would otherwise leave the cookie on the keyring.
+    unawaited(config.flushCredentials());
+    // And the in-app browser's jar: the sign-in page reads it, so it would
+    // otherwise hand this account straight back to the next attempt.
+    unawaited(clearSystemCookies());
     final current = _player.state.current;
     if (current != null) {
       _player.updateTrackRating(current.videoId, RatingStatus.unknown);
@@ -4230,6 +4615,7 @@ class AppState extends ChangeNotifier {
   /// paths so a partially-signed-out UI never shows the other
   /// session's leftovers as its own.
   void _clearLibraryLists() {
+    ++_libraryGen;
     _liked = [];
     _rating.setLikedIds({});
     _rating.clearCachedRatings();
@@ -4237,6 +4623,13 @@ class AppState extends ChangeNotifier {
     _activity = [];
     _discover = [];
     _recentArtists = [];
+    _subscribed.clear();
+    _artists = [];
+    // The home feed is account-shaped too (listen again, mixes, quick
+    // picks). It was left on screen for the rest of the session, and a
+    // discover load still in flight could republish its rail.
+    ++_discoverGen;
+    home = HomeUiState();
     ++_openPlaylistGen;
     _openPlaylist = null;
     _openedPlaylistFromLibrary = true;
@@ -4271,6 +4664,44 @@ class AppState extends ChangeNotifier {
       _playback.loginValid = true;
       _playback.loginCheckedAt = 0;
     }
+    // The removals queue behind the secret store's writes: a quit (or an
+    // Activity finishing on a phone) right after signing out would
+    // otherwise leave the cookie on the keyring.
+    unawaited(config.flushCredentials());
+    // The sign-in page reads the WebView jar, which still holds Google's
+    // session for this account: clearing it is what makes the next "Sign
+    // in with Google" start signed out instead of importing the account
+    // the user just left.
+    unawaited(clearSystemCookies());
+    // And the feed itself, now signed out: the account's rails were just
+    // dropped, so refill them from the anonymous one.
+    unawaited(loadHome());
+    _safeNotify();
+  }
+
+  /// One-shot message for the shell's SnackBar: a user action that failed
+  /// somewhere without a place of its own to show it.
+  ///
+  /// Unlike [playerState]'s error this is not about playback, and it is
+  /// cleared once the shell has shown it.
+  String? transientMessage;
+
+  /// What the SnackBar's action does, when the failure has one (retrying
+  /// a page that did not load).
+  void Function()? transientAction;
+
+  /// Shows [message] in the shell's SnackBar on the next build.
+  void showTransient(String message, {void Function()? action}) {
+    transientMessage = message;
+    transientAction = action;
+    _safeNotify();
+  }
+
+  /// Called by the shell once it has shown [transientMessage].
+  void clearTransientMessage() {
+    if (transientMessage == null && transientAction == null) return;
+    transientMessage = null;
+    transientAction = null;
     _safeNotify();
   }
 
@@ -4355,7 +4786,10 @@ class AppState extends ChangeNotifier {
 
   /// Remembered tab index (Up next / Lyrics / Info) for the Now
   /// Playing overlay, so reopening lands on the last tab used.
-  int _nowPlayingTabIndex = 0;
+  /// The pane the Now Playing view remembers (Up next 0, Lyrics 1, Info 2).
+  /// Lyrics is the default: the desktop stage opens on them, and the phone
+  /// sheet names the pane it wants when it opens.
+  int _nowPlayingTabIndex = 1;
   int get nowPlayingTabIndex => _nowPlayingTabIndex;
   set nowPlayingTabIndex(int v) {
     if (v == _nowPlayingTabIndex) return;

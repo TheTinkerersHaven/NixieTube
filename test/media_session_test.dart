@@ -422,8 +422,25 @@ void main() {
           handler.playbackState.value.processingState,
           AudioProcessingState.idle,
         );
+        // Closing the app is not "forget my queue": the next launch is
+        // meant to resume where it left off.
+        expect(await player.restoreSession(), isTrue);
       },
     );
+
+    test('stopping playback itself still forgets the session', () async {
+      final handler = PlaybackAudioHandler(player);
+      addTearDown(handler.disconnect);
+      handler.connect();
+      player.playTracks(const [_track]);
+      await Future<void>.delayed(Duration.zero);
+      await player.flushSession();
+
+      await handler.stop();
+      await player.flushSession();
+      expect(player.state.stopped, isTrue);
+      expect(await player.restoreSession(), isFalse);
+    });
 
     test('onTaskRemoved closes the app for good', () async {
       final handler = PlaybackAudioHandler(player);

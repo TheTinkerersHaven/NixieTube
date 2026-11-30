@@ -21,11 +21,13 @@ import 'dart:convert';
 import 'dart:io' show Platform;
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import '../../sys/http_client.dart';
 import '../../sys/log.dart';
 import '../player/stream_proxy.dart';
 import 'auth_session.dart';
+import '../models/audio_quality.dart';
 import 'desktop_botguard.dart';
 import 'js_challenge_solver.dart';
 import 'json.dart';
@@ -186,11 +188,10 @@ class ResolvedStream {
     required this.url,
     required this.bitrate,
     this.codec,
-    this.likes = -1,
-    this.dislikes = -1,
     this.durationSec = 0,
     this.cacheable = true,
     this.rangeLimited = false,
+    this.loudnessDb,
   });
 
   final String url;
@@ -207,15 +208,57 @@ class ResolvedStream {
   /// proxy; the VISIONOS URLs serve arbitrary ranges and play directly.
   final bool rangeLimited;
 
-  /// Public like count, or -1 when unknown.
-  final int likes;
-  final int dislikes;
+  /// How far the track sits above YouTube's loudness reference, in dB;
+  /// null when the response did not say.
+  ///
+  /// The player response of the web client names it per format, or once
+  /// for the whole track (`playerConfig.audioConfig`), and YouTube's own
+  /// player scales the output by `-loudnessDb` to reach the reference.
+  /// The native clients omit it, so normalisation is a no-op there.
+  final double? loudnessDb;
 
   /// Track length from the same player response, or 0 when absent. The
   /// player's `videoDetails` carries it, so a resolved track's queue row
   /// gets its length for free; that is the only source signed-out
   /// sessions have (list rows themselves never carry one).
   final int durationSec;
+}
+
+/// A JSON number as a double, or null when it is not one.
+double? _numOf(dynamic node) => switch (node) {
+  final num n => n.toDouble(),
+  final String s => double.tryParse(s),
+  _ => null,
+};
+
+/// The reference level YouTube normalises to, used when a response names
+/// the track's absolute loudness but not the distance from that target.
+const _defaultLoudnessTargetLkfs = -14.0;
+
+/// How far [format] of [res] sits above YouTube's loudness reference.
+///
+/// The web client's player response carries it in three shapes, in
+/// order of preference: on the format itself (a format mixed to its own
+/// loudness), once for the track (`audioConfig.loudnessDb`), or as the
+/// track's absolute level, which is the distance from the target. The
+/// native clients carry none of them.
+double? _loudnessOf(dynamic res, Map format) {
+  final own = _numOf(format['loudnessDb']);
+  if (own != null) return own;
+  final config = nav(res, const ['playerConfig', 'audioConfig']);
+  if (config is Map) {
+    final named = _numOf(config['loudnessDb']);
+    if (named != null) return named;
+    final absolute =
+        _numOf(config['perceptualLoudnessDb']) ??
+        _numOf(config['trackAbsoluteLoudnessLkfs']);
+    if (absolute != null) {
+      final target =
+          _numOf(config['loudnessTargetLkfs']) ?? _defaultLoudnessTargetLkfs;
+      return absolute - target;
+    }
+  }
+  return null;
 }
 
 String? _codecOf(String mime) {
@@ -236,6 +279,40 @@ class _CacheEntry {
   final DateTime expiry;
 }
 
+/// The stream to play from [streams] at [quality].
+///
+/// The highest bitrate that fits the ceiling; when every stream is above
+/// it, the lowest one instead (a smaller stream that plays beats a stall
+/// on a slow link). Null when there is nothing to play.
+@visibleForTesting
+ResolvedStream? bestStreamFor(
+  List<ResolvedStream> streams,
+  AudioQuality quality,
+) {
+  if (streams.isEmpty) return null;
+  final cap = quality.maxBitrate;
+  ResolvedStream? best;
+  ResolvedStream? lowest;
+  for (final stream in streams) {
+    if (lowest == null || stream.bitrate < lowest.bitrate) lowest = stream;
+    if (cap != null && stream.bitrate > cap) continue;
+    if (best == null || stream.bitrate > best.bitrate) best = stream;
+  }
+  return best ?? lowest;
+}
+
+/// How many times one resolve may refresh the visitor id.
+///
+/// One: a second client asking the same YouTube question usually gets the
+/// same verdict, so refreshing for each of them multiplies homepage reads
+/// without changing the answer.
+class _VisitorBudget {
+  bool _used = false;
+
+  /// Whether the caller may refresh; false once somebody already did.
+  bool take() => !_used ? (_used = true) : false;
+}
+
 /// Resolves direct audio stream URLs through the InnerTube player endpoint.
 class StreamResolver {
   StreamResolver({
@@ -245,6 +322,7 @@ class StreamResolver {
     this._authProvider,
     this.challengeSolver,
     this.presolvedPlayers,
+    this.quality,
   }) : _dio = dio ?? newHttpClient(),
        _auth = cookie == null
            ? auth
@@ -335,7 +413,14 @@ class StreamResolver {
     _visitor = null;
     _visitorAt = null;
     _cache.clear();
-    _poMinter?.invalidate();
+    // The minter holds its own client and BotGuard session: a reset that
+    // only dropped the session kept minting from the same pooled sockets.
+    _poMinter?.close();
+    _poMinter = null;
+    // The BotGuard document comes with it: a reset means "as if restarted",
+    // and a wedged document would keep failing every mint that follows.
+    unawaited(_botGuard?.close());
+    _botGuard = null;
     // The pre-solver reads through this client, so it has to be replaced
     // together with it.
     _presolved = null;
@@ -348,7 +433,11 @@ class StreamResolver {
   /// Forces the next resolve to mint URLs under a fresh visitor id.
   /// Called on every stream retry: retries that re-resolve under the same
   /// poisoned visitor just mint another dead URL family.
+  ///
+  /// The cached entries were minted under the poisoned visitor, so they go
+  /// with it: the retry that triggered this must not be answered from them.
   Future<void> refreshVisitor() async {
+    _cache.clear();
     await _visitorData(true);
   }
 
@@ -366,6 +455,9 @@ class StreamResolver {
     unawaited(solver.warmUp());
   }
 
+  /// The visitor fetch in flight, shared by every caller that needs one.
+  Future<String?>? _visitorFetch;
+
   /// Cached visitor id, fetched from the YouTube homepage once. Stream URLs
   /// are bound to it; [refresh] re-fetches after a rejection (visitor ids
   /// rotate server-side).
@@ -376,6 +468,20 @@ class StreamResolver {
         DateTime.now().difference(_visitorAt!) < visitorTtl) {
       return _visitor;
     }
+    // One fetch at a time: a burst of resolves (a shelf of tiles, a retry
+    // racing the prefetch) would otherwise each download the homepage.
+    final running = _visitorFetch;
+    if (running != null) return running;
+    final fetch = _fetchVisitor();
+    _visitorFetch = fetch;
+    try {
+      return await fetch;
+    } finally {
+      if (identical(_visitorFetch, fetch)) _visitorFetch = null;
+    }
+  }
+
+  Future<String?> _fetchVisitor() async {
     try {
       final res = await _dio
           .getUri<String>(
@@ -618,11 +724,15 @@ class StreamResolver {
   }
 
   /// The pre-solved script published for [playerId], or null when none is.
-  Future<String?> _presolvedFor(String? playerId) async {
+  Future<String?> _presolvedFor(
+    String? playerId, {
+    bool invalidate = false,
+  }) async {
     if (playerId == null || playerId.isEmpty) return null;
     try {
       final presolved = _presolved ??=
           presolvedPlayers ?? PresolvedPlayers(dio: _dio);
+      if (invalidate) await presolved.invalidate(playerId);
       return await presolved.fetch(playerId);
     } catch (error) {
       _log.d('pre-solved player lookup failed: $error');
@@ -649,6 +759,11 @@ class StreamResolver {
     return _ChallengeSource(playerJs: js, playerId: bootstrap.playerId);
   }
 
+  /// The bitrate ceiling the player asked for, re-read per resolve so a
+  /// settings change applies to the next track. Null or [AudioQuality.auto]
+  /// takes whatever is best.
+  final AudioQuality Function()? quality;
+
   /// Resolves the highest-bitrate direct audio URL for [videoId], or null
   /// when nothing playable is offered.
   ///
@@ -667,6 +782,9 @@ class StreamResolver {
     bool proxy = true,
     bool force = false,
   }) async {
+    // Shared by every client this resolve tries, so the visitor id is
+    // refreshed at most once for a track that no client can play.
+    final visitorBudget = _VisitorBudget();
     final entry = _cache[videoId];
     if (!force &&
         entry != null &&
@@ -693,7 +811,12 @@ class StreamResolver {
     );
 
     final visitor = await _visitorData(false);
-    final anonymous = await _resolveClient(videoId, _visionos, visitor);
+    final anonymous = await _resolveClient(
+      videoId,
+      _visionos,
+      visitor,
+      visitorBudget: visitorBudget,
+    );
     if (anonymous != null) {
       _rememberStream(videoId, anonymous);
       return await _finish(videoId, anonymous, proxy);
@@ -715,6 +838,7 @@ class StreamResolver {
         poToken: tokens?.playerRequest,
         streamToken: tokens?.streamingData,
         userAgent: tokens == null ? null : _poUserAgent,
+        visitorBudget: visitorBudget,
       );
       if (solved != null) {
         _rememberStream(videoId, solved);
@@ -727,7 +851,12 @@ class StreamResolver {
         _androidVr165,
         _androidVr161,
       ]) {
-        final stream = await _resolveClient(videoId, client, visitor);
+        final stream = await _resolveClient(
+          videoId,
+          client,
+          visitor,
+          visitorBudget: visitorBudget,
+        );
         if (stream != null) {
           _rememberStream(videoId, stream);
           return await _finish(videoId, stream, proxy);
@@ -737,7 +866,12 @@ class StreamResolver {
       // Signed out there is no session to solve ciphers with; the Android
       // VR clients still serve part of the public catalogue directly.
       for (final client in const [_androidVr165, _androidVr161]) {
-        final stream = await _resolveClient(videoId, client, visitor);
+        final stream = await _resolveClient(
+          videoId,
+          client,
+          visitor,
+          visitorBudget: visitorBudget,
+        );
         if (stream != null) {
           _rememberStream(videoId, stream);
           return await _finish(videoId, stream, proxy);
@@ -855,9 +989,14 @@ class StreamResolver {
     String? poToken,
     String? streamToken,
     String? userAgent,
+    _VisitorBudget? visitorBudget,
   }) async {
     dynamic res;
     for (final refresh in [false, true]) {
+      // A track no client can play is a content verdict, not a poisoned
+      // visitor: refreshing for every client turned one failed resolve
+      // into a handful of homepage downloads. One refresh per resolve.
+      if (refresh && visitorBudget != null && !visitorBudget.take()) break;
       final requestVisitor = await _visitorData(refresh);
       try {
         res = await _playerRequest(
@@ -911,11 +1050,10 @@ class StreamResolver {
         url: _appendQuery(stream.url, 'pot', streamToken),
         bitrate: stream.bitrate,
         codec: stream.codec,
-        likes: stream.likes,
-        dislikes: stream.dislikes,
         durationSec: stream.durationSec,
         cacheable: stream.cacheable,
         rangeLimited: client.rangeLimited,
+        loudnessDb: stream.loudnessDb,
       );
     }
     if (!client.rangeLimited) return stream;
@@ -923,12 +1061,40 @@ class StreamResolver {
       url: stream.url,
       bitrate: stream.bitrate,
       codec: stream.codec,
-      likes: stream.likes,
-      dislikes: stream.dislikes,
       durationSec: stream.durationSec,
       cacheable: stream.cacheable,
       rangeLimited: true,
+      loudnessDb: stream.loudnessDb,
     );
+  }
+
+  /// Solves the raw player script after a published artifact failed.
+  ///
+  /// Forgets the bad artifact first, so the next resolve does not fetch it
+  /// back from the branch, then runs the local (slower) path. Null when
+  /// even that does not answer.
+  Future<ResolvedStream?> _solveRawFallback(
+    _ChallengeSource source,
+    List<_CipherFormat> ciphered,
+    Set<String> nChallenges,
+    ChallengeSolver solver,
+  ) async {
+    try {
+      await _presolvedFor(source.playerId, invalidate: true);
+      final js = await _playerScript(authenticated: true);
+      if (js == null || js.isEmpty) return null;
+      final solved = await solver.solve(
+        playerId: source.playerId,
+        playerJs: js,
+        sigChallenges: [for (final format in ciphered) format.challenge],
+        nChallenges: nChallenges.toList(),
+      );
+      // Reuse the ordinary post-solve URL assembly.
+      return _streamFromSolved(ciphered, solved);
+    } catch (error) {
+      _log.w('Cipher solve fallback failed: $error');
+      return null;
+    }
   }
 
   /// Applies the loopback proxy to range-limited URLs (when [proxy] is
@@ -995,10 +1161,9 @@ class StreamResolver {
         url: playable,
         bitrate: stream.bitrate,
         codec: stream.codec,
-        likes: stream.likes,
-        dislikes: stream.dislikes,
         durationSec: stream.durationSec,
         cacheable: stream.cacheable,
+        loudnessDb: stream.loudnessDb,
       );
     } catch (error) {
       _log.w('stream proxy unavailable: $error');
@@ -1026,6 +1191,7 @@ class StreamResolver {
             bitrate: bitrate,
             codec: _codecOf(mime),
             durationSec: length ?? 0,
+            loudnessDb: _loudnessOf(res, format),
           ),
         );
       }
@@ -1070,6 +1236,7 @@ class StreamResolver {
               bitrate: bitrate,
               codec: _codecOf(mime),
               durationSec: length ?? 0,
+              loudnessDb: _loudnessOf(res, format),
             ),
           );
           continue;
@@ -1094,6 +1261,7 @@ class StreamResolver {
             bitrate: bitrate,
             codec: _codecOf(mime),
             durationSec: length ?? 0,
+            loudnessDb: _loudnessOf(res, format),
           ),
         );
       }
@@ -1131,28 +1299,25 @@ class StreamResolver {
       );
     } catch (error) {
       _log.w('Cipher solve failed for a WEB_REMIX response: $error');
+      // A published artifact can be wrong (the CI tool checks it against
+      // the player it came from, not against live challenges). It used to
+      // be served to every resolve until base.js rotated; dropping it and
+      // solving the raw script tries again for real.
+      if (source.preprocessed != null) {
+        final retried = await _solveRawFallback(
+          source,
+          ciphered,
+          nChallenges,
+          solver,
+        );
+        if (retried != null) return retried;
+      }
       return _bestStream(direct) ?? _hlsStream(res, length);
     }
 
     for (final format in ciphered) {
-      final sig = solved[format.challenge];
-      if (sig == null || sig.isEmpty) continue;
-      final url = _appendQuery(
-        _replaceQueryIfSolved(format.baseUrl, 'n', solved),
-        format.sigParam,
-        sig,
-      );
-      direct.add(
-        ResolvedStream(
-          url: url,
-          bitrate: format.bitrate,
-          codec: format.codec,
-          durationSec: format.durationSec,
-          // Deciphered URLs are single-use-ish: never serve them from
-          // the cache, or a replay minutes later gets a 403.
-          cacheable: false,
-        ),
-      );
+      final signed = _solvedStream(format, solved);
+      if (signed != null) direct.add(signed);
     }
     for (var i = 0; i < direct.length; i++) {
       final stream = direct[i];
@@ -1163,10 +1328,48 @@ class StreamResolver {
           bitrate: stream.bitrate,
           codec: stream.codec,
           durationSec: stream.durationSec,
+          loudnessDb: stream.loudnessDb,
         );
       }
     }
     return _bestStream(direct) ?? _hlsStream(res, length);
+  }
+
+  /// One ciphered format with its signature applied, or null when the
+  /// solver had no answer for it.
+  ResolvedStream? _solvedStream(
+    _CipherFormat format,
+    Map<String, String> solved,
+  ) {
+    final sig = solved[format.challenge];
+    if (sig == null || sig.isEmpty) return null;
+    final url = _appendQuery(
+      _replaceQueryIfSolved(format.baseUrl, 'n', solved),
+      format.sigParam,
+      sig,
+    );
+    return ResolvedStream(
+      url: url,
+      bitrate: format.bitrate,
+      codec: format.codec,
+      durationSec: format.durationSec,
+      loudnessDb: format.loudnessDb,
+      // Deciphered URLs are single-use-ish: never serve them from the
+      // cache, or a replay minutes later gets a 403.
+      cacheable: false,
+    );
+  }
+
+  /// The best stream from a solve that did not go through
+  /// [_streamFromWithCiphers] (the raw-script fallback).
+  ResolvedStream? _streamFromSolved(
+    List<_CipherFormat> ciphered,
+    Map<String, String> solved,
+  ) {
+    final streams = [
+      for (final format in ciphered) ?_solvedStream(format, solved),
+    ];
+    return streams.isEmpty ? null : _bestStream(streams);
   }
 
   int? _lengthOf(dynamic res) => int.tryParse(
@@ -1176,18 +1379,16 @@ class StreamResolver {
   /// Caches [stream] for [videoId] unless it was minted by deciphering a
   /// signatureCipher (see [ResolvedStream.cacheable]).
   void _rememberStream(String videoId, ResolvedStream stream) {
+    // Expired entries are only skipped on read, so without this a long
+    // radio session kept one signed URL per track for the whole run.
+    final now = DateTime.now();
+    _cache.removeWhere((_, entry) => !now.isBefore(entry.expiry));
     if (!stream.cacheable) return;
     _cache[videoId] = _CacheEntry(stream, DateTime.now().add(cacheTtl));
   }
 
-  ResolvedStream? _bestStream(List<ResolvedStream> streams) {
-    ResolvedStream? best;
-    for (final stream in streams) {
-      if (best != null && best.bitrate >= stream.bitrate) continue;
-      best = stream;
-    }
-    return best;
-  }
+  ResolvedStream? _bestStream(List<ResolvedStream> streams) =>
+      bestStreamFor(streams, quality?.call() ?? AudioQuality.auto);
 
   ResolvedStream? _hlsStream(dynamic res, int? length) {
     final hls = str(nav(res, const ['streamingData', 'hlsManifestUrl']));
@@ -1233,6 +1434,7 @@ class _CipherFormat {
     required this.bitrate,
     required this.codec,
     required this.durationSec,
+    this.loudnessDb,
   });
 
   final String baseUrl;
@@ -1241,6 +1443,7 @@ class _CipherFormat {
   final int bitrate;
   final String? codec;
   final int durationSec;
+  final double? loudnessDb;
 }
 
 /// The watch page's player bootstrap: the signature timestamp WEB_REMIX

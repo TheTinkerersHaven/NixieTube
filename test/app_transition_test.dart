@@ -162,7 +162,10 @@ void main() {
     expect(find.byType(HomeScreen), findsOneWidget);
     // The page coming back is the same element instance the user left,
     // so its scroll position and loaded rows are still there.
-    expect(identical(tester.element(find.byType(HomeScreen)), homePage), isTrue);
+    expect(
+      identical(tester.element(find.byType(HomeScreen)), homePage),
+      isTrue,
+    );
     expect(_mounted(SearchScreen), isFalse);
     expect(state.screen, Screen.home);
     state.player.dispose();
@@ -190,9 +193,7 @@ void main() {
     await tester.pump();
   });
 
-  testWidgets('an overlay over the page keeps it from popping', (
-    tester,
-  ) async {
+  testWidgets('an overlay over the page keeps it from popping', (tester) async {
     final state = await _bootShell(tester);
     state.go(Screen.search);
     await _settlePage(tester);
@@ -270,10 +271,7 @@ void main() {
       builders[TargetPlatform.android],
       isA<PredictiveBackPageTransitionsBuilder>(),
     );
-    expect(
-      builders[TargetPlatform.linux],
-      isA<NixiePageTransitionsBuilder>(),
-    );
+    expect(builders[TargetPlatform.linux], isA<NixiePageTransitionsBuilder>());
     expect(
       builders[TargetPlatform.windows],
       isA<NixiePageTransitionsBuilder>(),

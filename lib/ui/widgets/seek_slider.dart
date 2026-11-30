@@ -3,7 +3,10 @@
 // transport needs — a smooth glide when tapping a point
 // to seek, and an end-to-start sweep when a song ends.
 
-import 'package:m3e_core/m3e_core.dart';
+import 'package:flutter/scheduler.dart' show Ticker;
+// m3e_core exports its own `Cubic` (a polygon shape); the bar wants the
+// animation curve of the same name.
+import 'package:m3e_core/m3e_core.dart' hide Cubic;
 import 'package:material_ui/material_ui.dart';
 
 import '../app_state.dart';
@@ -20,6 +23,7 @@ class SeekSlider extends StatefulWidget {
     required this.state,
     this.enabled = true,
     this.thumbHeight,
+    this.loading = false,
   });
 
   final AppState state;
@@ -31,6 +35,11 @@ class SeekSlider extends StatefulWidget {
   /// default. The mini player bar passes a shorter one,
   /// the Now Playing transport a taller one.
   final double? thumbHeight;
+
+  /// True while the next stream is opening. The slider stays mounted — the
+  /// travel back to the start has to survive a skip — but draws the bar's
+  /// loading squiggle instead of the track until there is something to show.
+  final bool loading;
 
   @override
   State<SeekSlider> createState() => _SeekSliderState();
@@ -62,6 +71,34 @@ class _SeekSliderState extends State<SeekSlider> with TickerProviderStateMixin {
   double _lastFraction = 0.0;
   int _changesThisGesture = 0;
 
+  /// The fraction the thumb is drawn at, owned here rather than read off the
+  /// player on every frame.
+  ///
+  /// It follows the reported position while the bar is following playback.
+  /// When a skip or a track ending makes the player report zero, the bar
+  /// instead travels back from where it was — driven by [_resetTicker], so
+  /// the movement does not depend on what the player says — and only once it
+  /// has arrived does the reported progress take over again.
+  double _displayFraction = 0.0;
+
+  /// The track epoch [_displayFraction] belongs to.
+  int? _displayEpoch;
+
+  /// Runs while the bar is travelling back to the start.
+  Ticker? _resetTicker;
+  double _resetFrom = 0.0;
+  bool _resetting = false;
+
+  /// How long the bar takes to travel back to the start of a new track.
+  static const _resetDuration = 800;
+
+  /// The curve that motion follows: Material's standard easing, written out
+  /// as the cubic bezier it is — a slow start, the bulk of the distance in
+  /// the middle, and a soft landing on the start of the track. Both of the
+  /// bar's own movements (the travel after a skip, the sweep after a song
+  /// ends) share it, so the two read as the same gesture.
+  static const _barCurve = Cubic(0.4, 0.0, 0.2, 1.0);
+
   // Track the sweep belongs to. A new track starts at the start, so
   // whatever the previous one was showing is dropped rather than glided
   // across: the bar belongs to one song at a time.
@@ -75,14 +112,28 @@ class _SeekSliderState extends State<SeekSlider> with TickerProviderStateMixin {
     // controllers to overshoot.
     _slideCtrl = AnimationController(vsync: this);
     _sweepCtrl = AnimationController(vsync: this);
+    _resetTicker = createTicker(_onResetTick);
     widget.state.progressTick.addListener(_onProgress);
+    // Progress ticks only carry the position; a new track or a duration
+    // that arrives with it changes the slider's own range, and without
+    // this the bar kept the previous range (a 0-duration state maps the
+    // whole track onto 0..1, so a tap seeked to 0).
+    widget.state.addListener(_onStateChanged);
+  }
+
+  /// Rebuilds when the app changes something the slider's range depends on.
+  void _onStateChanged() {
+    if (!mounted) return;
+    setState(() {});
   }
 
   @override
   void dispose() {
     widget.state.progressTick.removeListener(_onProgress);
+    widget.state.removeListener(_onStateChanged);
     _slideCtrl.dispose();
     _sweepCtrl.dispose();
+    _resetTicker?.dispose();
     super.dispose();
   }
 
@@ -113,6 +164,42 @@ class _SeekSliderState extends State<SeekSlider> with TickerProviderStateMixin {
     return liveFraction;
   }
 
+  /// Starts the travel back to the start. The ticker is kicked from a
+  /// post-frame callback: starting it inside `build` is not allowed, and the
+  /// frame that noticed the change already draws the outgoing position.
+  void _startReset(double from) {
+    _resetFrom = from;
+    _displayFraction = from;
+    _resetting = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_resetting) return;
+      _resetTicker!
+        ..stop()
+        ..start();
+    });
+  }
+
+  void _onResetTick(Duration elapsed) {
+    final t = (elapsed.inMilliseconds / _resetDuration).clamp(0.0, 1.0);
+    final value = _resetFrom * (1 - _barCurve.transform(t));
+    setState(() {
+      _displayFraction = t >= 1 ? 0 : value;
+      // The travel is the bar's own movement, not a jump in the song: keep
+      // the end-of-song detector's baseline on it. Without this the first
+      // progress poll after the switch compares 0 against the old end and
+      // sweeps the thumb back up to it — the second travel.
+      _lastFraction = _displayFraction;
+    });
+    if (t >= 1) {
+      // Arrived: land exactly on the start, whatever the reports say on
+      // this frame.
+      _resetting = false;
+      _displayFraction = 0;
+      _lastFraction = 0;
+      _resetTicker!.stop();
+    }
+  }
+
   void _onProgress() {
     final max = _currentMax();
     final s = widget.state.player.state;
@@ -132,8 +219,10 @@ class _SeekSliderState extends State<SeekSlider> with TickerProviderStateMixin {
     }
     // A non-user backward jump = the song ended (or a
     // repeat): sweep from where it was back to the start
-    // instead of teleporting the thumb.
-    if (_dragValue == null &&
+    // instead of teleporting the thumb. The reset that a
+    // track change starts owns the bar, so leave it alone.
+    if (!_resetting &&
+        _dragValue == null &&
         !_slideCtrl.isAnimating &&
         fraction < _lastFraction - 0.001) {
       _sweep = Tween(begin: _lastFraction, end: fraction);
@@ -143,7 +232,7 @@ class _SeekSliderState extends State<SeekSlider> with TickerProviderStateMixin {
         ..animateTo(
           1.0,
           duration: const Duration(milliseconds: 400),
-          curve: Curves.easeInOut,
+          curve: _barCurve,
         );
     }
     _lastFraction = fraction;
@@ -173,6 +262,17 @@ class _SeekSliderState extends State<SeekSlider> with TickerProviderStateMixin {
 
   @override
   Widget build(BuildContext context) {
+    // Nothing to draw yet: the first open of a track. A load that happens
+    // *between* tracks keeps the bar on screen instead — that is the travel
+    // back to the start, and swapping it for a squiggle is what made a skip
+    // look like it teleported.
+    if (widget.loading && _displayFraction <= 0.001) {
+      // Same slot and same 12dp squiggle the bar used to host itself, so the
+      // swap does not move anything.
+      return const Center(
+        child: SizedBox(height: 12, child: M3ELinearWavyProgressIndicator()),
+      );
+    }
     // Rebuilds on progress ticks and on either animation
     // controller, so the glide and the sweep repaint
     // smoothly without rebuilding the rest of the bar.
@@ -184,7 +284,34 @@ class _SeekSliderState extends State<SeekSlider> with TickerProviderStateMixin {
       ]),
       builder: (context, _) {
         final max = _currentMax();
-        final shown = _displayedFraction(_liveFraction()) * max;
+        final state = widget.state.player.state;
+        final live = _displayedFraction(_liveFraction());
+        if (state.trackEpoch != _displayEpoch) {
+          final previous = _displayFraction;
+          _displayEpoch = state.trackEpoch;
+          _trackKey = state.current?.videoId;
+          // Only the first change of a switch travels: replacing a queue
+          // goes through the empty state, so two epochs can land in a row,
+          // and restarting on the second sent the bar back up mid-flight.
+          if (!_resetting) {
+            _cancelSlide();
+            _sweep = null;
+            _sweepCtrl.stop();
+            if (previous > 0.001) {
+              _startReset(previous);
+            } else {
+              _displayFraction = 0;
+            }
+          }
+          // Either the travel or an already-empty bar put the thumb at the
+          // start: the end-of-song detector has to agree, or the first
+          // progress poll reads the difference as a song ending and sweeps
+          // the thumb back up to the old position.
+          _lastFraction = _displayFraction;
+        } else if (!_resetting) {
+          _displayFraction = live;
+        }
+        final shown = _displayFraction * max;
         return RepaintBoundary(
           child: M3ESlider(
             value: shown,

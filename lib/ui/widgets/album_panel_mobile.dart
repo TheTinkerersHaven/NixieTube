@@ -179,6 +179,22 @@ class AlbumPlaylistViewMobile extends StatelessWidget {
               ),
             ],
           ),
+          // The blurb the desktop panel shows belongs here too: the
+          // parameter was threaded through and never read, so a phone
+          // lost every album description.
+          if (description.trim().isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text(
+              description.length > 280
+                  ? '${description.substring(0, 280)}…'
+                  : description,
+              maxLines: 4,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.bodySmall
+                  ?.copyWith(color: scheme.onSurfaceVariant),
+            ),
+            const SizedBox(height: 12),
+          ],
           const SizedBox(height: 16),
           // Tracklist header: song count left, sort chip right.
           SizedBox(
@@ -342,11 +358,10 @@ class _AlbumHeaderCard extends StatelessWidget {
                     owner: owner,
                     fallbackAvatarUrl: ownerAvatarUrl,
                     avatarSize: 22,
-                    textStyle: Theme.of(context).textTheme.bodyMedium
-                        ?.copyWith(
-                          fontWeight: FontWeight.w600,
-                          fontVariations: const [FontVariation('wght', 600)],
-                        ),
+                    textStyle: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                      fontVariations: const [FontVariation('wght', 600)],
+                    ),
                     padding: EdgeInsets.zero,
                   ),
                 ],

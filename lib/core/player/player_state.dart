@@ -3,6 +3,7 @@
 // Immutable snapshots; the controller owns mutation and emits copies.
 
 import '../models/models.dart';
+import '../models/stream_quality.dart';
 
 /// Queue repeat behavior.
 enum RepeatMode { off, all, one }
@@ -20,6 +21,7 @@ class PlayerState {
     this.loading = false,
     this.positionMs = 0,
     this.seekEpoch = 0,
+    this.trackEpoch = 0,
     this.durationMs = 0,
     this.volume = 80,
     this.queue = const [],
@@ -30,6 +32,7 @@ class PlayerState {
     this.autoplay = true,
     this.sleepTimerMode = SleepTimerMode.off,
     this.sleepTimerEndsAtMs,
+    this.quality,
     this.error,
   });
 
@@ -47,9 +50,18 @@ class PlayerState {
   /// Incremented on every seek so sliders can re-anchor.
   final int seekEpoch;
 
+  /// Incremented whenever the loaded track changes. A view uses it to let go
+  /// of whatever it was animating for the previous song.
+  final int trackEpoch;
+
   /// Track duration in milliseconds (catalog value until the engine reports).
   final int durationMs;
   final int volume;
+
+  /// What the resolver picked for the stream behind [current] — its codec,
+  /// bitrate and YouTube's loudness for it. Null until a stream has been
+  /// resolved, and cleared when the queue is.
+  final StreamQuality? quality;
   final List<Track> queue;
   final String queueSourceName;
   final int index;
@@ -74,8 +86,10 @@ class PlayerState {
     bool? loading,
     int? positionMs,
     int? seekEpoch,
+    int? trackEpoch,
     int? durationMs,
     int? volume,
+    StreamQuality? Function()? quality,
     List<Track>? queue,
     String? queueSourceName,
     int? index,
@@ -93,8 +107,10 @@ class PlayerState {
       loading: loading ?? this.loading,
       positionMs: positionMs ?? this.positionMs,
       seekEpoch: seekEpoch ?? this.seekEpoch,
+      trackEpoch: trackEpoch ?? this.trackEpoch,
       durationMs: durationMs ?? this.durationMs,
       volume: volume ?? this.volume,
+      quality: quality != null ? quality() : this.quality,
       queue: queue ?? this.queue,
       queueSourceName: queueSourceName ?? this.queueSourceName,
       index: index ?? this.index,

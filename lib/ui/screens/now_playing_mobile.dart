@@ -13,6 +13,7 @@ import '../../core/player/player_state.dart';
 import '../app_state.dart';
 import '../theme.dart';
 import '../widgets/artwork_image.dart';
+import '../widgets/quality_pill.dart';
 import 'now_playing_screen.dart';
 
 /// Mobile full-screen view for Now Playing.
@@ -36,6 +37,18 @@ class NowPlayingMobile extends StatefulWidget {
 
   @override
   State<NowPlayingMobile> createState() => _NowPlayingMobileState();
+}
+
+/// Height the fixed control deck (title, credits, transport, sheet pill)
+/// needs under the artwork at the current text scale.
+///
+/// The deck is not scaled by the artwork, so a fixed 316dp budget silently
+/// overflowed as soon as the system font grew: at scale 2.0 the "Up next /
+/// Lyrics / Info" pill ended up under the screen edge, with no other way
+/// into the sheet.
+double _deckBudget(BuildContext context) {
+  final scale = MediaQuery.textScalerOf(context).scale(1);
+  return 316.0 + (scale - 1) * 160.0;
 }
 
 class _NowPlayingMobileState extends State<NowPlayingMobile> {
@@ -98,26 +111,19 @@ class _NowPlayingMobileState extends State<NowPlayingMobile> {
         ),
       ),
       builder: (sheetContext) {
-        return DraggableScrollableSheet(
-          initialChildSize: 0.85,
-          minChildSize: 0.4,
-          maxChildSize: 0.95,
-          expand: false,
-          builder: (context, scrollController) {
-            return Column(
+        // A plain sized box, not a DraggableScrollableSheet: that one
+        // resizes only through the scroll controller it hands its builder,
+        // which nothing here could use (the tabs own their lists), so its
+        // min/max sizes and the grip were inert. Dragging down still
+        // dismisses it through showModalBottomSheet itself.
+        return FractionallySizedBox(
+          heightFactor: 0.85,
+          child: Builder(
+            builder: (context) => Column(
               children: [
                 const SizedBox(height: 8),
-                Center(
-                  child: Container(
-                    width: 40,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: Theme.of(context).colorScheme.outlineVariant,
-                      borderRadius: BorderRadius.circular(2),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 8),
+                // No grip bar: it promised a resize this sheet cannot do.
+                const SizedBox(height: 4),
                 Expanded(
                   child: RepaintBoundary(
                     child: SafeArea(
@@ -140,8 +146,8 @@ class _NowPlayingMobileState extends State<NowPlayingMobile> {
                   ),
                 ),
               ],
-            );
-          },
+            ),
+          ),
         );
       },
     );
@@ -225,6 +231,7 @@ class _NowPlayingMobileState extends State<NowPlayingMobile> {
                   ],
                 ),
               ),
+              const QualityPill(),
               M3EMenuAnchor(
                 controller: _menuController,
                 style: const M3EMenuStyle(maxWidth: 320),
@@ -246,10 +253,11 @@ class _NowPlayingMobileState extends State<NowPlayingMobile> {
               builder: (context, constraints) {
                 const sideInset = 8.0;
                 final maxArtByWidth = constraints.maxWidth - (sideInset * 2);
-                final maxArtByHeight = (constraints.maxHeight - 316.0).clamp(
-                  160.0,
-                  380.0,
-                );
+                final maxArtByHeight =
+                    (constraints.maxHeight - _deckBudget(context)).clamp(
+                      160.0,
+                      380.0,
+                    );
                 final artSize = math.min(maxArtByWidth, maxArtByHeight);
 
                 final artwork = Center(
@@ -606,7 +614,7 @@ class _NowPlayingMobileState extends State<NowPlayingMobile> {
                   ),
                 );
 
-                final minContentHeight = artSize + 316.0;
+                final minContentHeight = artSize + _deckBudget(context);
                 if (constraints.maxHeight >= minContentHeight) {
                   return SizedBox(
                     height: constraints.maxHeight,

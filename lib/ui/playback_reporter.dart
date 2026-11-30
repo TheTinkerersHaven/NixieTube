@@ -12,7 +12,6 @@ import 'package:nixietube/sys/log.dart';
 
 import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/player/player_state.dart';
-import 'package:nixietube/sys/sys_config.dart';
 
 const _loginCheckIntervalMs = 300000;
 const _reportHeartbeatMs = 10000;
@@ -20,14 +19,9 @@ const _reportHeartbeatMs = 10000;
 const _log = TaggedLog('playback');
 
 class PlaybackReporter {
-  PlaybackReporter({
-    required this.tube,
-    required this.config,
-    required this.notify,
-  });
+  PlaybackReporter({required this.tube, required this.notify});
 
   final InnerTube tube;
-  final SysConfig config;
   final void Function() notify;
 
   String? _lastReportedVideoId;
@@ -66,7 +60,12 @@ class PlaybackReporter {
     final now = DateTime.now().millisecondsSinceEpoch;
     if (now - loginCheckedAt <= _loginCheckIntervalMs) return;
     loginCheckedAt = now;
-    final ok = await tube.verifyLogin();
+    final check = await tube.verifyLogin();
+    // A check that never reached YouTube says nothing about the cookie:
+    // treating it as an expiry showed signed-in users a dead-session
+    // banner after one blip.
+    if (check == LoginCheck.unreachable) return;
+    final ok = check == LoginCheck.ok;
     if (!ok) {
       _log.w(
         'watchtime: LOGIN_INFO expired (logged_in=0): '
@@ -115,6 +114,14 @@ class PlaybackReporter {
   /// transitions emit their own, and steady playback heartbeats every
   /// [_reportHeartbeatMs]. Never touches UI state.
   Future<void> report(PlayerState s) async {
+    if (_reporting) {
+      // A beacon round trip outlasts the 500 ms tick. Without this, every
+      // tick during a slow request saw the same play/pause edge again and
+      // sent another beacon — dozens of duplicate history reports for one
+      // press of play, each of them also moving the reported segment start.
+      return;
+    }
+    _reporting = true;
     final prevVid = _lastReportedVideoId;
     final prevPlay = _previousPlaying;
     final prevStop = _previousStopped;
@@ -128,8 +135,14 @@ class PlaybackReporter {
       }
       _previousPlaying = s.playing;
       _previousStopped = s.stopped;
-    } catch (_) {}
+    } catch (_) {
+    } finally {
+      _reporting = false;
+    }
   }
+
+  /// Whether a beacon batch is in flight; see [report].
+  bool _reporting = false;
 
   /// Reports the end of the previous track and the start of the new one.
   Future<void> _reportTrackSwitch(PlayerState s, String vid) async {

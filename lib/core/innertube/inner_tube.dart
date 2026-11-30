@@ -166,33 +166,51 @@ class _CoverLookupUnavailable implements Exception {
   const _CoverLookupUnavailable();
 }
 
+/// What a session check found, as opposed to whether it got an answer.
+///
+/// [rejected] is a verdict about the cookie; [unreachable] means the check
+/// never reached YouTube, so it says nothing about the session and must
+/// not be presented as an expiry.
+enum LoginCheck { ok, rejected, unreachable }
+
 /// InnerTube client: anonymous by default, authenticated via [AuthSession].
 /// InnerTube diagnostics.
 const _log = TaggedLog('inner');
 
 class InnerTube {
-  InnerTube({
-    this.auth = const AuthSession.anonymous(),
-    Dio? dio,
-    String? squareCoversPath,
-  }) : _dio =
-           dio ??
-           newResilientClient(
-             // Cover lookups already retry at the call level (and a
-             // burst of tiles resolves at once), so keep the wire
-             // budget small here: the layers must not multiply into a
-             // storm when the backend is throttling.
-             policy: const RetryPolicy(
-               maxAttempts: 3,
-               maxDelay: Duration(seconds: 5),
-             ),
-           ),
-       _squareCoversFile = squareCoversPath == null
-           ? null
-           : File(squareCoversPath);
+  InnerTube({AuthSession? auth, Dio? dio, String? squareCoversPath})
+    : _auth = auth ?? const AuthSession.anonymous(),
+      _dio =
+          dio ??
+          newResilientClient(
+            // Cover lookups already retry at the call level (and a
+            // burst of tiles resolves at once), so keep the wire
+            // budget small here: the layers must not multiply into a
+            // storm when the backend is throttling.
+            policy: const RetryPolicy(
+              maxAttempts: 3,
+              maxDelay: Duration(seconds: 5),
+            ),
+          ),
+      _squareCoversFile = squareCoversPath == null
+          ? null
+          : File(squareCoversPath);
 
   /// Current auth session used (with fallbacks) for requests.
-  AuthSession auth;
+  AuthSession get auth => _auth;
+  set auth(AuthSession value) {
+    if (identical(value, _auth)) return;
+    _auth = value;
+    // A new session gets its own token scrape.
+    _xsrfFailedAt = null;
+    // Coalesced requests are keyed by path and body, which carry no
+    // credential: an answer still in flight under the previous session must
+    // not be handed to a caller asking about the new one (a verify right
+    // after a login would inherit the old cookie's verdict).
+    _requestCache.clear();
+  }
+
+  AuthSession _auth;
 
   /// Optional hook consulted before every request (e.g. a token refresh).
   Future<AuthSession?> Function()? authProvider;
@@ -215,7 +233,11 @@ class InnerTube {
   }
 
   /// Album details fetched during track enrichment.
+  ///
+  /// Bounded: this is a tray app that can stay up for days, radio
+  /// enriches one album per track, and each entry is a whole parsed page.
   final Map<String, AlbumDetail> _albumDetailsCache = {};
+  static const _albumCacheCap = 200;
 
   // ---------- Square cover resolution (disk-backed) ----------
 
@@ -248,8 +270,18 @@ class InnerTube {
     final hit = _coverAlbums[albumId];
     if (hit != null) return hit;
     final detail = await album(albumId);
-    if (detail != null) _coverAlbums[albumId] = detail;
+    if (detail != null) {
+      _trimAlbumCache(_coverAlbums);
+      _coverAlbums[albumId] = detail;
+    }
     return detail;
+  }
+
+  /// Drops the oldest entries of [cache] past [_albumCacheCap].
+  static void _trimAlbumCache(Map<String, AlbumDetail> cache) {
+    while (cache.length >= _albumCacheCap) {
+      cache.remove(cache.keys.first);
+    }
   }
 
   /// Cap on concurrent square-cover resolutions: a list can surface many
@@ -317,10 +349,16 @@ class InnerTube {
     _squareCoverSaveTimer?.cancel();
     _squareCoverSaveTimer = null;
     _squareCovers.clear();
+    // The skip list goes with the covers: the action promises a full
+    // re-resolve, and a condemned track would never be looked up again.
+    _squareCoverMissing.clear();
+    // Resolve the path before marking the load done: with a null file the
+    // later writes took their early return and nothing was persisted for
+    // the rest of the session.
+    final file = _squareCoversFile;
     _squareCoversLoaded = true;
     try {
-      final f = _squareCoversFile;
-      if (f != null && f.existsSync()) f.deleteSync();
+      if (file != null && file.existsSync()) file.deleteSync();
     } catch (_) {}
   }
 
@@ -617,6 +655,33 @@ class InnerTube {
   static bool _isErrorResponse(dynamic res) =>
       res is Map && res.containsKey('error');
 
+  /// Endpoints that change something on the account. Everything InnerTube
+  /// does is a POST, so the HTTP method says nothing about whether a send
+  /// is safe to repeat: these are the ones where it is not, and a re-fire
+  /// after a timeout creates the playlist twice, adds the same track twice
+  /// or flips a like back. Reads are marked replayable for the retry
+  /// interceptor in [_request]; these are left alone and are never retried
+  /// by [_postWithAuth] either.
+  ///
+  /// Every entry must be spelled the way [post] is called, or the rule
+  /// silently stops applying to that endpoint.
+  static const _writePaths = {
+    'playlist/create',
+    'playlist/delete',
+    'browse/edit_playlist',
+    'subscription/subscribe',
+    'subscription/unsubscribe',
+    'like/like',
+    'like/dislike',
+    'like/removelike',
+    // Playback telemetry (play/pause/progress beacons): repeating one
+    // records the same play twice in the account's history.
+    'feedback',
+  };
+
+  /// Whether sending [path] again cannot duplicate its effect.
+  static bool _replayablePath(String path) => !_writePaths.contains(path);
+
   /// Creates a unique cache key for request deduplication.
   /// Uses path and body content to identify identical requests.
   String _createCacheKey(String path, String bodyString) {
@@ -686,16 +751,12 @@ class InnerTube {
     dynamic last;
     var bearerFailed = false;
     for (final candidate in sessions) {
-      dynamic response;
-      try {
-        response = await _request(path, bodyString, candidate);
-      } catch (_) {
-        // Transport blips (timeout, reset) throw; auth verdicts come back
-        // as error bodies. Retry the transport once, then propagate — the
-        // Dio retry interceptor already front-loads resilience, and cover
-        // lookups have their own [_fetchWithRetry] ladder.
-        response = await _request(path, bodyString, candidate);
-      }
+      // Transport blips (timeout, reset) throw; auth verdicts come back as
+      // error bodies. Nothing is re-sent here: the Dio retry interceptor
+      // already re-ran every replayable request, and cover lookups have
+      // their own [_fetchWithRetry] ladder on top, so another attempt in
+      // this loop only multiplies the storm they were tuned to avoid.
+      final response = await _request(path, bodyString, candidate);
       if (!_isErrorResponse(response)) {
         if (bearerFailed && token != null) _bearerBrokenFor = token;
         return response;
@@ -704,6 +765,10 @@ class InnerTube {
         bearerFailed = true;
       }
       last = response;
+      // Throttling and 5xx are verdicts about the request, not the
+      // session: re-sending them anonymously (or as the anonymous
+      // session) doubles the load and cannot succeed.
+      if (_looksServerSide(response)) break;
       if (!_canUseAnonymousFallback(path, bodyString)) break;
     }
     return last ?? <String, dynamic>{};
@@ -760,7 +825,10 @@ class InnerTube {
         .postUri<String>(
           Uri.parse('$_base/$path?alt=json'),
           data: bodyString,
-          options: Options(headers: headers),
+          options: Options(
+            headers: headers,
+            extra: {retryIdempotentKey: _replayablePath(path)},
+          ),
         )
         .timeout(const Duration(seconds: 30));
     return decodeJsonResponse(res.data ?? '');
@@ -795,6 +863,35 @@ class InnerTube {
     String continuation,
   ) async {
     final res = await post('browse', _bodyWith({'continuation': continuation}));
+    // A continued page is not a page: it arrives as the appended items of
+    // an `appendContinuationItemsAction` (or a `continuationContents`
+    // renderer), which is why reading it as a tab layout found nothing and
+    // the load-more button never grew its row.
+    final appended =
+        _appendedItems(res) ??
+        nav(res, const [
+          'continuationContents',
+          'sectionListContinuation',
+          'contents',
+        ]);
+    if (appended is List) {
+      final items = <ShelfItem>[];
+      for (final el in appended) {
+        final row = parseShelfItem(el);
+        if (row != null) {
+          items.add(row);
+          continue;
+        }
+        // A continuation can also carry whole shelves rather than rows:
+        // read each of those and keep their items.
+        final shelf = parseShelf(el);
+        if (shelf != null) items.addAll(shelf.items);
+      }
+      if (items.isNotEmpty) {
+        return (items: items, continuation: _tokenInRows(appended));
+      }
+    }
+    // Some shelves answer with a renderer instead: read it like a page.
     final shelves = _browseShelvesFrom(res);
     if (shelves.isEmpty) {
       return (items: const <ShelfItem>[], continuation: null);
@@ -1339,10 +1436,11 @@ class InnerTube {
     return buildArtist(res);
   }
 
-  /// The browse ids a playlist page may answer to: the raw `PL…` id
-  /// (which answers HTTP 400) plus its canonical `VL…` form.
+  /// The browse ids a playlist page may answer to, cheapest first: the
+  /// canonical `VL…` form, which is what answers, then the raw id the row
+  /// carried (a `PL…` id on its own answers HTTP 400).
   static List<String> _playlistBrowseIds(String browseId) =>
-      browseId.startsWith('PL') ? [browseId, 'VL$browseId'] : [browseId];
+      browseId.startsWith('VL') ? [browseId] : ['VL$browseId', browseId];
 
   /// Opens a playlist page. Raw `PL…` ids answer HTTP 400, so the canonical
   /// `VL…` form is tried as well, keeping the first non-error response.
@@ -2282,12 +2380,22 @@ class InnerTube {
 
   /// Avatars of several channels, keyed by channel id. Channels whose
   /// avatar cannot be read are absent from the map.
-  Future<Map<String, String>> channelAvatars(List<String> ids) async {
-    if (ids.isEmpty) return const {};
+  Future<Map<String, String>> channelAvatars(
+    List<String> ids, {
+    int concurrency = 8,
+  }) async {
+    final unique = _uniqueIds(ids);
+    if (unique.isEmpty) return const {};
     final out = <String, String>{};
-    final results = await Future.wait(
-      ids.map((id) async => (id, await channelAvatar(id))),
-    );
+    // One request per artist, so a library page must not fire them all at
+    // once: a signed-in library holds hundreds of them.
+    final results = await _inBatches(unique, concurrency, (id) async {
+      try {
+        return (id, await channelAvatar(id));
+      } catch (_) {
+        return (id, null);
+      }
+    });
     for (final (id, url) in results) {
       if (url != null && url.isNotEmpty) out[id] = url;
     }
@@ -2424,6 +2532,7 @@ class InnerTube {
     AlbumDetail? detail = _albumDetailsCache[refId];
     detail ??= await album(refId).catchError((_) => null);
     if (detail == null) return track;
+    _trimAlbumCache(_albumDetailsCache);
     _albumDetailsCache[refId] = detail;
     return track.copyWith(
       album: AlbumRef(
@@ -2757,26 +2866,43 @@ class InnerTube {
 
   /// The XSRF token that makes beacons record history: cached session
   /// token, fetched lazily on first use after launch/login.
+  ///
+  /// A failed scrape is remembered for [_xsrfRetryAfter]: the token is
+  /// asked for on every watchtime heartbeat (ten seconds), and without
+  /// this an expired cookie turned each heartbeat into a fresh homepage
+  /// download for the rest of the session.
   Future<String?> _resolveXsrfToken() async {
     var token = auth.sessionToken;
-    if (token == null || token.isEmpty) {
-      try {
-        token = await fetchSessionToken();
-      } catch (_) {
-        token = null;
-      }
-      if (token != null && token.isNotEmpty) {
-        final s = auth;
-        auth = AuthSession(
-          cookie: s.cookie,
-          sapisidHash: s.sapisidHash,
-          accessToken: s.accessToken,
-          sessionToken: token,
-        );
-      }
+    if (token != null && token.isNotEmpty) return token;
+    final failedAt = _xsrfFailedAt;
+    if (failedAt != null &&
+        DateTime.now().difference(failedAt) < _xsrfRetryAfter) {
+      return null;
     }
+    try {
+      token = await fetchSessionToken();
+    } catch (_) {
+      token = null;
+    }
+    if (token == null || token.isEmpty) {
+      _xsrfFailedAt = DateTime.now();
+      return null;
+    }
+    _xsrfFailedAt = null;
+    final s = auth;
+    auth = AuthSession(
+      cookie: s.cookie,
+      sapisidHash: s.sapisidHash,
+      accessToken: s.accessToken,
+      sessionToken: token,
+    );
     return token;
   }
+
+  /// When the last session-token scrape failed, so the next heartbeat
+  /// does not start another one straight away.
+  DateTime? _xsrfFailedAt;
+  static const _xsrfRetryAfter = Duration(minutes: 5);
 
   /// Per-playback session tokens: fetched once per cpn, reused for the
   /// track's heartbeats. A later heartbeat retries the fetch when the
@@ -3098,32 +3224,60 @@ class InnerTube {
     }
   }
 
-  /// True when the current session can actually read the library
+  /// Checks whether the saved session can actually read the library
   /// (stronger than account_menu, which is finicky about auth shape).
   /// Logs diagnostics.
-  Future<bool> verifyLogin() async {
+  ///
+  /// The verdict separates a rejected cookie from a check that never got
+  /// an answer: one timeout used to read as an expired session, which
+  /// showed the "session expired" banner to a signed-in user and threw
+  /// away a valid cookie they had just pasted.
+  Future<LoginCheck> verifyLogin() async {
+    final dynamic res;
     try {
-      final res = await post(
+      res = await post(
         'browse',
         _bodyWith({'browseId': 'FEmusic_library_landing'}),
       );
-      if (_isErrorResponse(res)) {
-        _log.d(
-          'library: top-level error: '
-          '${_clip(res.toString(), 200)}',
-        );
-        return false;
-      }
-      final blocks =
-          findAll(res, 'musicShelfRenderer').length +
-          findAll(res, 'musicCarouselShelfRenderer').length +
-          findAll(res, 'gridRenderer').length;
-      _log.d('library: content blocks=$blocks');
-      return blocks > 0;
     } catch (e) {
-      _log.d('library: exception ${_clip(e.toString(), 200)}');
-      return false;
+      _log.d('library: unreachable ${_clip(e.toString(), 200)}');
+      return LoginCheck.unreachable;
     }
+    if (_isErrorResponse(res)) {
+      final text = _clip(res.toString(), 200);
+      _log.d('library: top-level error: $text');
+      // A throttled or failing server says nothing about the cookie.
+      return _looksServerSide(res)
+          ? LoginCheck.unreachable
+          : LoginCheck.rejected;
+    }
+    final blocks =
+        findAll(res, 'musicShelfRenderer').length +
+        findAll(res, 'musicCarouselShelfRenderer').length +
+        findAll(res, 'gridRenderer').length;
+    _log.d('library: content blocks=$blocks');
+    if (blocks > 0) return LoginCheck.ok;
+    // An answer with no shelves is not a refusal: a brand-new account with
+    // nothing saved renders exactly this, and so does a page whose shape
+    // YouTube reshaped. A dead cookie comes back as an error body (above)
+    // or as a sign-in page with its own cards, so nothing here is proof.
+    return LoginCheck.unreachable;
+  }
+
+  /// Whether an error body is the server's problem rather than the
+  /// session's: throttling and 5xx are retried or reported as such
+  /// elsewhere, and must not be read as "this cookie is dead".
+  static bool _looksServerSide(dynamic res) {
+    final error = res is Map ? res['error'] : null;
+    final code = error is Map ? error['code'] : null;
+    if (code is int) return code == 429 || code >= 500;
+    final status = error is Map ? error['status'] : null;
+    if (status is String) {
+      return status.contains('RESOURCE_EXHAUSTED') ||
+          status.contains('INTERNAL') ||
+          status.contains('UNAVAILABLE');
+    }
+    return false;
   }
 
   /// First [n] characters of [s], for debug logging.

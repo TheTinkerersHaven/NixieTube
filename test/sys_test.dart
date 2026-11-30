@@ -15,14 +15,14 @@ void main() {
       expect(config.discordEnabled, isFalse);
       expect(config.discordAppIdOrDefault, defaultDiscordAppId);
       expect(config.reportPlayback, isFalse);
-      expect(config.lyricsSource, 'lrclib');
-      config.lyricsSource = 'ytmusic';
+      expect(config.lyricsProviders, defaultLyricsProviders);
+      config.lyricsProviders = 'lrclib,ytmusic';
       config.set('discord.appId', '123');
       config.setBool('mpris.enabled', false);
       final again = SysConfig(configPath: '${dir.path}/config.properties');
       expect(again.discordAppIdOrDefault, '123');
       expect(again.mprisEnabled, isFalse);
-      expect(again.lyricsSource, 'ytmusic');
+      expect(again.lyricsProviders, 'lrclib,ytmusic');
     });
 
     test('a11y underline + remembered system color round-trip', () async {

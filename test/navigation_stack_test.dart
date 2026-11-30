@@ -104,12 +104,15 @@ void main() {
   test('the stack is capped so mounted pages stay bounded', () {
     final nav = NavigationState();
     for (var i = 0; i < NavigationState.maxDepth + 6; i++) {
-      nav.go(Screen.detail, detail: BrowseItem(
-        title: 'Album $i',
-        subtitle: '',
-        browseId: 'MPRE$i',
-        thumbnails: const [],
-      ));
+      nav.go(
+        Screen.detail,
+        detail: BrowseItem(
+          title: 'Album $i',
+          subtitle: '',
+          browseId: 'MPRE$i',
+          thumbnails: const [],
+        ),
+      );
     }
     expect(nav.pages.length, NavigationState.maxDepth);
     expect(nav.screen, Screen.detail);

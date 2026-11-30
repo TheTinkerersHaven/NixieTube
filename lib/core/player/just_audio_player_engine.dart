@@ -133,6 +133,10 @@ class JustAudioPlayerEngine implements PlayerEngine {
   /// [_serial].
   static const Duration _editTimeout = Duration(seconds: 4);
 
+  /// Ceiling for waiting on a source that is still opening before a seek,
+  /// see [_awaitOpen].
+  static const Duration _seekOpenTimeout = Duration(seconds: 3);
+
   /// Counts opens, so an open that a newer one has superseded does not
   /// start playing its stream over the newer one's.
   int _playGen = 0;
@@ -202,6 +206,19 @@ class JustAudioPlayerEngine implements PlayerEngine {
     // the player: replacing the playlist here would play this stream over
     // the one the screen has moved on to.
     if (_released || gen != _playGen) return 'superseded';
+    // Silence the outgoing stream *before* opening the next one.
+    //
+    // The backend decides whether a load starts playing from its own flag,
+    // and just_audio skips a play request while that flag already reads
+    // "playing". A skip used to leave both racing: the pause for the old
+    // stream landed either side of the new load, so the new track could be
+    // loaded, never started, and never asked to start again — the queue
+    // advanced with no sound. Pausing here makes the order deterministic
+    // (the load goes in paused), and the play below is then always real.
+    try {
+      await _player.pause();
+    } catch (_) {}
+    if (_released || gen != _playGen) return 'superseded';
     // A new window replaces whatever was queued in the old one.
     _queuedUrl = null;
     final failure = Completer<String?>();
@@ -225,6 +242,15 @@ class JustAudioPlayerEngine implements PlayerEngine {
       _lastIndex = _player.currentIndex ?? 0;
       _playing = _lastIndex ?? 0;
       _queuedUrl = nextUrl;
+      // The load is up, so a play request can no longer be dropped for
+      // arriving early. just_audio still ignores play() while its flag
+      // reads playing, so clear that first and make the request real.
+      if (_player.playing) {
+        try {
+          await _player.pause();
+        } catch (_) {}
+      }
+      if (gen != _playGen) return 'superseded';
       // just_audio's play() future completes when playback *ends* (paused,
       // stopped or finished), not when audio starts. Awaiting it kept the
       // controller in its loading state for the whole song and let the
@@ -306,8 +332,28 @@ class JustAudioPlayerEngine implements PlayerEngine {
   @override
   Future<void> seekTo(int ms) async {
     if (_released) return;
+    await _awaitOpen();
+    if (_released) return;
     try {
       await _player.seek(Duration(milliseconds: ms.clamp(0, 1 << 62)));
+    } catch (_) {}
+  }
+
+  /// Waits for a source that is still opening, where a seek is lost.
+  ///
+  /// `AudioPlayer.seek` returns without doing anything while the player is in
+  /// its loading state, which is exactly the window right after a track is
+  /// opened: the bar showed the position that was asked for while the stream
+  /// kept playing from where it was. Bounded, so a load that never finishes
+  /// still gets the seek (and the controller's own retry behind it).
+  Future<void> _awaitOpen() async {
+    if (_player.processingState != ja.ProcessingState.loading) return;
+    try {
+      await _player.playerStateStream
+          .firstWhere(
+            (state) => state.processingState != ja.ProcessingState.loading,
+          )
+          .timeout(_seekOpenTimeout);
     } catch (_) {}
   }
 

@@ -255,15 +255,18 @@ void main() {
       ]);
       await tester.pump();
       expect(find.byType(M3ELinearWavyProgressIndicator), findsOneWidget);
-      expect(find.byType(SeekSlider), findsNothing);
+      // The slider stays mounted even while the stream opens: it owns the
+      // travel back to the start, so unmounting it mid-load is what made a
+      // skip teleport while a track ending animated.
+      expect(find.byType(SeekSlider), findsOneWidget);
       final loadingSize = tester.getSize(find.byType(PlayerBar));
-      // The 10dp squiggle sits centered in the 24dp slot,
-      // exactly where the slider track will be — not
-      // crushed flat against the bottom of the box.
+      // The squiggle sits centered in the progress slot, exactly where the
+      // slider track will be — not crushed flat against the bottom of the
+      // box.
       final indRect = tester.getRect(
         find.byType(M3ELinearWavyProgressIndicator),
       );
-      expect(indRect.height, 10);
+      expect(indRect.height, 12);
       tester
           .element(find.byType(M3ELinearWavyProgressIndicator))
           .visitAncestorElements((e) {
@@ -286,14 +289,14 @@ void main() {
       expect(find.byType(SeekSlider), findsOneWidget);
       expect(find.byType(M3ELinearWavyProgressIndicator), findsNothing);
       expect(tester.getSize(find.byType(PlayerBar)), loadingSize);
-      // Snug slot: the 24dp box hugs the slider, which
-      // keeps a 5dp side inset (plus the bar's own 6dp
-      // outer margin).
-      final barRect = tester.getRect(find.byType(PlayerBar));
-      final sliderRect = tester.getRect(find.byType(SeekSlider));
-      expect(sliderRect.left - barRect.left, 11);
-      expect(barRect.right - sliderRect.right, 11);
-      expect(sliderRect.height, 24);
+      // The slider takes the squiggle's slot and keeps the two clocks
+      // either side of it.
+      expect(
+        tester.getRect(find.byType(SeekSlider)).center.dy,
+        indRect.center.dy,
+      );
+      expect(find.text('0:00'), findsOneWidget);
+      expect(find.text('3:20'), findsOneWidget);
 
       env.player.dispose();
       await tester.pump();
@@ -594,18 +597,20 @@ void main() {
       ]);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
-      // Transport is up immediately, tabs stay out pre-transition.
+      // The page's header and stage are up immediately; the pane stages in.
       expect(find.text('One'), findsOneWidget);
-      expect(find.byType(TabBar), findsNothing);
+      // The queue source reads inline: "PLAYING FROM · …".
+      expect(find.textContaining('PLAYING FROM'), findsOneWidget);
+      expect(find.text('No lyrics available'), findsNothing);
 
       state.openNow();
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
-      expect(find.byType(TabBar), findsNothing);
+      expect(find.text('No lyrics available'), findsNothing);
 
-      // Past the 250ms slide + hold: tab content stages in.
+      // Past the 250ms slide + hold: the pane stages in.
       await tester.pump(const Duration(milliseconds: 400));
-      expect(find.byType(TabBar), findsOneWidget);
+      expect(find.text('No lyrics available'), findsOneWidget);
       player.dispose();
       await tester.pump();
     });
@@ -658,6 +663,10 @@ void main() {
       state.openNow();
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 700));
+      // The stage opens on the lyrics; the queue pane brings the rows up.
+      state.nowPlayingTabIndex = 0;
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
 
       final row = find.byType(TrackRow).first;
       final handle = find.byIcon(Icons.drag_handle_rounded);
@@ -715,6 +724,9 @@ void main() {
     testWidgets('volume drags tick instead of rebuilding watchers', (
       tester,
     ) async {
+      tester.view.physicalSize = const Size(1200, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
       final dir = Directory.systemTemp.createTempSync('nt-volume-test');
       addTearDown(() => dir.deleteSync(recursive: true));
       final tube = _QuietTube();
@@ -751,6 +763,8 @@ void main() {
                     },
                   ),
                   const Expanded(child: NowPlayingScreen()),
+                  // The volume slider is part of the window's player bar.
+                  const PlayerBar(),
                 ],
               ),
             ),
@@ -835,13 +849,9 @@ void main() {
       expect(find.byType(PlayerBar), findsNothing);
       expect(find.byIcon(Icons.fullscreen_exit_rounded), findsNothing);
 
-      // Tabs stage in past the transition hold; the expand control
-      // lives in the Lyrics tab header.
+      // The expand control lives in the header, beside the lyrics source.
       state.openNow();
       await tester.pump(const Duration(milliseconds: 400));
-      expect(find.byType(TabBar), findsOneWidget);
-      await tester.tap(find.text('Lyrics'));
-      await tester.pumpAndSettle();
       await tester.tap(find.byIcon(Icons.fullscreen_rounded));
       await tester.pump();
       expect(state.lyricsFull, isTrue);

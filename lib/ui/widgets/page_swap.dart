@@ -29,7 +29,8 @@ const _backSink = -0.04;
 /// keeps the same widget type (artist → album, category → category)
 /// still animates. [fill] sizes each view to the whole slot; pass false
 /// when the parent sizes to its child, as a page body may.
-class PageSwap extends StatelessWidget {  const PageSwap({
+class PageSwap extends StatelessWidget {
+  const PageSwap({
     super.key,
     required this.child,
     required this.forward,
@@ -61,10 +62,7 @@ class PageSwap extends StatelessWidget {  const PageSwap({
       transitionBuilder: (child, animation) => FadeTransition(
         opacity: animation,
         child: SlideTransition(
-          position: Tween(
-            begin: begin,
-            end: Offset.zero,
-          ).animate(animation),
+          position: Tween(begin: begin, end: Offset.zero).animate(animation),
           child: child,
         ),
       ),

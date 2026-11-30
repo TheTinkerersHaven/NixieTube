@@ -1,9 +1,8 @@
-// Desktop application shell: persistent left sidebar (NavigationRail)
-// and bottom playback bar.
+// Desktop application shell: the persistent left sidebar and the page.
+// The window's player bar is added above this by [AppShell], so it is not
+// part of the page tree.
 
 import 'package:material_ui/material_ui.dart';
-
-import 'widgets/player_bar.dart';
 
 /// Desktop shell view: persistent navigation rail on the left,
 /// content and floating banners in the middle, and pinned playback bar
@@ -22,34 +21,29 @@ class AppShellDesktop extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Stack(
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            NavigationRail(
-              selectedIndex: navIndex,
-              onDestinationSelected: (i) => onNavTap(context, i),
-              labelType: NavigationRailLabelType.all,
-              destinations: const [
-                NavigationRailDestination(
-                  icon: Icon(Icons.home_rounded),
-                  label: Text('Home'),
-                ),
-                NavigationRailDestination(
-                  icon: Icon(Icons.search_rounded),
-                  label: Text('Search'),
-                ),
-                NavigationRailDestination(
-                  icon: Icon(Icons.library_music_rounded),
-                  label: Text('Library'),
-                ),
-              ],
+        NavigationRail(
+          selectedIndex: navIndex,
+          onDestinationSelected: (i) => onNavTap(context, i),
+          labelType: NavigationRailLabelType.all,
+          destinations: const [
+            NavigationRailDestination(
+              icon: Icon(Icons.home_rounded),
+              label: Text('Home'),
             ),
-            Expanded(child: body),
+            NavigationRailDestination(
+              icon: Icon(Icons.search_rounded),
+              label: Text('Search'),
+            ),
+            NavigationRailDestination(
+              icon: Icon(Icons.library_music_rounded),
+              label: Text('Library'),
+            ),
           ],
         ),
-        const Positioned(left: 0, right: 0, bottom: 0, child: PlayerBar()),
+        Expanded(child: body),
       ],
     );
   }

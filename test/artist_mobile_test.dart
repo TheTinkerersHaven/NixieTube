@@ -22,7 +22,9 @@ import 'package:nixietube/ui/screens/detail_screen.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/artist_panel_mobile.dart';
 import 'package:nixietube/ui/widgets/artwork_image.dart';
+import 'package:nixietube/ui/widgets/about_card.dart';
 import 'package:nixietube/ui/widgets/detail_header.dart';
+import 'package:nixietube/ui/widgets/rails.dart';
 import 'package:nixietube/ui/widgets/track_row.dart';
 
 class _ArtistTube extends InnerTube {
@@ -41,7 +43,9 @@ const _artist = ArtistDetail(
   name: 'Test Artist',
   description: 'A short biography.',
   thumbnails: [],
-  topSongs: [Track(videoId: 'v1', title: 'Song', durationSec: 120)],
+  topSongs: [
+    Track(videoId: 'v1', title: 'Song', durationSec: 120, views: '1.2M views'),
+  ],
   albums: [_railItem],
   singlesAndEps: [_railItem],
   relatedPlaylists: [_railItem],
@@ -237,6 +241,29 @@ void main() {
     );
   });
 
+  testWidgets('phone: a top-song row spends its trailing slot on plays', (
+    tester,
+  ) async {
+    await _bootArtist(tester, size: const Size(400, 800));
+
+    // The play count is what the row shows; the thumbs gave up the space.
+    expect(
+      find.descendant(
+        of: find.byType(TrackRow),
+        matching: find.text('1.2M views'),
+      ),
+      findsOneWidget,
+    );
+    expect(find.byIcon(Icons.thumb_up_outlined), findsNothing);
+    expect(find.byIcon(Icons.thumb_down_outlined), findsNothing);
+
+    // Rating stays reachable: the long press opens the row's own menu.
+    await tester.longPress(find.byType(TrackRow));
+    await tester.pumpAndSettle();
+    expect(find.text('Like'), findsOneWidget);
+    expect(find.text('Dislike'), findsOneWidget);
+  });
+
   testWidgets('phone: the hero is shorter than on a wide window', (
     tester,
   ) async {
@@ -271,20 +298,88 @@ void main() {
     expect(tester.getRect(name).left, closeTo(gutter, 0.5));
   });
 
-  testWidgets('wide: full hero and the wide action row are kept', (
+  testWidgets('wide: the hero closes the name row with the action group', (
     tester,
   ) async {
     await _bootArtist(tester, size: const Size(1200, 800));
 
     expect(find.byType(SliverAppBar), findsOneWidget);
     expect(find.byType(ArtistPanelMobile), findsNothing);
-    expect(find.text('Play all'), findsOneWidget);
+
+    // One group, in the hero name row: Subscribe leads, Shuffle and Radio
+    // follow. The pill row under the hero is gone, so nothing is offered
+    // twice.
+    final group = find.descendant(
+      of: find.byType(SliverAppBar),
+      matching: find.byType(M3EToggleButtonGroup),
+    );
+    expect(group, findsOneWidget);
+    // Each segment renders two stacked buttons (the press squish), so three
+    // actions show six.
+    expect(
+      find.descendant(of: group, matching: find.byType(M3EToggleButton)),
+      findsNWidgets(6),
+    );
+
+    // Play all moved into the Top songs header, as it sits on phones.
     expect(
       find.descendant(
-        of: find.byType(SliverAppBar),
-        matching: find.text('Subscribe'),
+        of: find.byType(SectionHeader),
+        matching: find.text('Play all'),
       ),
-      findsOneWidget,
+      findsWidgets,
+    );
+
+    // The group closes the name row, on its right edge and on the page's
+    // right gutter keyline.
+    final name = tester.getRect(
+      find.descendant(
+        of: find.byType(SliverAppBar),
+        matching: find.text('Test Artist'),
+      ),
+    );
+    final groupRect = tester.getRect(group);
+    expect(groupRect.right, closeTo(1200 - gutter, 0.5));
+    expect(groupRect.left, greaterThan(name.right));
+
+    // ...and it is exactly as wide as the About column below it, so the two
+    // share both edges.
+    final about = tester.getRect(find.byType(AboutCard));
+    expect(groupRect.width, closeTo(about.width, 0.5));
+    expect(groupRect.left, closeTo(about.left, 0.5));
+    expect(groupRect.right, closeTo(about.right, 0.5));
+  });
+
+  testWidgets('mid-width: the group drops below the name instead of '
+      'squeezing it', (tester) async {
+    await _bootArtist(tester, size: const Size(700, 800));
+
+    final name = tester.getRect(
+      find.descendant(
+        of: find.byType(SliverAppBar),
+        matching: find.text('Test Artist'),
+      ),
+    );
+    final groupRect = tester.getRect(find.byType(M3EToggleButtonGroup));
+    // Full width for the name, the actions underneath it.
+    expect(groupRect.top, greaterThanOrEqualTo(name.bottom));
+    expect(groupRect.left, closeTo(gutter, 0.5));
+  });
+
+  testWidgets('wide: the group drops Subscribe when signed out', (
+    tester,
+  ) async {
+    await _bootArtist(tester, size: const Size(1200, 800), signedIn: false);
+
+    final group = find.descendant(
+      of: find.byType(SliverAppBar),
+      matching: find.byType(M3EToggleButtonGroup),
+    );
+    expect(group, findsOneWidget);
+    expect(find.text('Subscribe'), findsNothing);
+    expect(
+      find.descendant(of: group, matching: find.byType(M3EToggleButton)),
+      findsNWidgets(4),
     );
   });
 }

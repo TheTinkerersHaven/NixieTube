@@ -442,7 +442,12 @@ class _PersonalizeStep extends StatelessWidget {
           _LastFmRow(
             enabled: config.lastfmEnabled,
             signedIn: config.lastfmSessionKey.trim().isNotEmpty,
-            onEnabled: (v) => config.lastfmEnabled = v,
+            onEnabled: (v) {
+              // The toggle renders from the config value, so it only moves
+              // when the step is told to rebuild.
+              config.lastfmEnabled = v;
+              state.refreshConfig();
+            },
           ),
         ],
       ),

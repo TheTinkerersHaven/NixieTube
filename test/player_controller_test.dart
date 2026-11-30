@@ -39,6 +39,13 @@ class FakeEngine implements PlayerEngine {
   int dur = 0;
   bool playing = false;
   int volume = 80;
+
+  /// Seeks handed to the engine, including the ones it dropped.
+  int seekCalls = 0;
+
+  /// How many upcoming seeks the backend throws away, the way a player that
+  /// is still opening the stream does.
+  int dropSeeks = 0;
   bool released = false;
 
   /// Simulates the backend reporting an error nobody is waiting on — a
@@ -92,6 +99,12 @@ class FakeEngine implements PlayerEngine {
 
   @override
   Future<void> seekTo(int ms) async {
+    seekCalls++;
+    // Backends that are still opening the stream drop the seek outright.
+    if (dropSeeks > 0) {
+      dropSeeks--;
+      return;
+    }
     pos = ms;
   }
 
@@ -223,6 +236,39 @@ void main() {
       expect(engine.lastUrl, 'https://x/v1');
       expect(c.state.playing, isTrue);
       expect(c.state.loading, isFalse);
+    });
+
+    test('a gap holds the next track back when seamless is off', () async {
+      final engine = FakeEngine();
+      final c = PlayerController(
+        engine: engine,
+        tube: FakeTube(),
+        resolveStream: (id) async =>
+            ResolvedStream(url: 'https://x/$id', bitrate: 128000),
+        seamlessPlayback: () => false,
+        trackGapMs: () => 80,
+        configDirPath: Directory.systemTemp
+            .createTempSync('nt-player-gap')
+            .path,
+      );
+      addTearDown(c.dispose);
+      c.playTracks([_track('v1'), _track('v2')]);
+      await _settle();
+
+      // Nothing rides behind the playing entry, so the boundary is a real
+      // one the backend reports instead of sliding over.
+      expect(engine.playedUrls, ['https://x/v1']);
+      expect(engine.queued, isNull);
+
+      engine.finish();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(engine.playedUrls, [
+        'https://x/v1',
+      ], reason: 'the gap is still running');
+      expect(c.state.playing, isFalse);
+
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(engine.playedUrls.last, 'https://x/v2');
     });
 
     test('re-entrant _update during state delivery does not crash', () async {
@@ -486,6 +532,9 @@ void main() {
       expect(File('$dir/playback-session.json').existsSync(), isTrue);
       c.stop();
       expect(c.state.stopped, isTrue);
+      // The delete goes through the save chain, so a write queued a moment
+      // earlier cannot recreate the file behind it.
+      await c.flushSession();
       expect(File('$dir/playback-session.json').existsSync(), isFalse);
     });
 
@@ -529,6 +578,85 @@ void main() {
       c.setVolume(-3);
       expect(c.state.volume, 0);
     });
+
+    test('a seek dropped while the song starts is asked for again', () async {
+      // Seeking as a song comes up hands the seek to a player that is still
+      // opening its stream, and that one throws it away: the bar showed the
+      // tapped position while the audio kept playing from where it was.
+      final engine = FakeEngine();
+      final c = _controller(engine);
+      c.playTracks([_track('v1', secs: 200)]);
+      await _settle();
+      engine.dropSeeks = 1;
+      c.seekTo(42000);
+      expect(engine.seekCalls, 1);
+      expect(c.state.positionMs, 42000);
+
+      // Rather than giving up on the target, it is asked for again once the
+      // first attempt has had its window.
+      await Future<void>.delayed(seekRetryAfter * 2);
+      expect(engine.seekCalls, 2);
+      expect(engine.pos, 42000);
+      expect(c.state.positionMs, 42000);
+    });
+
+    test('a seek that lands is only asked for once', () async {
+      final engine = FakeEngine();
+      final c = _controller(engine);
+      c.playTracks([_track('v1', secs: 200)]);
+      await _settle();
+      c.seekTo(42000);
+      await Future<void>.delayed(seekRetryAfter + tickerInterval);
+      expect(engine.seekCalls, 1);
+      expect(c.state.positionMs, 42000);
+    });
+  });
+
+  group('sleep timer', () {
+    test('end of track pauses at the handoff, not only at the end', () async {
+      final engine = FakeEngine();
+      final c = _controller(engine);
+      c.playTracks([_track('v1'), _track('v2')]);
+      await _settle();
+      expect(c.state.playing, isTrue);
+      c.setSleepTimerEndOfTrack();
+      // The backend moves into the queued entry by itself: that is the
+      // case the timer has to catch, and it used to play on.
+      engine.advance();
+      await _settle();
+      expect(c.state.current?.videoId, 'v2');
+      expect(c.state.playing, isFalse);
+      expect(c.state.sleepTimerMode, SleepTimerMode.off);
+    });
+
+    test('end of queue pauses at the last row', () async {
+      final engine = FakeEngine();
+      final c = _controller(engine);
+      c.playTracks([_track('v1')]);
+      await _settle();
+      c.setSleepTimerEndOfQueue();
+      // One row, and it is the last: the finish is the queue's end.
+      engine.finish();
+      await _settle();
+      expect(c.state.playing, isFalse);
+      expect(c.state.sleepTimerMode, SleepTimerMode.off);
+    });
+
+    test('end of queue pauses under shuffle too', () async {
+      final engine = FakeEngine();
+      final c = _controller(engine);
+      c.playTracks([_track('v1'), _track('v2')]);
+      await _settle();
+      c.setSleepTimerEndOfQueue();
+      c.toggleShuffle();
+      await _settle();
+      expect(c.state.shuffle, isTrue);
+      // Shuffle has no last row, so the next finish is the one it promised.
+      engine.finish();
+      await _settle();
+      expect(c.state.playing, isFalse);
+      expect(c.state.sleepTimerMode, SleepTimerMode.off);
+    });
   });
 
   group('session', () {
@@ -551,6 +679,27 @@ void main() {
       expect(c2.state.positionMs, 30000);
       expect(c2.state.playing, isFalse);
       expect(engine2.lastUrl, isNull);
+    });
+
+    test('restored position is sought on the first play', () async {
+      final dir = Directory.systemTemp.createTempSync('nt-sess-resume').path;
+      final engine = FakeEngine();
+      final c = _controller(engine, configDir: dir);
+      c.playTracks([_track('v1'), _track('v2')]);
+      await _settle();
+      c.next();
+      await _settle();
+      c.seekTo(30000);
+      c.togglePlayPause();
+      await c.flushSession();
+      final engine2 = FakeEngine();
+      final c2 = _controller(engine2, configDir: dir);
+      expect(await c2.restoreSession(), isTrue);
+      // Playing the restored row starts where it was left, not at 0:00.
+      c2.togglePlayPause();
+      await _settle();
+      expect(engine2.pos, 30000);
+      expect(c2.state.playing, isTrue);
     });
 
     test('restore fails without a session', () async {
@@ -1133,6 +1282,238 @@ void main() {
       expect(c.state.sleepTimerMode, SleepTimerMode.off);
       await Future<void>.delayed(const Duration(milliseconds: 120));
       expect(c.state.stopped, isTrue);
+    });
+  });
+
+  group('the outgoing track\'s tail', () {
+    /// One poll of the player's own ticker.
+    Future<void> poll() =>
+        Future<void>.delayed(const Duration(milliseconds: 600));
+
+    test('a skip two seconds in does not pin the bar at 0:00', () async {
+      final engine = FakeEngine();
+      final c = _controller(engine);
+      c.playTracks([_track('v1'), _track('v2')]);
+      await _settle();
+
+      // The engine starts the track and its first reports arrive, then the
+      // user skips two seconds in — a floor low enough that the outgoing
+      // tail's guard used to cover every position the new track could reach.
+      engine.pos = 900;
+      await poll();
+      engine.pos = 2000;
+      await poll();
+      expect(c.state.positionMs, 2000);
+
+      c.next();
+      await _settle();
+      engine.pos = 0;
+      await poll();
+      expect(c.state.positionMs, 0);
+
+      // The tail may swallow a read or two, never more: within the cap the
+      // bar has let go and is publishing the new track's own position.
+      final reads = [2500, 3000, 3500, 4000];
+      for (final pos in reads) {
+        engine.pos = pos;
+        await poll();
+      }
+      expect(
+        c.state.positionMs,
+        reads.last,
+        reason: 'the bar cannot stay at 0:00 past the tail guard',
+      );
+    });
+
+    test('a read far from the old floor is never hidden', () async {
+      final engine = FakeEngine();
+      final c = _controller(engine);
+      c.playTracks([_track('v1'), _track('v2')]);
+      await _settle();
+      engine.pos = 900;
+      await poll();
+      engine.pos = 210000;
+      await poll();
+      expect(c.state.positionMs, 210000);
+
+      // Skipped at the very end, so the new track reaches the old floor's
+      // neighbourhood minutes later: that read is progress, not a tail.
+      c.next();
+      await _settle();
+      engine.pos = 0;
+      await poll();
+      engine.pos = 208000;
+      await poll();
+      expect(c.state.positionMs, 208000);
+    });
+
+    test('the old tail is still hidden when it arrives late', () async {
+      final engine = FakeEngine();
+      final c = _controller(engine);
+      c.playTracks([_track('v1'), _track('v2')]);
+      await _settle();
+      engine.pos = 900;
+      await poll();
+      engine.pos = 120000;
+      await poll();
+      expect(c.state.positionMs, 120000);
+
+      // The backend keeps reporting where the last song stopped for a poll.
+      c.next();
+      await _settle();
+      engine.pos = 120000;
+      await poll();
+      expect(c.state.positionMs, 0);
+      engine.pos = 0;
+      await poll();
+      engine.pos = 3000;
+      await poll();
+      expect(c.state.positionMs, 3000);
+    });
+  });
+
+  group('output gain', () {
+    /// A controller whose stream carries [loudnessDb], under a live read of
+    /// the two settings the Settings page writes.
+    PlayerController gainController(
+      FakeEngine engine, {
+      double Function()? attenuation,
+      bool Function()? normalize,
+      double? loudnessDb,
+    }) {
+      final c = PlayerController(
+        engine: engine,
+        tube: FakeTube(),
+        resolveStream: (id) async => ResolvedStream(
+          url: 'https://x/$id',
+          bitrate: 160000,
+          codec: 'opus',
+          loudnessDb: loudnessDb,
+        ),
+        attenuationDb: attenuation,
+        normalizeLoudness: normalize,
+        configDirPath: Directory.systemTemp
+            .createTempSync('nt-player-gain')
+            .path,
+      );
+      addTearDown(c.dispose);
+      return c;
+    }
+
+    test('attenuation comes off the engine volume, not the slider', () async {
+      final engine = FakeEngine();
+      final c = gainController(engine, attenuation: () => 6);
+      c.playTracks([_track('v1')]);
+      await _settle();
+
+      // 6 dB is a hair over half the amplitude: 80 * 10^(-6/20) = 40.1.
+      expect(engine.volume, 40);
+      expect(c.state.volume, 80);
+    });
+
+    test(
+      'a loud track is brought to the reference, a quiet one left',
+      () async {
+        final engine = FakeEngine();
+        final c = gainController(engine, normalize: () => true, loudnessDb: 6);
+        c.playTracks([_track('v1')]);
+        await _settle();
+        expect(engine.volume, 40);
+
+        // The same correction is a no-op on a track already at or below the
+        // reference: normalisation never amplifies.
+        final quietEngine = FakeEngine();
+        final quietC = gainController(
+          quietEngine,
+          normalize: () => true,
+          loudnessDb: -6,
+        );
+        quietC.playTracks([_track('v2')]);
+        await _settle();
+        expect(quietEngine.volume, 80);
+        // The loudness the resolver reported is on the state too, which is
+        // where the pill reads it.
+        expect(quietC.state.quality?.loudnessDb, -6);
+      },
+    );
+
+    test('the correction is off unless asked for', () async {
+      final engine = FakeEngine();
+      final loudnessDb = 6.0;
+      var normalize = false;
+      final c = gainController(
+        engine,
+        normalize: () => normalize,
+        loudnessDb: loudnessDb,
+      );
+      c.playTracks([_track('v1')]);
+      await _settle();
+      expect(engine.volume, 80);
+
+      // Turning it on applies to the track already playing, rather than
+      // waiting for the next one.
+      normalize = true;
+      c.refreshGain();
+      await _settle();
+      expect(engine.volume, 40);
+    });
+
+    test('the trim applies with no track loaded', () async {
+      final engine = FakeEngine();
+      var attenuation = 0;
+      final c = gainController(
+        engine,
+        attenuation: () => attenuation.toDouble(),
+      );
+      expect(engine.volume, 80);
+
+      attenuation = 20;
+      c.refreshGain();
+      await _settle();
+      // 20 dB is a tenth of the amplitude.
+      expect(engine.volume, 8);
+    });
+
+    test('a skip re-applies the new track\'s own loudness', () async {
+      final engine = FakeEngine();
+      var loudness = -2.0;
+      final c = PlayerController(
+        engine: engine,
+        tube: FakeTube(),
+        resolveStream: (id) async => ResolvedStream(
+          url: 'https://x/$id',
+          bitrate: 160000,
+          codec: 'opus',
+          loudnessDb: id == 'v2' ? 6.0 : loudness,
+        ),
+        normalizeLoudness: () => true,
+        configDirPath: Directory.systemTemp
+            .createTempSync('nt-player-skip-gain')
+            .path,
+      );
+      addTearDown(c.dispose);
+      c.playTracks([_track('v1')]);
+      await _settle();
+      expect(engine.volume, 80);
+
+      loudness = 6;
+      c.playTracks([_track('v1'), _track('v2')], 1);
+      await _settle();
+      expect(engine.volume, 40);
+    });
+
+    test('a stopped queue forgets the loudness', () async {
+      final engine = FakeEngine();
+      final c = gainController(engine, normalize: () => true, loudnessDb: 6);
+      c.playTracks([_track('v1')]);
+      await _settle();
+      expect(c.state.quality, isNotNull);
+
+      c.stop();
+      await _settle();
+      expect(c.state.quality, isNull);
+      // Back to the unnormalised slider.
+      expect(engine.volume, 80);
     });
   });
 

@@ -1,6 +1,7 @@
-// Playback settings widget tests: the two stepped sliders exist, show
-// their current value, write the choice to config, and appear only
-// while the audio cache is on.
+// Playback settings widget tests: the stepped sliders exist, show their
+// current value, write the choice to config, and appear only while the
+// audio cache is on. The output trim is one of them, and it has to reach
+// the player rather than only the config file.
 
 import 'dart:io';
 
@@ -29,13 +30,17 @@ void main() {
   Future<AppState> pumpPlayback(WidgetTester tester) async {
     final tube = InnerTube();
     addTearDown(tube.close);
+    config = SysConfig(configPath: '${dir.path}/config.properties');
     final player = PlayerController(
       engine: FakeEngine(),
       tube: tube,
       configDirPath: dir.path,
+      // Live reads, as `main.dart` wires them. The player reads them from
+      // its constructor on, so the config has to exist first.
+      attenuationDb: () => config.audioAttenuationDb.toDouble(),
+      normalizeLoudness: () => config.loudnessNormalization,
     );
     addTearDown(player.dispose);
-    config = SysConfig(configPath: '${dir.path}/config.properties');
     final art = ArtworkStore(cacheDirPath: '${dir.path}/art');
     addTearDown(art.close);
     final state = AppState(
@@ -67,6 +72,31 @@ void main() {
     return state;
   }
 
+  /// The slider belonging to the row titled [title].
+  Finder sliderOf(String title) => find.descendant(
+    of: find
+        .ancestor(of: find.text(title), matching: find.byType(Column))
+        .first,
+    matching: find.byType(M3ESlider),
+  );
+
+  /// The switch belonging to the toggle row titled [title].
+  Finder switchOf(String title) => find.descendant(
+    of: find.widgetWithText(Row, title),
+    matching: find.byType(Switch),
+  );
+
+  /// Brings [title] into the viewport: the playback page is longer than a
+  /// test window, and a tap on an off-screen row lands on the scroll view.
+  Future<void> show(WidgetTester tester, String title) async {
+    await tester.scrollUntilVisible(
+      find.text(title),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+  }
+
   setUp(() {
     dir = Directory.systemTemp.createTempSync('nt-audio-settings-');
     addTearDown(() => dir.deleteSync(recursive: true));
@@ -79,12 +109,14 @@ void main() {
     expect(find.text('512 MB'), findsOneWidget);
     expect(find.text('Songs downloaded ahead'), findsOneWidget);
     expect(find.text('3 songs'), findsOneWidget);
-    expect(find.byType(M3ESlider), findsNWidgets(2));
+    // Cache size, songs downloaded ahead, and the output trim.
+    expect(find.byType(M3ESlider), findsNWidgets(3));
   });
 
   testWidgets('a slider writes the step it snaps to', (tester) async {
     final state = await pumpPlayback(tester);
-    final cacheSlider = find.byType(M3ESlider).first;
+    await show(tester, 'Cache size');
+    final cacheSlider = sliderOf('Cache size');
 
     // The top of the cache slider is the largest step.
     final rect = tester.getRect(cacheSlider);
@@ -95,18 +127,56 @@ void main() {
     expect(find.text('4 GB'), findsOneWidget);
   });
 
-  testWidgets('the sliders go away with the cache', (tester) async {
-    await pumpPlayback(tester);
+  testWidgets('the output trim is off by default and reaches the player', (
+    tester,
+  ) async {
+    final state = await pumpPlayback(tester);
+    await show(tester, 'Output attenuation');
 
-    final toggle = find.descendant(
-      of: find.widgetWithText(Row, 'Keep audio on disk'),
-      matching: find.byType(Switch),
-    );
-    await tester.tap(toggle);
+    expect(find.text('off'), findsOneWidget);
+    expect(state.player.engineVolume, 80);
+
+    final rect = tester.getRect(sliderOf('Output attenuation'));
+    await tester.tapAt(Offset(rect.right - 4, rect.center.dy));
+    await tester.pumpAndSettle();
+
+    // The bottom of the trim is the most it will take off, and the engine
+    // hears it without waiting for a track boundary.
+    expect(state.config.audioAttenuationDb, attenuationDbSteps.last);
+    expect(find.text('-${attenuationDbSteps.last} dB'), findsOneWidget);
+    // 24 dB is a sixteenth of the amplitude: 80/16 = 5.
+    expect(state.player.engineVolume, 5);
+  });
+
+  testWidgets('normalization is a toggle that survives a reload', (
+    tester,
+  ) async {
+    final state = await pumpPlayback(tester);
+    await show(tester, 'Volume normalization');
+
+    expect(state.config.loudnessNormalization, isFalse);
+    expect(find.textContaining('mastered at, so'), findsOneWidget);
+
+    await tester.tap(switchOf('Volume normalization'));
+    await tester.pumpAndSettle();
+
+    expect(state.config.loudnessNormalization, isTrue);
+    final reloaded = SysConfig(configPath: '${dir.path}/config.properties');
+    expect(reloaded.loudnessNormalization, isTrue);
+    expect(find.textContaining("YouTube's reference level"), findsOneWidget);
+  });
+
+  testWidgets('the cache sliders go away with the cache', (tester) async {
+    await pumpPlayback(tester);
+    await show(tester, 'Keep audio on disk');
+
+    await tester.tap(switchOf('Keep audio on disk'));
     await tester.pumpAndSettle();
 
     expect(find.text('Cache size'), findsNothing);
     expect(find.text('Songs downloaded ahead'), findsNothing);
+    // The trim is not about the cache, so it stays.
+    expect(find.text('Output attenuation'), findsOneWidget);
     expect(config.audioCacheEnabled, isFalse);
   });
 }

@@ -1,7 +1,7 @@
 name: nixietube
 description: "NixieTube - Material 3 Expressive YouTube Music desktop client."
 publish_to: 'none'
-version: 0.5.0+113
+version: 0.5.0+142
 
 environment:
   sdk: ^3.14.0
@@ -57,12 +57,44 @@ dev_dependencies:
   integration_test:
     sdk: flutter
   flutter_lints: ^6.0.0
+  flutter_launcher_icons: ^0.14.4
+
+# Launcher icons, generated from the app's own mark (the 4-sided M3E
+# cookie with the rounded play glyph, the same shape the tray icon draws).
+# Run `dart run flutter_launcher_icons` after changing any of these files.
+flutter_launcher_icons:
+  android: true
+  ios: true
+  image_path: "assets/icon/app_icon.png"
+  # Android 8+ mask the icon, so the mark travels as a foreground layer on
+  # a solid plate; API 21-25 fall back to the square above.
+  adaptive_icon_background: "#FFFFFF"
+  adaptive_icon_foreground: "assets/icon/app_icon_foreground.png"
+  # Android 13 themed icons: a single-colour glyph the launcher tints.
+  adaptive_icon_monochrome: "assets/icon/app_icon_monochrome.png"
+  min_sdk_android: 21
+  remove_alpha_ios: true
+  web:
+    generate: true
+    image_path: "assets/icon/app_icon.png"
+    background_color: "#FFFFFF"
+    theme_color: "#B3261E"
+  windows:
+    generate: true
+    image_path: "assets/icon/app_icon.png"
+    icon_size: 256
+  macos:
+    generate: true
+    image_path: "assets/icon/app_icon.png"
 
 flutter:
   uses-material-design: true
   assets:
     # The app logo, shown in the first-run setup.
     - assets/icon/nixietube.png
+    # The launcher mark: also the playback notification's fallback
+    # artwork when a track has no cover of its own.
+    - assets/icon/app_icon.png
     # Local Google Sans Flex variable font (ROND axis available).
     - assets/fonts/GoogleSansFlex-VariableFont_ROND,opsz,slnt,wdth,wght.ttf
     # EJS challenge solver (yt-dlp/ejs, Unlicense): decipher YouTube's

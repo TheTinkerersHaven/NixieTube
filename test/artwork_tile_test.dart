@@ -87,6 +87,16 @@ class _PaletteStore extends ArtworkStore {
     requested.add(url);
     return Future.value(images[url]);
   }
+
+  /// The palette path now asks the store for bands rather than for a
+  /// decoded frame, so the double answers that too.
+  @override
+  Future<List<(int, int, int)>?> coverBandsOf(String url) async {
+    requested.add(url);
+    final image = images[url];
+    if (image == null) return null;
+    return coverBands(image);
+  }
 }
 
 /// ArtworkStore double serving prebuilt files and pixel sizes with no

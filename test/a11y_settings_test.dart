@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'fakes.dart';
 
+import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
@@ -22,8 +23,10 @@ import 'package:nixietube/sys/mpris.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/screens/now_playing_screen.dart';
+import 'package:nixietube/ui/widgets/player_bar.dart';
 import 'package:nixietube/ui/screens/settings_screen.dart';
 import 'package:nixietube/ui/theme.dart';
+import 'package:nixietube/ui/widgets/song_info.dart';
 import 'package:nixietube/ui/widgets/palette_backdrop.dart';
 
 /// Boots the real [AppState] with temp dirs and a fake engine,
@@ -284,7 +287,19 @@ void main() {
               );
               return ChangeNotifierProvider.value(
                 value: state,
-                child: const NowPlayingScreen(),
+                // The window's page and its one player bar, which owns the
+                // pane buttons.
+                child: const Stack(
+                  children: [
+                    Positioned.fill(child: NowPlayingScreen()),
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      child: PlayerBar(),
+                    ),
+                  ],
+                ),
               );
             },
           ),
@@ -305,12 +320,26 @@ void main() {
     state.openNow();
     await tester.pump(const Duration(milliseconds: 500));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Info'));
+    // The header strip's Info segment; M3E renders each label twice, and
+    // the button that owns it is the tap target.
+    await tester.tap(
+      find
+          .ancestor(
+            of: find.text('Info').first,
+            matching: find.byType(M3EToggleButton),
+          )
+          .first,
+    );
     await tester.pumpAndSettle();
     final onSurface = buildTheme().colorScheme.onSurface;
-    Finder artistLinks() => find.byWidgetPredicate(
-      (w) =>
-          w is Text && w.data == 'Some Artist' && w.style?.color != onSurface,
+    // Scoped to the info pane: the stage's own credit line is a link too,
+    // and it is not the one this setting underlines.
+    Finder artistLinks() => find.descendant(
+      of: find.byType(SongInfoView),
+      matching: find.byWidgetPredicate(
+        (w) =>
+            w is Text && w.data == 'Some Artist' && w.style?.color != onSurface,
+      ),
     );
     // Off by default: plain primary-colored text, no underline.
     expect(state.config.underlineLinks, isFalse);

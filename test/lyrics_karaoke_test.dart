@@ -1,0 +1,602 @@
+// The karaoke row: the line being sung lights its words up one by one, and
+// it does so on its own clock. The player reports its position twice a
+// second, which would land words up to half a second late, so the row ticks
+// between reports and re-anchors on each one.
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:provider/provider.dart';
+
+import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/ui/widgets/lyrics_list.dart';
+
+import 'fakes.dart';
+
+const _track = Track(
+  videoId: 'v1',
+  title: 'One',
+  artists: [ArtistRef('Uno')],
+  durationSec: 200,
+);
+
+/// One sung line whose words are a quarter of a second apart.
+const _sung = LyricLine(
+  timeMs: 0,
+  endMs: 2000,
+  text: 'one two three',
+  words: [
+    LyricWord(startMs: 0, endMs: 400, text: 'one '),
+    LyricWord(startMs: 400, endMs: 900, text: 'two '),
+    LyricWord(startMs: 900, endMs: 1400, text: 'three'),
+  ],
+);
+
+/// Every rendered run whose text is [text]. A karaoke row draws two — the
+/// fill and the outline over the words already sung.
+List<RichText> _richTexts(WidgetTester tester, String text) => tester
+    .widgetList<RichText>(find.byType(RichText))
+    .where((w) => w.text.toPlainText() == text)
+    .toList();
+
+/// The leaf spans of one rendered run: one per word for a karaoke row, a
+/// single one for a plain row (`Text.rich` nests the span it is handed, so
+/// the leaves are what a caller can count).
+List<TextSpan> _leafSpans(RichText rich) {
+  final leaves = <TextSpan>[];
+  void walk(InlineSpan span) {
+    if (span is! TextSpan) return;
+    final children = span.children;
+    if (children == null || children.isEmpty) {
+      leaves.add(span);
+      return;
+    }
+    for (final child in children) {
+      walk(child);
+    }
+  }
+
+  walk(rich.text);
+  return leaves;
+}
+
+/// The leaves of the first rendered run whose text is [text].
+List<TextSpan> _leaves(WidgetTester tester, String text) =>
+    _leafSpans(_richTexts(tester, text).first);
+
+/// The colours of the karaoke row's words, left to right.
+List<Color?> _wordColors(WidgetTester tester, String text) => [
+  for (final leaf in _leaves(tester, text)) leaf.style?.color,
+];
+
+/// An engine that keeps reporting playback, so the karaoke clock keeps
+/// ticking: [FakeEngine] reports stopped on the first poll, which would
+/// park the highlight at the reported position.
+class _PlayingEngine extends FakeEngine {
+  @override
+  bool isPlaying() => true;
+}
+
+/// Lets the metadata lookups a play kicks off finish, so the test ends
+/// without their timers pending.
+Future<void> _settle(WidgetTester tester) async {
+  for (var i = 0; i < 60; i++) {
+    await tester.pump(const Duration(milliseconds: 20));
+  }
+}
+
+void main() {
+  testWidgets('words light up as the clock reaches them', (tester) async {
+    final state = await bootAppState(
+      tester,
+      tube: FakeTube(),
+      engine: _PlayingEngine(),
+    );
+    state.player.playTracks([_track]);
+    await _settle(tester);
+    expect(state.player.state.playing, isTrue, reason: 'the ticker only runs');
+
+    final ctrl = ScrollController();
+    addTearDown(ctrl.dispose);
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: state,
+        child: MaterialApp(
+          home: Scaffold(
+            body: LyricsList(
+              ctrl: ctrl,
+              lyrics: const [_sung],
+              positionMs: 0,
+              state: state,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    final scheme = Theme.of(tester.element(find.byType(LyricsList)))
+        .colorScheme;
+    final colors = _wordColors(tester, 'one two three');
+    expect(colors.length, 3);
+    // Nothing past the first word has been sung yet.
+    expect(colors[0], scheme.primary);
+    expect(colors[1], isNot(scheme.primary));
+    expect(colors[2], isNot(scheme.primary));
+
+    // No fresh position report arrives here: the row's own clock is what
+    // carries the highlight into the second word.
+    // Two passes: the filled words, then the outline that makes the sung
+    // ones read heavier. Only the second carries a stroke.
+    final layers = _richTexts(tester, 'one two three');
+    expect(layers.length, 2, reason: 'fill and outline passes');
+    final fill = _leaves(tester, 'one two three');
+    final outline = _leafSpans(layers[1]);
+    expect(fill.length, 3);
+    expect(outline.length, 3);
+    expect(fill.first.style?.foreground, isNull);
+    expect(outline.first.style?.foreground, isNotNull);
+    // The word not sung yet is not painted by the outline pass.
+    expect(outline.last.style?.color, const Color(0x00000000));
+    // A stroke is paint, not metrics: both passes lay out the same box.
+    expect(
+      tester.getSize(find.byWidget(layers[0])),
+      tester.getSize(find.byWidget(layers[1])),
+    );
+
+    await tester.pump(const Duration(milliseconds: 600));
+    final later = _wordColors(tester, 'one two three');
+    expect(later[0], scheme.primary);
+    expect(later[1], scheme.primary);
+    expect(later[2], isNot(scheme.primary));
+
+    await tester.pump(const Duration(milliseconds: 600));
+    final last = _wordColors(tester, 'one two three');
+    expect(last.every((c) => c == scheme.primary), isTrue);
+
+    state.player.dispose();
+    await tester.pump();
+  });
+
+  testWidgets('the line changes on the clock, not on the next report', (
+    tester,
+  ) async {
+    // Two lines a second apart. The player keeps reporting the first
+    // position: without a clock of its own the list would sit on line one
+    // until the next report, half a second after line two started.
+    final state = await bootAppState(
+      tester,
+      tube: FakeTube(),
+      engine: _PlayingEngine(),
+    );
+    state.player.playTracks([_track]);
+    await _settle(tester);
+
+    final ctrl = ScrollController();
+    addTearDown(ctrl.dispose);
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: state,
+        child: MaterialApp(
+          home: Scaffold(
+            body: LyricsList(
+              ctrl: ctrl,
+              lyrics: const [
+                LyricLine(timeMs: 0, text: 'first line'),
+                LyricLine(timeMs: 1200, text: 'second line'),
+              ],
+              positionMs: 0,
+              state: state,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    Color? rowColor(String text) => tester
+        .widget<AnimatedDefaultTextStyle>(
+          find
+              .ancestor(
+                of: find.text(text),
+                matching: find.byType(AnimatedDefaultTextStyle),
+              )
+              .first,
+        )
+        .style
+        .color;
+    final scheme = Theme.of(tester.element(find.byType(LyricsList)))
+        .colorScheme;
+    expect(rowColor('first line'), scheme.primary);
+
+    // 1.5 s of song, no fresh report.
+    await tester.pump(const Duration(milliseconds: 1500));
+    expect(rowColor('second line'), scheme.primary);
+    expect(rowColor('first line'), isNot(scheme.primary));
+
+    state.player.dispose();
+    await _settle(tester);
+  });
+
+  testWidgets('filling in never re-wraps a long line', (tester) async {
+    // A line long enough to wrap at the list's measure: the sung words are
+    // drawn a touch heavier, and were that a font weight the line would
+    // need an extra row the moment its words began filling in.
+    const text =
+        'I keep on runnin through the city with the lights down low and I '
+        'never stop to think about the way it was before we met tonight';
+    final words = <LyricWord>[];
+    for (var i = 0; i < text.length; i += 4) {
+      final end = (i + 4).clamp(0, text.length);
+      words.add(
+        LyricWord(
+          startMs: i * 100,
+          endMs: end * 100,
+          text: text.substring(i, end),
+        ),
+      );
+    }
+    final line = LyricLine(timeMs: 0, text: text, words: words);
+
+    final state = await bootAppState(tester, tube: FakeTube());
+    final ctrl = ScrollController();
+    addTearDown(ctrl.dispose);
+    Future<Size> sizeAt(int positionMs) async {
+      await tester.pumpWidget(
+        ChangeNotifierProvider.value(
+          value: state,
+          child: MaterialApp(
+            home: Scaffold(
+              body: LyricsList(
+                ctrl: ctrl,
+                lyrics: [line],
+                positionMs: positionMs,
+                state: state,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      return tester.getSize(find.byWidget(_richTexts(tester, text).first));
+    }
+
+    final idle = await sizeAt(0);
+    final half = await sizeAt(text.length * 30);
+    final sung = await sizeAt(999999);
+    expect(half.height, idle.height);
+    expect(sung.height, idle.height);
+    expect(sung.width, idle.width);
+
+    state.player.dispose();
+    await _settle(tester);
+  });
+
+  testWidgets('a sung line stays centred in its measure', (tester) async {
+    // The karaoke row is drawn as two stacked paragraphs, and a Stack left
+    // to itself aligns them to the start: the line used to jump left the
+    // moment it became the active one.
+    final state = await bootAppState(tester, tube: FakeTube());
+    final ctrl = ScrollController();
+    addTearDown(ctrl.dispose);
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: state,
+        child: MaterialApp(
+          home: Scaffold(
+            body: LyricsList(
+              ctrl: ctrl,
+              lyrics: const [_sung],
+              positionMs: 0,
+              state: state,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    final rich = tester.getRect(
+      find.byWidget(_richTexts(tester, 'one two three').first),
+    );
+    final row = tester.getRect(find.byType(LyricsList));
+    expect(
+      (rich.left + rich.right) / 2,
+      moreOrLessEquals(row.center.dx, epsilon: 1),
+      reason: 'a centred line keeps equal gaps on both sides',
+    );
+
+    state.player.dispose();
+    await _settle(tester);
+  });
+
+  testWidgets('a duet names each singer once, above their first line', (
+    tester,
+  ) async {
+    final state = await bootAppState(tester, tube: FakeTube());
+    final ctrl = ScrollController();
+    addTearDown(ctrl.dispose);
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: state,
+        child: MaterialApp(
+          home: Scaffold(
+            body: LyricsList(
+              ctrl: ctrl,
+              lyrics: const [
+                LyricLine(timeMs: 0, text: 'verse a', singerName: 'Eminem'),
+                LyricLine(timeMs: 1000, text: 'verse b', singerName: 'Eminem'),
+                LyricLine(
+                  timeMs: 2000,
+                  text: 'hook a',
+                  singerName: 'Juice WRLD',
+                ),
+                LyricLine(
+                  timeMs: 3000,
+                  text: 'hook b',
+                  singerName: 'Juice WRLD',
+                ),
+              ],
+              positionMs: 0,
+              state: state,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    // One label per part, not one per line.
+    expect(find.text('Eminem'), findsOneWidget);
+    expect(find.text('Juice WRLD'), findsOneWidget);
+
+    state.player.dispose();
+    await _settle(tester);
+  });
+
+  testWidgets('each voice is drawn in its own theme colour', (tester) async {
+    final state = await bootAppState(tester, tube: FakeTube());
+    final ctrl = ScrollController();
+    addTearDown(ctrl.dispose);
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: state,
+        child: MaterialApp(
+          home: Scaffold(
+            body: LyricsList(
+              ctrl: ctrl,
+              lyrics: const [
+                LyricLine(timeMs: 0, text: 'verse a', singerName: 'Eminem'),
+                LyricLine(
+                  timeMs: 1000,
+                  text: 'hook a',
+                  singerName: 'Juice WRLD',
+                ),
+                LyricLine(timeMs: 2000, text: 'verse b', singerName: 'Eminem'),
+              ],
+              positionMs: 0,
+              state: state,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    Color? rowColor(String text) => tester
+        .widget<AnimatedDefaultTextStyle>(
+          find
+              .ancestor(
+                of: find.text(text),
+                matching: find.byType(AnimatedDefaultTextStyle),
+              )
+              .first,
+        )
+        .style
+        .color;
+    final scheme = Theme.of(tester.element(find.byType(LyricsList)))
+        .colorScheme;
+    // Each voice keeps its hue whether or not it is singing; the line being
+    // sung wears it at full strength and the rest wait at 55%.
+    expect(rowColor('verse a'), scheme.primary);
+    expect(rowColor('verse b'), scheme.primary.withValues(alpha: 0.55));
+    expect(rowColor('hook a'), scheme.secondary.withValues(alpha: 0.55));
+
+    // The second voice takes over: its hue is now the full-strength one.
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: state,
+        child: MaterialApp(
+          home: Scaffold(
+            body: LyricsList(
+              ctrl: ctrl,
+              lyrics: const [
+                LyricLine(timeMs: 0, text: 'verse a', singerName: 'Eminem'),
+                LyricLine(
+                  timeMs: 1000,
+                  text: 'hook a',
+                  singerName: 'Juice WRLD',
+                ),
+                LyricLine(timeMs: 2000, text: 'verse b', singerName: 'Eminem'),
+              ],
+              positionMs: 1000,
+              state: state,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(rowColor('hook a'), scheme.secondary);
+    expect(rowColor('verse a'), scheme.primary.withValues(alpha: 0.55));
+
+    state.player.dispose();
+    await _settle(tester);
+  });
+
+  testWidgets('unnamed voices still get their own hue', (tester) async {
+    // Apple's records name their agents only sometimes: the ids alone have
+    // to be enough for the view to tell two singers apart.
+    final state = await bootAppState(tester, tube: FakeTube());
+    final ctrl = ScrollController();
+    addTearDown(ctrl.dispose);
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: state,
+        child: MaterialApp(
+          home: Scaffold(
+            body: LyricsList(
+              ctrl: ctrl,
+              lyrics: const [
+                LyricLine(timeMs: 0, text: 'verse a', singer: 'v1'),
+                LyricLine(timeMs: 1000, text: 'hook a', singer: 'v2'),
+              ],
+              positionMs: 0,
+              state: state,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    Color? rowColor(String text) => tester
+        .widget<AnimatedDefaultTextStyle>(
+          find
+              .ancestor(
+                of: find.text(text),
+                matching: find.byType(AnimatedDefaultTextStyle),
+              )
+              .first,
+        )
+        .style
+        .color;
+    final scheme = Theme.of(tester.element(find.byType(LyricsList)))
+        .colorScheme;
+    expect(rowColor('verse a'), scheme.primary);
+    expect(rowColor('hook a'), scheme.secondary.withValues(alpha: 0.55));
+    // No names, so no labels: the provider never said who they are.
+    expect(find.text('v1'), findsNothing);
+    expect(find.text('v2'), findsNothing);
+
+    state.player.dispose();
+    await _settle(tester);
+  });
+
+  testWidgets('a single named voice stays unlabelled', (tester) async {
+    final state = await bootAppState(tester, tube: FakeTube());
+    final ctrl = ScrollController();
+    addTearDown(ctrl.dispose);
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: state,
+        child: MaterialApp(
+          home: Scaffold(
+            body: LyricsList(
+              ctrl: ctrl,
+              lyrics: const [
+                LyricLine(timeMs: 0, text: 'one', singerName: 'Eminem'),
+                LyricLine(timeMs: 1000, text: 'two', singerName: 'Eminem'),
+              ],
+              positionMs: 0,
+              state: state,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    // The artist does not need naming on every line of their own song.
+    expect(find.text('Eminem'), findsNothing);
+
+    state.player.dispose();
+    await _settle(tester);
+  });
+
+  testWidgets('the karaoke row is read once by a screen reader', (
+    tester,
+  ) async {
+    // Disposed in the body, not through addTearDown: the semantics check
+    // runs before teardowns do.
+    final handle = tester.ensureSemantics();
+    final state = await bootAppState(tester, tube: FakeTube());
+    final ctrl = ScrollController();
+    addTearDown(ctrl.dispose);
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: state,
+        child: MaterialApp(
+          home: Scaffold(
+            body: LyricsList(
+              ctrl: ctrl,
+              lyrics: const [_sung],
+              positionMs: 0,
+              state: state,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    // The outline pass repeats the same words for the eye: without
+    // `ExcludeSemantics` the line would be announced twice.
+    expect(find.bySemanticsLabel('one two three'), findsOneWidget);
+
+    handle.dispose();
+    state.player.dispose();
+    await _settle(tester);
+  });
+
+  testWidgets('a line that is not being sung stays one plain run', (
+    tester,
+  ) async {
+    final state = await bootAppState(
+      tester,
+      tube: FakeTube(),
+      engine: _PlayingEngine(),
+    );
+    state.player.playTracks([_track]);
+    await _settle(tester);
+
+    final ctrl = ScrollController();
+    addTearDown(ctrl.dispose);
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: state,
+        child: MaterialApp(
+          home: Scaffold(
+            body: LyricsList(
+              ctrl: ctrl,
+              lyrics: const [
+                LyricLine(timeMs: 0, text: 'not yet'),
+                // Word-timed, but not the line being sung yet.
+                LyricLine(
+                  timeMs: 5000,
+                  text: 'one two three',
+                  words: [
+                    LyricWord(startMs: 5000, endMs: 5400, text: 'one '),
+                    LyricWord(startMs: 5400, endMs: 5900, text: 'two '),
+                    LyricWord(startMs: 5900, endMs: 6400, text: 'three'),
+                  ],
+                ),
+              ],
+              positionMs: 0,
+              state: state,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    // The active row is the first one, which carries no word timing.
+    expect(find.text('not yet'), findsOneWidget);
+    final leaves = _leaves(tester, 'one two three');
+    expect(leaves.length, 1, reason: 'an idle line is one plain run');
+    expect(leaves.single.text, 'one two three');
+
+    state.player.dispose();
+    await _settle(tester);
+  });
+}

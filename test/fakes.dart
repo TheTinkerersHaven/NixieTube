@@ -15,6 +15,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:nixietube/core/artwork/artwork_store.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
+import 'package:nixietube/core/innertube/lyrics.dart';
 import 'package:nixietube/core/innertube/stream_resolver.dart';
 import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/core/player/player_controller.dart';
@@ -88,6 +89,15 @@ class FakeTube extends InnerTube {
   Future<Track> enrichTrack(Track track) async => track;
 }
 
+/// The word-sync providers as a test sees them by default: instant misses.
+final Map<LyricsSource, LyricsFetch> _silentProviders = {
+  // LRCLIB and YT Music keep their own seams (`lrclibLyrics`,
+  // `ytmLyrics`), which are overridden below when a test passes them.
+  for (final source in LyricsSource.values)
+    if (source != LyricsSource.lrclib && source != LyricsSource.ytmusic)
+      source: (_) async => const <LyricLine>[],
+};
+
 /// Builds an [AppState] wired to a temp directory, registering the
 /// usual teardowns, and returns it. The caller is responsible for
 /// pumping whatever widget tree it needs.
@@ -102,6 +112,7 @@ Future<AppState> bootAppState(
   Updater? updater,
   LrclibLyrics? lrclibLyrics,
   YtmLyrics? ytmLyrics,
+  Map<LyricsSource, LyricsFetch>? lyricFetchers,
 }) async {
   final dir = Directory.systemTemp.createTempSync('nt-test');
   addTearDown(() => dir.deleteSync(recursive: true));
@@ -126,6 +137,9 @@ Future<AppState> bootAppState(
     updater: updater,
     lrclibLyrics: lrclibLyrics,
     ytmLyrics: ytmLyrics,
+    // The word-sync providers answer nothing unless a test says otherwise:
+    // no test may reach the network.
+    lyricFetchers: {..._silentProviders, ...?lyricFetchers},
   );
   addTearDown(state.dispose);
   return state;

@@ -21,6 +21,7 @@ import 'package:nixietube/core/player/player_state.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/screens/now_playing_screen.dart';
+import 'package:nixietube/ui/widgets/player_bar.dart';
 import 'package:nixietube/ui/theme.dart';
 
 Future<AppState> _boot(WidgetTester tester) async {
@@ -53,7 +54,14 @@ Future<AppState> _boot(WidgetTester tester) async {
       home: Scaffold(
         body: ChangeNotifierProvider.value(
           value: state,
-          child: const NowPlayingScreen(),
+          // The window draws the page and the one player bar over it: the
+          // thumbs belong to the bar.
+          child: const Stack(
+            children: [
+              Positioned.fill(child: NowPlayingScreen()),
+              Positioned(left: 0, right: 0, bottom: 0, child: PlayerBar()),
+            ],
+          ),
         ),
       ),
     ),
@@ -61,6 +69,9 @@ Future<AppState> _boot(WidgetTester tester) async {
   state.player.playTracks([
     const Track(videoId: 'v1', title: 'One', durationSec: 200),
   ]);
+  await tester.pump();
+  // The moon button is part of the player bar's fullscreen layout.
+  state.openNow();
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 100));
   return state;

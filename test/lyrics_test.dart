@@ -298,7 +298,7 @@ void main() {
   group('LyricsSource', () {
     test('labels and key round-trip, unknown falls back to LRCLIB', () {
       expect(LyricsSource.lrclib.label, 'LRCLIB');
-      expect(LyricsSource.ytmusic.label, 'YT Music');
+      expect(LyricsSource.ytmusic.label, 'YouTube Music');
       expect(LyricsSource.fromKey('ytmusic'), LyricsSource.ytmusic);
       expect(LyricsSource.fromKey('lrclib'), LyricsSource.lrclib);
       expect(LyricsSource.fromKey('bogus'), LyricsSource.lrclib);

@@ -576,6 +576,35 @@ async function main() {
       return;
     }
 
+    // A bundle change means every published artifact was solved by the
+    // old one. `--force` used to re-solve only the version this run
+    // discovered, leaving the rest served until YouTube rotated base.js:
+    // re-solve the whole published set first, from the player each entry
+    // names, so the fix reaches devices on any of them.
+    if (options.force && Object.keys(index.players).length > 0) {
+      for (const [id, entry] of Object.entries({ ...index.players })) {
+        const jsPath = entry.jsPath;
+        if (!jsPath) {
+          console.log(`ejs-presolve: ${id} has no player path, re-discovering`);
+          continue;
+        }
+        try {
+          console.log(`ejs-presolve: re-solving ${id} (${jsPath})`);
+          const player = await httpGet(
+            `https://www.youtube.com${jsPath}`,
+            'player script',
+          );
+          jsc = jsc || loadSolver();
+          publish(id, player, index, options, jsc, jsPath);
+        } catch (error) {
+          if (error instanceof RateLimited) throw error;
+          console.log(
+            `::warning::ejs-presolve: could not re-solve ${id}: ${error.message}`,
+          );
+        }
+      }
+    }
+
     // YouTube serves a couple of player versions at once (A/B), so a
     // single discovery can name one while the app is handed the other.
     // Each round looks at the live site again; publishing one version

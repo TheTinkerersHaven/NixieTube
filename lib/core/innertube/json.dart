@@ -79,7 +79,26 @@ List<dynamic> findAll(dynamic node, String key) {
 }
 
 /// First value stored under [key], depth-first, or null.
+///
+/// Stops at the first hit: it runs on every parsed response, and the value
+/// it wants is usually near the top, so materialising the whole match list
+/// would walk the rest of the document for nothing.
 dynamic findFirst(dynamic node, String key) {
-  final all = findAll(node, key);
-  return all.isEmpty ? null : all.first;
+  dynamic search(dynamic el) {
+    if (el is Map) {
+      if (el.containsKey(key)) return el[key];
+      for (final v in el.values) {
+        final hit = search(v);
+        if (hit != null) return hit;
+      }
+    } else if (el is List) {
+      for (final v in el) {
+        final hit = search(v);
+        if (hit != null) return hit;
+      }
+    }
+    return null;
+  }
+
+  return search(node);
 }

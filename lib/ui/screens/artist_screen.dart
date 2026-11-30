@@ -13,13 +13,19 @@ import '../../core/models/models.dart';
 import '../app_state.dart';
 import '../theme.dart';
 import '../widgets/about_card.dart';
+import '../widgets/artist_action_group.dart';
 import '../widgets/artist_panel_mobile.dart';
 import '../widgets/loading_placeholders.dart';
+import '../widgets/palette_backdrop.dart';
 import '../widgets/rails.dart';
 import '../widgets/track_row.dart';
 
 /// Shared horizontal page gutter across the hero, collapsed bar, and body.
 double _horizontalGutter(bool compact) => compact ? screenPadding : gutter;
+
+/// Width of the page's right-hand column: the bio card fills it, and the
+/// hero's action group takes the same width so the two line up.
+const double _aboutColumnWidth = 360.0;
 
 /// Artist detail view: banner, actions, top songs, rails and bio.
 /// Phones keep the collapsing banner hero and get the compact content
@@ -57,7 +63,7 @@ class ArtistScreen extends StatelessWidget {
     final hasSongs = artist.topSongs.isNotEmpty;
     final hasBio = artist.description.trim().isNotEmpty;
 
-    return SilkyCustomScrollView(
+    final page = SilkyCustomScrollView(
       scrollSpeed: 1.5,
       silkyScrollDuration: const Duration(milliseconds: 700),
       animationCurve: Curves.easeOutQuart,
@@ -74,8 +80,6 @@ class ArtistScreen extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       const SizedBox(height: spaceSm),
-                      _ActionRow(artist: artist),
-                      const SizedBox(height: spaceLg),
                       if (isWideLayout(context))
                         // Wide: the songs and the bio share a row, the bio pinned
                         // to the right and stretched to the songs' height so it
@@ -93,6 +97,7 @@ class ArtistScreen extends StatelessWidget {
                                 SectionHeader(
                                   title: 'Top songs',
                                   onSeeAll: seeAll,
+                                  trailing: ArtistPlayAllButton(artist: artist),
                                 ),
                                 const SizedBox(height: spaceSm),
                                 _TopSongs(
@@ -107,7 +112,7 @@ class ArtistScreen extends StatelessWidget {
                               children: [
                                 Padding(
                                   padding: const EdgeInsets.only(
-                                    right: 360 + spaceLg,
+                                    right: _aboutColumnWidth + spaceLg,
                                   ),
                                   child: songs,
                                 ),
@@ -115,7 +120,7 @@ class ArtistScreen extends StatelessWidget {
                                   right: 0,
                                   top: 0,
                                   bottom: 0,
-                                  width: 360,
+                                  width: _aboutColumnWidth,
                                   child: AboutCard(
                                     text: artist.description,
                                     fillHeight: true,
@@ -127,7 +132,11 @@ class ArtistScreen extends StatelessWidget {
                         )
                       // Narrow: the bio reads last, so it moves under the rails.
                       else if (hasSongs) ...[
-                        SectionHeader(title: 'Top songs', onSeeAll: seeAll),
+                        SectionHeader(
+                          title: 'Top songs',
+                          onSeeAll: seeAll,
+                          trailing: ArtistPlayAllButton(artist: artist),
+                        ),
                         const SizedBox(height: spaceSm),
                         _TopSongs(
                           artist: artist,
@@ -176,6 +185,18 @@ class ArtistScreen extends StatelessWidget {
           ),
         ),
       ],
+    );
+    // The page's own controls take the hero banner's accent, the way an
+    // album page takes its cover's: Play all, the action group, See all and
+    // the playing row all read the scheme's primary. The navigation and the
+    // player bar stay outside this, on the theme's accent — two accents on
+    // one screen would read as a bug.
+    return ArtworkAccent(
+      artUrl: banner,
+      paletteFor: state.paletteFor,
+      ensurePalette: (url) => state.ensurePalette(url, fromSource: true),
+      tick: state.paletteTick,
+      child: page,
     );
   }
 }
@@ -303,14 +324,6 @@ class _ArtistFlexibleSpace extends StatelessWidget {
     final theme = Theme.of(context);
     final surface = theme.colorScheme.surface;
     final state = context.read<AppState>();
-    final signedIn = context.select<AppState, bool>((s) => s.account != null);
-    final detailItem = context.select<AppState, BrowseItem?>(
-      (s) => s.detailItem,
-    );
-    final subscribed = context.select<AppState, bool>(
-      (s) =>
-          s.detailItem == null ? false : s.isSubscribed(s.detailItem!.browseId),
-    );
     final settings = context
         .dependOnInheritedWidgetOfExactType<FlexibleSpaceBarSettings>();
     final maxExtent = settings?.maxExtent ?? 0.0;
@@ -360,7 +373,6 @@ class _ArtistFlexibleSpace extends StatelessWidget {
     // The flexible space spans the status bar (SliverAppBar's primary
     // inset does not apply to it), so the controls are pushed below it.
     final topPadding = MediaQuery.viewPaddingOf(context).top;
-    final showSubscribe = signedIn && detailItem != null;
 
     return Stack(
       children: [
@@ -434,14 +446,7 @@ class _ArtistFlexibleSpace extends StatelessWidget {
             ignoring: bigTitleOpacity < 0.25,
             child: Opacity(
               opacity: bigTitleOpacity,
-              child: _HeroIdentityRow(
-                artist: artist,
-                compact: compact,
-                subscribed: subscribed,
-                onToggleSubscribe: !compact && showSubscribe
-                    ? () => state.toggleSubscribe(detailItem.browseId)
-                    : null,
-              ),
+              child: _HeroIdentityRow(artist: artist, compact: compact),
             ),
           ),
         ),
@@ -496,223 +501,83 @@ class _ArtistFlexibleSpace extends StatelessWidget {
 /// Bottom-anchored hero identity row pairing the artist's title and subscriber
 /// count with their channel subscription pill.
 class _HeroIdentityRow extends StatelessWidget {
-  const _HeroIdentityRow({
-    required this.artist,
-    required this.compact,
-    required this.subscribed,
-    required this.onToggleSubscribe,
-  });
+  const _HeroIdentityRow({required this.artist, required this.compact});
 
   final ArtistDetail artist;
   final bool compact;
-  final bool subscribed;
-  final VoidCallback? onToggleSubscribe;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    // Phones drop the subscribe pill, so the title stands alone under the
-    // banner and reads better centred; wider layouts keep the name on the
-    // gutter keyline next to the pill.
-    final centred = compact && onToggleSubscribe == null;
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.end,
+    // Phones keep the name alone under the banner, centred, and carry the
+    // actions in the panel below it; wider layouts keep the name on the
+    // gutter keyline and close the row with the action group.
+    final name = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: compact
+          ? CrossAxisAlignment.center
+          : CrossAxisAlignment.start,
       children: [
-        Expanded(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: centred
-                ? CrossAxisAlignment.center
-                : CrossAxisAlignment.start,
-            children: [
-              Text(
-                artist.name,
-                maxLines: compact ? 2 : 1,
-                overflow: TextOverflow.ellipsis,
-                textAlign: centred ? TextAlign.center : null,
-                style: artistTitleStyle(context),
-              ),
-              if (artist.subscribers.isNotEmpty) ...[
-                const SizedBox(height: spaceXs),
-                Text(
-                  artist.subscribers,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: centred ? TextAlign.center : null,
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
-                ),
-              ],
-            ],
-          ),
+        Text(
+          artist.name,
+          maxLines: compact ? 2 : 1,
+          overflow: TextOverflow.ellipsis,
+          textAlign: compact ? TextAlign.center : null,
+          style: artistTitleStyle(context),
         ),
-        if (onToggleSubscribe != null) ...[
-          const SizedBox(width: spaceMd),
-          _SubscribePill(subscribed: subscribed, onPressed: onToggleSubscribe!),
+        if (artist.subscribers.isNotEmpty) ...[
+          const SizedBox(height: spaceXs),
+          Text(
+            artist.subscribers,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: compact ? TextAlign.center : null,
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
         ],
       ],
     );
-  }
-}
-
-/// Compact stadium pill for channel subscription state inside the hero.
-class _SubscribePill extends StatelessWidget {
-  const _SubscribePill({required this.subscribed, required this.onPressed});
-
-  final bool subscribed;
-  final VoidCallback onPressed;
-
-  static const double _height = 38.0;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final shape = const StadiumBorder();
-
-    if (subscribed) {
-      return FilledButton.tonalIcon(
-        onPressed: onPressed,
-        style: FilledButton.styleFrom(
-          backgroundColor: scheme.secondaryContainer,
-          foregroundColor: scheme.onSecondaryContainer,
-          minimumSize: const Size(0, _height),
-          maximumSize: const Size(double.infinity, _height),
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          shape: shape,
-        ),
-        icon: const Icon(Icons.check_rounded, size: 18),
-        label: const Text(
-          'Subscribed',
-          maxLines: 1,
-          softWrap: false,
-          overflow: TextOverflow.ellipsis,
-        ),
-      );
-    }
-
-    return OutlinedButton.icon(
-      onPressed: onPressed,
-      style: OutlinedButton.styleFrom(
-        backgroundColor: scheme.surface.withValues(alpha: 0.55),
-        foregroundColor: scheme.onSurface,
-        side: BorderSide(color: scheme.outlineVariant),
-        minimumSize: const Size(0, _height),
-        maximumSize: const Size(double.infinity, _height),
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        shape: shape,
-      ),
-      icon: const Icon(Icons.add_rounded, size: 18),
-      label: const Text(
-        'Subscribe',
-        maxLines: 1,
-        softWrap: false,
-        overflow: TextOverflow.ellipsis,
-      ),
+    if (compact) return name;
+    return LayoutBuilder(
+      builder: (context, c) {
+        // The group fills the About column's width — both sit on the same
+        // right gutter — so the hero's right-hand elements read as a column.
+        final group = SizedBox(
+          width: _aboutColumnWidth,
+          child: ArtistActionGroup(artist: artist, fillWidth: true),
+        );
+        // A window too narrow for both puts the group under the name: beside
+        // it, the name would ellipsise down to a couple of characters.
+        if (c.maxWidth < _groupBesideNameMinWidth) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              name,
+              const SizedBox(height: spaceSm),
+              group,
+            ],
+          );
+        }
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            Expanded(child: name),
+            const SizedBox(width: spaceMd),
+            group,
+          ],
+        );
+      },
     );
   }
 }
 
-/// Playback action bar for wider layouts:
-/// - Because channel subscription lives in the hero identity row, this strip
-///   stays focused purely on listening modes (`Play all`, `Shuffle`, `Mix`).
-class _ActionRow extends StatelessWidget {
-  const _ActionRow({required this.artist});
-
-  final ArtistDetail artist;
-
-  Widget _label(String text) {
-    return Text(
-      text,
-      maxLines: 1,
-      overflow: TextOverflow.ellipsis,
-      softWrap: false,
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final state = context.read<AppState>();
-    final hasSongs = artist.topSongs.isNotEmpty;
-
-    final onPlayAll = hasSongs
-        ? () => state.playArtistSongs(artist, false)
-        : null;
-    final onShuffle = hasSongs
-        ? () => state.playArtistSongs(artist, true)
-        : null;
-    final onMix = hasSongs
-        ? () async {
-            final res = await state.startArtistMix(artist);
-            if (!context.mounted || res.movedOn) return;
-            if (!res.loaded) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text(
-                    'Playing — but the station failed to load. '
-                    'Check your connection.',
-                  ),
-                ),
-              );
-            }
-          }
-        : null;
-
-    const height = 44.0;
-    return Wrap(
-      spacing: spaceSm,
-      runSpacing: spaceSm,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: [
-        FilledButton.icon(
-          onPressed: onPlayAll,
-          style: FilledButton.styleFrom(
-            backgroundColor: scheme.primary,
-            foregroundColor: scheme.onPrimary,
-            minimumSize: const Size(0, height),
-            maximumSize: const Size(double.infinity, height),
-            padding: const EdgeInsets.symmetric(horizontal: 20),
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            shape: const StadiumBorder(),
-          ),
-          icon: const Icon(Icons.play_arrow_rounded, size: 22),
-          label: _label('Play all'),
-        ),
-        FilledButton.tonalIcon(
-          onPressed: onShuffle,
-          style: FilledButton.styleFrom(
-            backgroundColor: scheme.secondaryContainer,
-            foregroundColor: scheme.onSecondaryContainer,
-            minimumSize: const Size(0, height),
-            maximumSize: const Size(double.infinity, height),
-            padding: const EdgeInsets.symmetric(horizontal: 18),
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            shape: const StadiumBorder(),
-          ),
-          icon: const Icon(Icons.shuffle_rounded, size: 20),
-          label: _label('Shuffle'),
-        ),
-        FilledButton.tonalIcon(
-          onPressed: onMix,
-          style: FilledButton.styleFrom(
-            backgroundColor: scheme.secondaryContainer,
-            foregroundColor: scheme.onSecondaryContainer,
-            minimumSize: const Size(0, height),
-            maximumSize: const Size(double.infinity, height),
-            padding: const EdgeInsets.symmetric(horizontal: 18),
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            shape: const StadiumBorder(),
-          ),
-          icon: const Icon(Icons.radio_rounded, size: 20),
-          label: _label('Mix'),
-        ),
-      ],
-    );
-  }
-}
+/// Below this the name and the artist's action group stop sharing one line.
+///
+/// The group takes the About column's width, so anything under this leaves
+/// the name too little to ellipsise into.
+const double _groupBesideNameMinWidth = 760.0;
 
 /// Detail banner: memoizes one PNG render per URL so list scrolls
 /// back and forth don't re-decode it.

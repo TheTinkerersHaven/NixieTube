@@ -12,6 +12,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/models/audio_quality.dart';
 import '../../core/player/stream_proxy.dart';
 import '../../sys/discord.dart';
 import '../../sys/lastfm.dart';
@@ -73,7 +74,11 @@ enum _SettingsCategory {
     Icons.system_update_rounded,
   ),
   debug('Debug', 'Cache and diagnostic actions.', Icons.bug_report_rounded),
-  setup('Setup', 'Run the first-run wizard again.', Icons.rocket_launch_rounded);
+  setup(
+    'Setup',
+    'Run the first-run wizard again.',
+    Icons.rocket_launch_rounded,
+  );
 
   const _SettingsCategory(this.title, this.subtitle, this.icon);
 
@@ -163,15 +168,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
         Text(
           '${_shortVersion(appVersionLabel)} - build '
           '${_buildNumber(appVersionLabel)}',
-          style: Theme.of(
-            context,
-          ).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+          style: Theme.of(context).textTheme.bodySmall
+              ?.copyWith(color: scheme.onSurfaceVariant),
         ),
         Text(
           'Made with ♥  by TheTinkerersHaven :3',
-          style: Theme.of(
-            context,
-          ).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+          style: Theme.of(context).textTheme.bodySmall
+              ?.copyWith(color: scheme.onSurfaceVariant),
         ),
       ],
     );
@@ -207,9 +210,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
         const SizedBox(height: 2),
         Text(
           text,
-          style: Theme.of(
-            context,
-          ).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+          style: Theme.of(context).textTheme.bodySmall
+              ?.copyWith(color: scheme.onSurfaceVariant),
         ),
       ],
     ];
@@ -284,6 +286,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
         final downloadAhead = context.select<AppState, int>(
           (s) => s.config.audioDownloadAhead,
         );
+        final quality = context.select<AppState, AudioQuality>(
+          (s) => s.config.audioQuality,
+        );
+        final seamless = context.select<AppState, bool>(
+          (s) => s.config.seamlessPlayback,
+        );
+        final trackGap = context.select<AppState, int>(
+          (s) => s.config.trackGapMs,
+        );
+        final attenuationDb = context.select<AppState, int>(
+          (s) => s.config.audioAttenuationDb,
+        );
+        final normalize = context.select<AppState, bool>(
+          (s) => s.config.loudnessNormalization,
+        );
         return [
           _SettingsSegments(
             children: [
@@ -299,19 +316,93 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 },
               ),
               _ToggleRow(
+                title: 'Seamless playback',
+                subtitle: seamless
+                    ? 'One track runs straight into the next, with no gap.'
+                    : 'A pause of ${_formatTrackGap(trackGap)} is left '
+                          'between tracks.',
+                value: seamless,
+                onChanged: (v) {
+                  state.config.seamlessPlayback = v;
+                  state.refreshConfig();
+                },
+              ),
+              // Only meaningful once the tracks no longer run together:
+              // the slider sets how long the silence lasts.
+              if (!seamless)
+                _SteppedSliderRow(
+                  title: 'Gap between tracks',
+                  subtitle:
+                      'Silence before the next track starts, so a playlist '
+                      'breathes.',
+                  values: trackGapSteps,
+                  value: trackGap,
+                  format: _formatTrackGap,
+                  onChanged: (v) {
+                    state.config.trackGapMs = v;
+                    state.refreshConfig();
+                  },
+                ),
+              _ChoiceRow<AudioQuality>(
+                title: 'Audio quality',
+                subtitle:
+                    'What the player asks YouTube for. ${quality.detail}.',
+                value: quality,
+                options: AudioQuality.values,
+                labelOf: (q) => q.label,
+                onChanged: (q) {
+                  state.config.audioQuality = q;
+                  state.refreshConfig();
+                },
+              ),
+              _SteppedSliderRow(
+                title: 'Output attenuation',
+                subtitle:
+                    'Takes this much off every track, under the volume '
+                    'slider, for a mix that sits too hot or a system that '
+                    'needs the headroom.',
+                values: attenuationDbSteps,
+                value: attenuationDb,
+                format: _formatAttenuation,
+                onChanged: (v) {
+                  state.config.audioAttenuationDb = v;
+                  // The engine hears the change now rather than at the next
+                  // track boundary: the volume is the one control nobody
+                  // expects to wait for.
+                  state.player.refreshGain();
+                  state.refreshConfig();
+                },
+              ),
+              _ToggleRow(
+                title: 'Volume normalization',
+                subtitle: normalize
+                    ? 'Tracks sit at YouTube\'s reference level: a '
+                          'loudly mastered song is brought down to match '
+                          'the ones around it.'
+                    : 'Each track plays at the level it was mastered at, so '
+                          'some are noticeably louder than others.',
+                value: normalize,
+                onChanged: (v) {
+                  state.config.loudnessNormalization = v;
+                  state.player.refreshGain();
+                  state.refreshConfig();
+                },
+              ),
+              _ToggleRow(
                 title: 'Keep audio on disk',
                 subtitle:
                     'Stores played tracks and the next few in the queue, '
                     'so a weak connection does not stop the music.',
                 value: audioCache,
-                action: audioCache
-                    ? M3ETextButton(
-                        onPressed: () {
-                          unawaited(StreamProxy.instance.cache?.clear());
-                        },
-                        child: const Text('Clear'),
-                      )
-                    : null,
+                // Always offered: with the cache off, this button is the
+                // only thing that can reclaim what is already on disk (up to
+                // the 4 GB cap), and it used to disappear with the toggle.
+                action: M3ETextButton(
+                  onPressed: () {
+                    unawaited(StreamProxy.instance.cache?.clear());
+                  },
+                  child: const Text('Clear'),
+                ),
                 onChanged: (v) {
                   state.config.setBool('audio.cache', v);
                   state.refreshConfig();
@@ -339,9 +430,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   subtitle:
                       'Rows after the playing one kept complete on disk, '
                       'so a skip works with no connection.',
-                  values: [
-                    for (var i = 1; i <= maxAudioDownloadAhead; i++) i,
-                  ],
+                  values: [for (var i = 1; i <= maxAudioDownloadAhead; i++) i],
                   value: downloadAhead,
                   format: (v) => v == 1 ? '1 song' : '$v songs',
                   onChanged: (v) {
@@ -354,7 +443,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
         ];
       case _SettingsCategory.appearance:
-        return [_SettingsSegments(children: const [_ThemeCard()])];
+        return [
+          _SettingsSegments(children: const [_ThemeCard()]),
+        ];
       case _SettingsCategory.accessibility:
         final highContrast = context.select<AppState, bool>(
           (s) => s.config.highContrast,
@@ -459,9 +550,8 @@ class _CategoryRow extends StatelessWidget {
               const SizedBox(height: 2),
               Text(
                 category.subtitle,
-                style: Theme.of(
-                  context,
-                ).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                style: Theme.of(context).textTheme.bodySmall
+                    ?.copyWith(color: scheme.onSurfaceVariant),
               ),
             ],
           ),
@@ -523,6 +613,88 @@ class _SettingsSegments extends StatelessWidget {
     padding: _settingsSurfacePadding,
     onTap: onTap,
   );
+}
+
+/// A settings row whose value comes from a short list: the row shows the
+/// current choice and opens a modal with the options.
+class _ChoiceRow<T> extends StatelessWidget {
+  const _ChoiceRow({
+    required this.title,
+    required this.subtitle,
+    required this.value,
+    required this.options,
+    required this.labelOf,
+    required this.onChanged,
+  });
+
+  final String title;
+  final String subtitle;
+  final T value;
+  final List<T> options;
+  final String Function(T) labelOf;
+  final ValueChanged<T> onChanged;
+
+  Future<void> _pick(BuildContext context) async {
+    final picked = await showDialog<T>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(title),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final option in options)
+                M3ETextButton(
+                  onPressed: () => Navigator.of(context).pop(option),
+                  child: Row(
+                    children: [
+                      Icon(
+                        option == value
+                            ? Icons.check_rounded
+                            : Icons.radio_button_unchecked_rounded,
+                        size: 18,
+                      ),
+                      const SizedBox(width: 10),
+                      Flexible(child: Text(labelOf(option))),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (picked != null) onChanged(picked);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Row(
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(title, style: Theme.of(context).textTheme.titleMedium),
+              const SizedBox(height: 2),
+              Text(
+                subtitle,
+                style: Theme.of(context).textTheme.bodySmall
+                    ?.copyWith(color: scheme.onSurfaceVariant),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 12),
+        M3ETextButton(
+          onPressed: () => _pick(context),
+          child: Text(labelOf(value)),
+        ),
+      ],
+    );
+  }
 }
 
 /// A uniform settings toggle row: a title, an optional
@@ -593,6 +765,16 @@ class _ToggleRow extends StatelessWidget {
 /// Human size for the cache slider: whole gigabytes once it gets there,
 /// megabytes below.
 String _formatCacheSize(int mb) => mb >= 1024 ? '${mb ~/ 1024} GB' : '$mb MB';
+
+/// A track gap, in the unit that reads best at that size.
+String _formatAttenuation(int db) => db <= 0 ? 'off' : '-$db dB';
+
+String _formatTrackGap(int ms) {
+  if (ms <= 0) return 'no pause';
+  if (ms < 1000) return '$ms ms';
+  final seconds = ms / 1000;
+  return '${seconds == seconds.roundToDouble() ? seconds.round() : seconds} s';
+}
 
 /// A settings row that picks from a fixed list of steps: title and the
 /// current value share a line, an explanation sits under it, then an
@@ -1652,6 +1834,31 @@ class _ListenBrainzCardState extends State<_ListenBrainzCard> {
     } catch (_) {
       return null;
     }
+  }
+
+  /// The service this row listens to, so saving a token (or a status
+  /// refresh) repaints it. Without this the row kept saying "token
+  /// needed" until something unrelated rebuilt the card.
+  ListenBrainzService? _watched;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final service = _service(context);
+    if (identical(service, _watched)) return;
+    _watched?.removeListener(_onServiceChanged);
+    _watched = service;
+    _watched?.addListener(_onServiceChanged);
+  }
+
+  void _onServiceChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    _watched?.removeListener(_onServiceChanged);
+    super.dispose();
   }
 
   @override

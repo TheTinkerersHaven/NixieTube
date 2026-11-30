@@ -95,6 +95,11 @@ class AudioCache {
   /// How many times one download may re-resolve its URL before giving up.
   static const _maxResolves = 6;
 
+  /// Longest gap between two bytes of a download before the socket is
+  /// treated as dead, so one stalled connection cannot pin a chunk loop
+  /// (and its `.part` file) open for the rest of the session.
+  static const _readIdleTimeout = Duration(seconds: 20);
+
   static const _extension = '.audio';
 
   /// Extension of an in-progress file; never served.
@@ -179,8 +184,8 @@ class AudioCache {
   ///
   /// A partial file is only useful while its track is the one playing,
   /// so the bytes a seek can reuse are the current track's alone. A
-  /// capture still writing its file is left alone; its own close decides
-  /// what becomes of it.
+  /// capture or a download still writing its file is left alone; its own
+  /// close decides what becomes of it.
   void dropCapturesExcept(String keepVideoId) {
     final dir = Directory(_dirPath());
     if (!dir.existsSync()) return;
@@ -191,6 +196,7 @@ class AudioCache {
         final name = entity.uri.pathSegments.last;
         if (!name.endsWith(_partial) || name == keep) continue;
         if (_capturing.contains(entity.path)) continue;
+        if (_downloading.contains(_trackOfPartial(name))) continue;
         try {
           entity.deleteSync();
         } catch (_) {}
@@ -198,6 +204,14 @@ class AudioCache {
     } catch (error) {
       _log.d('capture sweep failed: $error');
     }
+  }
+
+  /// The video id a partial file name belongs to.
+  static String _trackOfPartial(String name) {
+    final base = name.substring(0, name.length - _partial.length);
+    return base.endsWith(_extension)
+        ? base.substring(0, base.length - _extension.length)
+        : base;
   }
 
   /// Downloads [videoId] into the cache. Never throws; one download per
@@ -217,6 +231,12 @@ class AudioCache {
     _downloading.add(videoId);
     final target = File(_pathOf(videoId));
     final part = File('${target.path}$_partial');
+    // The capture and the download write the same `.part`: let the capture
+    // (bytes the play already pulled down) finish first.
+    if (_capturing.contains(part.path)) {
+      _downloading.remove(videoId);
+      return;
+    }
     IOSink? sink;
     HttpClient? client;
     try {
@@ -225,8 +245,15 @@ class AudioCache {
       client = HttpClient()
         ..autoUncompress = false
         ..connectionTimeout = const Duration(seconds: 20);
-      String? source = await resolveUrl(videoId);
-      if (source == null) return;
+      final String? source = await resolveUrl(videoId);
+      if (source == null) {
+        await sink.close();
+        sink = null;
+        try {
+          await part.delete();
+        } catch (_) {}
+        return;
+      }
       var total = _lengthOf(source);
       var written = 0;
       var resolves = 1;
@@ -248,14 +275,26 @@ class AudioCache {
           total ??= _lengthOf(fresh);
           continue;
         }
-        if (status != HttpStatus.ok &&
-            status != HttpStatus.partialContent) {
+        if (status != HttpStatus.ok && status != HttpStatus.partialContent) {
+          await _drain(response);
+          break;
+        }
+        final type = (response.headers.contentType?.mimeType ?? '').trim();
+        if (type == 'application/x-mpegurl' ||
+            type == 'application/vnd.apple.mpegurl') {
           await _drain(response);
           break;
         }
         total ??= _totalOf(response);
         var got = 0;
-        await for (final chunk in response) {
+        var first = true;
+        await for (final chunk in response.timeout(_readIdleTimeout)) {
+          // An HLS stream resolves to a playlist, not to audio: caching
+          // one would store a few lines of text as a whole track. The
+          // content type is not always set (a proxy, a CDN default of
+          // text/plain), so the playlist's own first line decides.
+          if (first && _looksLikeManifest(chunk)) break;
+          first = false;
           sink.add(chunk);
           got += chunk.length;
         }
@@ -286,23 +325,31 @@ class AudioCache {
     }
   }
 
+  /// Whether [chunk] begins with the HLS playlist tag, `#EXTM3U`.
+  static bool _looksLikeManifest(List<int> chunk) {
+    const tag = '#EXTM3U';
+    if (chunk.length < tag.length) return false;
+    for (var i = 0; i < tag.length; i++) {
+      if (chunk[i] != tag.codeUnitAt(i)) return false;
+    }
+    return true;
+  }
+
   /// Starts capturing a proxied playback stream at [startOffset].
   ///
   /// Returns null when there is nothing worth capturing: caching off, the
   /// track already complete, a download already running for it, or a
   /// request that does not continue where the captured file ends (a seek,
   /// which would leave a hole in the file).
-  CacheCapture? beginCapture(
-    String videoId,
-    int startOffset, {
-    int? total,
-  }) {
+  CacheCapture? beginCapture(String videoId, int startOffset, {int? total}) {
     if (!enabled || videoId.isEmpty) return null;
     if (_downloading.contains(videoId)) return null;
     if (File(_pathOf(videoId)).existsSync()) return null;
     try {
       final dir = _directory();
       final part = File('${dir.path}/$videoId$_extension$_partial');
+      // Already being written by another request: touch nothing.
+      if (_capturing.contains(part.path)) return null;
       final captured = part.existsSync() ? part.lengthSync() : 0;
       if (startOffset == 0) {
         if (captured > 0) part.deleteSync();
@@ -356,6 +403,14 @@ class AudioCache {
         // A partial capture counts too: it is on the same disk budget
         // and is only worth keeping while its track is the one playing.
         if (_capturing.contains(entity.path)) continue;
+        // A download that is still writing must not have its file pulled
+        // out from under it: the byte count would never match, the entry
+        // would be dropped, and the whole track re-fetched.
+        final name = entity.uri.pathSegments.last;
+        if (name.endsWith(_partial) &&
+            _downloading.contains(_trackOfPartial(name))) {
+          continue;
+        }
         final stat = await entity.stat();
         total += stat.size;
         entries.add((file: entity, at: stat.modified, size: stat.size));
@@ -372,22 +427,6 @@ class AudioCache {
     } catch (error) {
       _log.d('trim failed: $error');
     }
-  }
-
-  /// Bytes currently held on disk.
-  int usedBytes() {
-    final dir = Directory(_dirPath());
-    if (!dir.existsSync()) return 0;
-    var total = 0;
-    try {
-      for (final entity in dir.listSync(followLinks: false)) {
-        if (entity is! File) continue;
-        try {
-          total += entity.lengthSync();
-        } catch (_) {}
-      }
-    } catch (_) {}
-    return total;
   }
 
   /// Drops every cached track.

@@ -133,6 +133,7 @@ class DiscordSdkPresence extends DiscordPresenceBase {
 
   Future<void> _connect() async {
     if (_connected) return;
+    _connectAttempts++;
     final installed =
         await _methodChannel.invokeMethod<bool>('isInstalled') ?? false;
     if (!installed) {
@@ -147,13 +148,20 @@ class DiscordSdkPresence extends DiscordPresenceBase {
     if (ok == true) {
       _connected = true;
       _setStatus('connected');
-      if (_last != null) unawaited(update(_last!));
+      // The frame goes out here rather than through [update]: a bare
+      // update would see the link up and push the state, but the retry
+      // path has to re-push even when the state itself did not change.
+      final last = _last;
+      if (last != null) unawaited(update(last));
     } else {
       _connected = false;
       _setStatus('Discord app not running');
       _scheduleRetry();
     }
   }
+
+  /// Handshakes tried in this run, so only the first one is immediate.
+  int _connectAttempts = 0;
 
   void _scheduleRetry() {
     if (!_enabled || _connected || _retryTimer != null) return;
@@ -183,7 +191,17 @@ class DiscordSdkPresence extends DiscordPresenceBase {
     _last = s;
     if (!_enabled || !_supported) return;
     if (!_connected) {
-      unawaited(_connect());
+      // The retry timer is the only reconnector: the player emits twice a
+      // second, and each of those ran the whole handshake — four package
+      // queries per emission on a phone whose Discord is not running, and
+      // a status line that flickered between "connecting" and "not
+      // running" with it. The very first emission still tries at once, so
+      // a running Discord is picked up without waiting out the interval.
+      if (_connectAttempts == 0) {
+        await _connect();
+      } else {
+        _scheduleRetry();
+      }
       return;
     }
     final track = s.current;

@@ -1,37 +1,35 @@
-// Full Now Playing view: tinted backdrop,
-// cover, transport controls and Up-next/Lyrics/Info tabs. Shows nothing
-// when no track is loaded.
+// Full Now Playing view: tinted backdrop, cover, transport controls, and
+// Up-next/Lyrics/Info tabs. Shows nothing when no track is loaded.
 
 import 'dart:async';
 
 import 'package:flutter/services.dart';
+import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart' hide RepeatMode;
 import 'package:provider/provider.dart';
-
-import 'package:m3e_core/m3e_core.dart';
 import 'package:skeletonizer/skeletonizer.dart';
 
 import '../../core/innertube/lyrics.dart' show LyricsSource;
+import '../widgets/lyrics_providers_dialog.dart';
 import '../../core/models/models.dart';
 import '../../core/player/player_state.dart';
 import '../app_state.dart';
 import '../format.dart';
-import '../../sys/platform_features.dart';
 import '../theme.dart';
 import '../widgets/artwork_image.dart';
-import '../widgets/lyrics_list.dart';
 import '../widgets/loading_placeholders.dart';
+import '../widgets/lyrics_list.dart';
 import '../widgets/palette_backdrop.dart';
 import '../widgets/player_bar.dart';
 import '../widgets/seek_slider.dart';
+import '../widgets/sleep_timer.dart';
+import '../widgets/song_info.dart';
 import '../widgets/track_menu_scope.dart';
 import '../widgets/track_row.dart';
-import '../widgets/song_info.dart';
-import '../widgets/volume_slider.dart';
 import 'now_playing_desktop.dart';
 import 'now_playing_mobile.dart';
 
-/// Full Now Playing view with cover, transport and tabs.
+/// Full Now Playing view with cover, transport, and tabs.
 class NowPlayingScreen extends StatelessWidget {
   const NowPlayingScreen({super.key});
 
@@ -70,10 +68,10 @@ class NowPlayingScreen extends StatelessWidget {
       );
     }
     final compact = isCompactLayout(context);
-    // The transport, the chips and the slider take the cover's accent,
-    // over the wash derived from the same palette. The player bar and the
-    // navigation sit outside this, on the scheme's own accent.
-    final page = Scaffold(
+    // The transport, chips, and slider take the cover's accent over the wash
+    // derived from the same palette. The player bar and navigation sit
+    // outside this, on the scheme's own accent.
+    Widget page = Scaffold(
       backgroundColor: backdrop,
       body: Stack(
         fit: StackFit.expand,
@@ -82,14 +80,21 @@ class NowPlayingScreen extends StatelessWidget {
           // without touching the cover and transport above it.
           RepaintBoundary(child: PaletteBackdrop(palette: palette)),
           // The backdrop still fills behind the bars; the transport and
-          // tabs stay clear of the status bar and the gesture pill.
+          // tabs stay clear of the status bar and the gesture pill. A
+          // desktop page pads its own rows so the dock can run full-bleed.
           Padding(
-            padding: EdgeInsets.only(
-              left: screenPadding,
-              top: screenPadding + MediaQuery.viewPaddingOf(context).top,
-              right: screenPadding,
-              bottom: screenPadding + MediaQuery.viewPaddingOf(context).bottom,
-            ),
+            padding: compact
+                ? EdgeInsets.only(
+                    left: screenPadding,
+                    top: screenPadding + MediaQuery.viewPaddingOf(context).top,
+                    right: screenPadding,
+                    bottom:
+                        screenPadding +
+                        MediaQuery.viewPaddingOf(context).bottom,
+                  )
+                : EdgeInsets.only(
+                    top: screenPadding + MediaQuery.viewPaddingOf(context).top,
+                  ),
             child: compact
                 ? NowPlayingMobile(
                     track: track,
@@ -111,336 +116,294 @@ class NowPlayingScreen extends StatelessWidget {
         ],
       ),
     );
+
+    if (!compact) {
+      page = ClipRRect(borderRadius: BorderRadius.zero, child: page);
+    }
+
     return CoverAccent(palette: palette, child: page);
   }
 }
 
-/// Vertical wash following the cover's top/middle/bottom bands.
-class TransportColumn extends StatefulWidget {
-  const TransportColumn({
-    super.key,
-    required this.track,
-    required this.artSize,
-  });
+/// The desktop stage: the cover and track identity on the left, and the
+/// selected pane — lyrics first — on the right.
+///
+/// The pane stages in after the overlay's slide, so the transition's first
+/// frames only carry the cover and the dock.
+class NowStage extends StatefulWidget {
+  const NowStage({super.key, required this.track, required this.tab});
 
   final Track track;
-  final double artSize;
+
+  /// The shared tab index (0 Up next, 1 Lyrics, 2 Info).
+  final int tab;
 
   @override
-  State<TransportColumn> createState() => _TransportColumnState();
+  State<NowStage> createState() => _NowStageState();
 }
 
-class _TransportColumnState extends State<TransportColumn> {
-  RatingStatus? _pendingRating;
-  String? _pendingVideoId;
+class _NowStageState extends State<NowStage> {
+  /// The lyrics list's scroll state, owned above the pane so switching to
+  /// another tab (which unmounts the list) keeps the reader's place.
+  final _LyricsScroll _lyrics = _LyricsScroll();
 
   @override
-  void didUpdateWidget(TransportColumn old) {
-    super.didUpdateWidget(old);
-    if (old.track.videoId != widget.track.videoId) {
-      _pendingRating = null;
-      _pendingVideoId = null;
-    }
-  }
-
-  Future<void> _rate(RatingStatus rating) async {
-    if (_pendingRating != null) return;
-    final videoId = widget.track.videoId;
-    setState(() {
-      _pendingRating = rating;
-      _pendingVideoId = videoId;
-    });
-    final state = context.read<AppState>();
-    await state.rateCurrentFeedback(context, rating);
-    if (mounted && _pendingVideoId == videoId) {
-      setState(() {
-        _pendingRating = null;
-        _pendingVideoId = null;
-      });
-    }
+  void dispose() {
+    _lyrics.dispose();
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final state = context.read<AppState>();
-    final track = widget.track;
-    final artSize = widget.artSize;
-    // Narrow selects: the column must not rebuild on progress ticks —
-    // only the progress row below listens to those. Track (value
-    // equality) covers title/artists/album/rating/stats merges.
-    final playing = context.select<AppState, bool>(
-      (s) => s.playerState.playing,
-    );
-    final loading = context.select<AppState, bool>(
-      (s) => s.playerState.loading,
-    );
-    final shuffle = context.select<AppState, bool>(
-      (s) => s.playerState.shuffle,
-    );
-    final repeatOne = context.select<AppState, bool>(
-      (s) => s.playerState.repeat == RepeatMode.one,
-    );
-    final repeatOff = context.select<AppState, bool>(
-      (s) => s.playerState.repeat == RepeatMode.off,
-    );
-    final hasDuration = context.select<AppState, bool>(
-      (s) => s.playerState.durationMs > 0,
-    );
-    final signedIn = context.select<AppState, bool>((s) => s.account != null);
-    final scheme = Theme.of(context).colorScheme;
-    return SingleChildScrollView(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Center(
-            // Own layer: the cover paint (placeholder swap, decode)
-            // stays out of the ticking labels below.
-            child: RepaintBoundary(
-              child: ArtworkImage(
-                track.displayArtwork,
-                size: artSize,
-                radius: playerRadius,
-                iconSize: artSize / 4,
-                // Same square art the lists show: its bytes are
-                // already on disk from the list tile, so opening
-                // Now Playing never re-downloads the frame.
-                squareCoverKey: track.videoId,
-              ),
+    final ready = context.select<AppState, bool>((s) => s.nowReady);
+    final open = context.select<AppState, bool>((s) => s.nowOpen);
+    final show = ready && open;
+
+    return Center(
+      child: ConstrainedBox(
+        // Keeps the cover and lyrics visually connected on ultrawide monitors.
+        constraints: const BoxConstraints(maxWidth: 1320),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(flex: 4, child: _StageIdentity(track: widget.track)),
+            const SizedBox(width: 56),
+            Expanded(
+              flex: 5,
+              child: show
+                  ? switch (widget.tab) {
+                      // The strip in the header is the only way between
+                      // panes, so the lyrics list always follows playback.
+                      1 => _DesktopLyricsPane(ctrl: _lyrics.ctrl),
+                      2 => _InfoTab(theme: Theme.of(context)),
+                      _ => _UpNextTab(),
+                    }
+                  : const SizedBox.shrink(),
             ),
-          ),
-          const SizedBox(height: 16),
-          _TrackHeader(track: track, state: state),
-          const SizedBox(height: 16),
-          if (hasDuration) TransportProgress(state: state),
-          const SizedBox(height: 8),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              IconButton(
-                icon: const Icon(Icons.shuffle_rounded),
-                tooltip: 'Shuffle',
-                color: shuffle ? scheme.primary : scheme.onSurface,
-                onPressed: loading ? null : () => state.player.toggleShuffle(),
-              ),
-              // Sized M3 targets: 60dp buttons, 48dp glyphs.
-              IconButton(
-                icon: const Icon(Icons.skip_previous_rounded, size: 48),
-                tooltip: 'Previous',
-                style: IconButton.styleFrom(
-                  minimumSize: const Size(60, 60),
-                  foregroundColor: scheme.onSurface,
-                ),
-                onPressed: loading ? null : () => state.player.previous(),
-              ),
-              if (loading)
-                // Own layer: the morphing shapes must not repaint
-                // the cover, texts and buttons around them.
-                const RepaintBoundary(
-                  child: SizedBox(
-                    width: 76,
-                    height: 76,
-                    child: Center(
-                      // M3E loading shapes (morphing polygons)
-                      // instead of a circular spinner.
-                      child: M3ELoadingIndicator(
-                        constraints: BoxConstraints.tightFor(
-                          width: 60,
-                          height: 60,
-                        ),
-                      ),
-                    ),
-                  ),
-                )
-              else
-                IconButton.filled(
-                  icon: Icon(
-                    playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
-                    size: 42,
-                  ),
-                  tooltip: 'Play/pause',
-                  style: IconButton.styleFrom(
-                    backgroundColor: Colors.white,
-                    foregroundColor: Colors.black,
-                    minimumSize: const Size(76, 76),
-                  ),
-                  onPressed: () => state.player.togglePlayPause(),
-                ),
-              IconButton(
-                icon: const Icon(Icons.skip_next_rounded, size: 48),
-                tooltip: 'Next',
-                style: IconButton.styleFrom(
-                  minimumSize: const Size(60, 60),
-                  foregroundColor: scheme.onSurface,
-                ),
-                onPressed: loading ? null : () => state.player.next(),
-              ),
-              IconButton(
-                icon: Icon(
-                  repeatOne ? Icons.repeat_one_rounded : Icons.repeat_rounded,
-                ),
-                tooltip: 'Repeat',
-                color: repeatOff ? scheme.onSurface : scheme.primary,
-                onPressed: loading ? null : () => state.player.cycleRepeat(),
-              ),
-            ],
-          ),
-          const SizedBox(height: 32),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              // Touch hosts have hardware volume keys; desktop keeps
-              // the inline slider.
-              if (supportsVolumeSlider(currentPlatform())) ...[
-                Icon(
-                  Icons.volume_up_rounded,
-                  size: 20,
-                  color: scheme.onSurfaceVariant,
-                ),
-                const SizedBox(width: 8),
-                SizedBox(width: 140, child: VolumeSlider(state: state)),
-                const SizedBox(width: 16),
-              ],
-              _SleepTimerButton(state: state),
-              if (signedIn) ...[
-                IconButton(
-                  icon:
-                      _pendingRating == RatingStatus.like &&
-                          _pendingVideoId == track.videoId
-                      ? SizedBox(
-                          width: 24,
-                          height: 24,
-                          child: M3ELoadingIndicator(),
-                        )
-                      : Icon(
-                          track.rating == RatingStatus.like
-                              ? Icons.thumb_up_rounded
-                              : Icons.thumb_up_outlined,
-                        ),
-                  tooltip: track.rating == RatingStatus.like
-                      ? 'Remove like'
-                      : 'Like',
-                  color: track.rating == RatingStatus.like
-                      ? scheme.primary
-                      : scheme.onSurface,
-                  onPressed: _pendingRating != null
-                      ? null
-                      : () => _rate(
-                          track.rating == RatingStatus.like
-                              ? RatingStatus.indifferent
-                              : RatingStatus.like,
-                        ),
-                ),
-                IconButton(
-                  icon:
-                      _pendingRating == RatingStatus.dislike &&
-                          _pendingVideoId == track.videoId
-                      ? SizedBox(
-                          width: 24,
-                          height: 24,
-                          child: M3ELoadingIndicator(),
-                        )
-                      : Icon(
-                          track.rating == RatingStatus.dislike
-                              ? Icons.thumb_down_rounded
-                              : Icons.thumb_down_outlined,
-                        ),
-                  tooltip: track.rating == RatingStatus.dislike
-                      ? 'Remove dislike'
-                      : 'Dislike',
-                  color: track.rating == RatingStatus.dislike
-                      ? scheme.primary
-                      : scheme.onSurface,
-                  onPressed: _pendingRating != null
-                      ? null
-                      : () => _rate(
-                          track.rating == RatingStatus.dislike
-                              ? RatingStatus.indifferent
-                              : RatingStatus.dislike,
-                        ),
-                ),
-              ],
-            ],
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
 }
 
-/// Title, artists and album, centered under the cover. Owns its styling,
-/// navigation and overflow so the transport column stays about controls.
-class _TrackHeader extends StatelessWidget {
-  const _TrackHeader({required this.track, required this.state});
+/// Desktop Lyrics pane: the synced lyrics, with their scroll edges softened
+/// by a vertical gradient mask. The provider switch is in the header, beside
+/// the fullscreen button.
+///
+/// The mask follows the scroll position: an edge only fades once there is
+/// something scrolled past it. At the top of a song the first line sits at
+/// the edge with nothing above it, and dimming it read as a rendering bug.
+class _DesktopLyricsPane extends StatelessWidget {
+  const _DesktopLyricsPane({required this.ctrl});
 
-  final Track track;
-  final AppState state;
-
-  void _openArtist(ArtistRef artist) {
-    state.closeNow();
-    unawaited(state.openArtist(artist, track));
-  }
-
-  void _openAlbum() {
-    state.closeNow();
-    unawaited(state.openAlbum(track, track.album!));
-  }
+  final ScrollController ctrl;
 
   @override
   Widget build(BuildContext context) {
-    final text = Theme.of(context).textTheme;
-    final scheme = Theme.of(context).colorScheme;
-    final secondaryStyle = text.bodyLarge?.copyWith(
+    // Rebuilds with the scroll: the mask's ends depend on where the list is.
+    return ListenableBuilder(
+      listenable: ctrl,
+      builder: (context, child) {
+        final position = ctrl.hasClients ? ctrl.position : null;
+        return ShaderMask(
+          shaderCallback: (bounds) => lyricsEdgeMask(
+            offset: position?.pixels ?? 0,
+            maxScrollExtent: position?.maxScrollExtent ?? 0,
+          ).createShader(bounds),
+          blendMode: BlendMode.dstIn,
+          child: child,
+        );
+      },
+      child: _LyricsBody(ctrl: ctrl, large: false),
+    );
+  }
+}
+
+/// How far past an edge the list has to be scrolled before that edge is
+/// fully faded.
+const double lyricsFadeDistance = 28.0;
+
+/// The lyrics list's edge mask for a list at [offset] within
+/// [maxScrollExtent].
+///
+/// An edge only fades once there is something scrolled past it: at the start
+/// of a song the first line sits at the top with nothing above it, and
+/// dimming it read as a rendering bug. Same at the end of the list.
+LinearGradient lyricsEdgeMask({
+  required double offset,
+  required double maxScrollExtent,
+}) {
+  double progress(double moved) => (moved / lyricsFadeDistance).clamp(0.0, 1.0);
+  final top = progress(offset);
+  final bottom = progress(maxScrollExtent - offset);
+  final gone = Colors.black.withValues(alpha: 0);
+  return LinearGradient(
+    begin: Alignment.topCenter,
+    end: Alignment.bottomCenter,
+    colors: [
+      Color.lerp(Colors.black, gone, top)!,
+      Colors.black,
+      Colors.black,
+      Color.lerp(Colors.black, gone, bottom)!,
+    ],
+    stops: const [0.0, 0.08, 0.90, 1.0],
+  );
+}
+
+/// Lyrics provider control: the provider that answered for this track,
+/// beside a button that opens the priority sheet. Sits in the desktop
+/// header and above the lyrics in the mobile sheet.
+class LyricsProviderButton extends StatelessWidget {
+  const LyricsProviderButton({super.key, required this.state});
+
+  final AppState state;
+
+  @override
+  Widget build(BuildContext context) {
+    final provider = context.select<AppState, LyricsSource?>(
+      (s) => s.lyricsProvider,
+    );
+    return Tooltip(
+      message: 'Lyrics providers',
+      child: TextButton.icon(
+        onPressed: () => showLyricsProvidersDialog(context, state: state),
+        icon: const Icon(Icons.tune_rounded, size: 18),
+        label: Text(provider?.label ?? 'Lyrics'),
+        style: TextButton.styleFrom(
+          foregroundColor: Theme.of(context).colorScheme.onSurfaceVariant,
+        ),
+      ),
+    );
+  }
+}
+
+/// The left column of the stage: the cover, then the title with the artist
+/// and album on one line under it, locked to the cover's exact width.
+class _StageIdentity extends StatelessWidget {
+  const _StageIdentity({required this.track});
+
+  final Track track;
+
+  @override
+  Widget build(BuildContext context) {
+    final track = this.track;
+    final state = context.read<AppState>();
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final secondary = theme.textTheme.bodyLarge?.copyWith(
       color: scheme.onSurfaceVariant,
     );
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(
-          track.title,
-          style: nowPlayingTitleStyle(context),
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          textAlign: TextAlign.center,
+
+    void openArtist(ArtistRef artist) {
+      state.closeNow();
+      unawaited(state.openArtist(artist, track));
+    }
+
+    void openAlbum() {
+      state.closeNow();
+      unawaited(state.openAlbum(track, track.album!));
+    }
+
+    Widget dot() => Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 2),
+      child: Text('·', style: secondary),
+    );
+
+    final credits = <Widget>[
+      if (track.explicit)
+        Padding(
+          padding: const EdgeInsets.only(right: 6),
+          child: Icon(Icons.explicit, size: 16, color: scheme.onSurfaceVariant),
         ),
-        if (track.artists.isNotEmpty) ...[
-          const SizedBox(height: 4),
-          Wrap(
-            alignment: WrapAlignment.center,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              if (track.explicit)
-                Padding(
-                  padding: const EdgeInsets.only(right: 4),
-                  child: Icon(
-                    Icons.explicit,
-                    size: 16,
-                    color: scheme.onSurfaceVariant,
-                  ),
-                ),
-              for (var i = 0; i < track.artists.length; i++) ...[
-                _LinkText(
-                  track.artists[i].name,
-                  style: secondaryStyle,
-                  onTap: () => _openArtist(track.artists[i]),
-                ),
-                if (i != track.artists.length - 1)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 2),
-                    child: Text('•', style: secondaryStyle),
-                  ),
-              ],
-            ],
-          ),
-        ],
-        if (track.album != null) ...[
-          const SizedBox(height: 2),
-          _LinkText(
-            track.album!.name,
-            style: text.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
-            onTap: _openAlbum,
-          ),
-        ],
+      for (var i = 0; i < track.artists.length; i++) ...[
+        _LinkText(
+          track.artists[i].name,
+          style: secondary,
+          onTap: () => openArtist(track.artists[i]),
+        ),
+        if (i != track.artists.length - 1) dot(),
       ],
+      if (track.album != null) ...[
+        if (track.artists.isNotEmpty) dot(),
+        _LinkText(track.album!.name, style: secondary, onTap: openAlbum),
+      ],
+    ];
+
+    return LayoutBuilder(
+      builder: (context, c) {
+        // The cover takes the column's width, capped so a tall window does
+        // not grow it past the pane it sits beside.
+        final art = [
+          c.maxWidth,
+          c.maxHeight * 0.64,
+          400.0,
+        ].reduce((a, b) => a < b ? a : b).clamp(140.0, 400.0).toDouble();
+
+        return Center(
+          child: SizedBox(
+            width: art,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                RepaintBoundary(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(playerRadius),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.36),
+                          blurRadius: 32,
+                          offset: const Offset(0, 14),
+                        ),
+                      ],
+                    ),
+                    child: ArtworkImage(
+                      track.displayArtwork,
+                      size: art,
+                      radius: playerRadius,
+                      iconSize: art / 4,
+                      // Same square art the lists show: its bytes are already
+                      // on disk, so opening the player never re-downloads it.
+                      squareCoverKey: track.videoId,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 22),
+                // The identity cross-fades with the track, in step with the
+                // cover and the palette: switching songs is one transition,
+                // not three pops.
+                AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 280),
+                  switchInCurve: Curves.easeOut,
+                  switchOutCurve: Curves.easeIn,
+                  child: Column(
+                    key: ValueKey(track.videoId),
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        track.title,
+                        style: nowPlayingTitleStyle(context),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      if (credits.isNotEmpty) ...[
+                        const SizedBox(height: 6),
+                        Wrap(
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: credits,
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 }
@@ -460,7 +423,7 @@ class _LinkText extends StatelessWidget {
       borderRadius: BorderRadius.circular(4),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-        child: Text(label, style: style, textAlign: TextAlign.center),
+        child: Text(label, style: style, textAlign: TextAlign.start),
       ),
     );
   }
@@ -471,7 +434,7 @@ class _LinkText extends StatelessWidget {
 ///
 /// The column itself is static: the slider and the labels own separate
 /// listeners (and repaint boundaries), so a tick never rebuilds — or
-/// repaints — the artwork, texts and buttons above.
+/// repaints — the artwork, texts, and buttons above.
 class TransportProgress extends StatelessWidget {
   const TransportProgress({
     super.key,
@@ -562,14 +525,6 @@ class TabsColumn extends StatelessWidget {
   Widget build(BuildContext context) {
     final ready = context.select<AppState, bool>((s) => s.nowReady);
     final open = context.select<AppState, bool>((s) => s.nowOpen);
-    // Tabs stay out until the overlay slide completes so the
-    // transition's first frames only carry transport + artwork. Gating
-    // on the open flag too keeps the warm (offstage) tree from building
-    // tab lists for a view nobody sees yet — they stage in after the
-    // slide instead. No fade: Fading a big subtree forces an offscreen
-    // compositing layer for the whole animation; the staged appearance
-    // reads cleanly on its own (TabBarView already virtualizes the
-    // non-visible pages, so only the Up next rows mount here).
     final show = ready && open;
     return show
         ? _TabsContent(onNavigate: onNavigate, initialTab: initialTab)
@@ -579,10 +534,6 @@ class TabsColumn extends StatelessWidget {
 
 /// The lyrics list's scroll state, shared by the tab strip and the
 /// page it shows.
-///
-/// The tab strip owns it: switching tabs disposes the page — and with
-/// it the list's state — so the controller (and the offset it
-/// remembers) has to outlive that.
 class _LyricsScroll {
   _LyricsScroll() {
     ctrl.addListener(_remember);
@@ -613,9 +564,7 @@ class _TabsContent extends StatefulWidget {
 
 class _TabsContentState extends State<_TabsContent>
     with TickerProviderStateMixin {
-  /// The lyrics list's scroll state.
   final _LyricsScroll _lyrics = _LyricsScroll();
-
   late final TabController _tabController;
 
   @override
@@ -653,8 +602,6 @@ class _TabsContentState extends State<_TabsContent>
             Tab(text: 'Info'),
           ],
         ),
-        // A little air under the tab strip so the
-        // first row of content doesn't crowd it.
         const SizedBox(height: 8),
         Expanded(
           child: TabBarView(
@@ -672,7 +619,13 @@ class _TabsContentState extends State<_TabsContent>
 }
 
 /// Actions in the Now Playing title-row overflow menu.
-enum NowMenuAction { shareLink, openYoutube, clearUpNext, sleepTimer }
+enum NowMenuAction {
+  shareLink,
+  openYoutube,
+  clearUpNext,
+  sleepTimer,
+  seamlessPlayback,
+}
 
 /// Actions in a queue row's right-click menu.
 enum _QueueRowAction { playNext, addToPlaylist, copyLink, remove }
@@ -686,7 +639,6 @@ Future<void> handleNowMenu(
   final state = context.read<AppState>();
   switch (action) {
     case NowMenuAction.shareLink:
-      // The short `youtu.be` link is the canonical shareable form.
       await Clipboard.setData(
         ClipboardData(text: 'https://youtu.be/${track.videoId}'),
       );
@@ -700,13 +652,14 @@ Future<void> handleNowMenu(
     case NowMenuAction.clearUpNext:
       if (context.mounted) unawaited(_confirmClearQueue(context, state));
     case NowMenuAction.sleepTimer:
-      if (context.mounted) unawaited(_showSleepTimerSheet(context));
+      if (context.mounted) unawaited(showSleepTimerSheet(context));
+    case NowMenuAction.seamlessPlayback:
+      state.config.seamlessPlayback = !state.config.seamlessPlayback;
+      state.refreshConfig();
   }
 }
 
-/// Menu label for the sleep timer entry: remaining time while a
-/// duration timer is armed, the mode otherwise. Computed when the
-/// menu opens, so no ticking timers are involved.
+/// Menu label for the sleep timer entry.
 String sleepMenuLabel(SleepTimerMode mode, int? endsAtMs) {
   switch (mode) {
     case SleepTimerMode.duration:
@@ -725,13 +678,10 @@ String sleepMenuLabel(SleepTimerMode mode, int? endsAtMs) {
   }
 }
 
-/// Compact icon + label row for a popup menu item.
 class _UpNextTab extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final state = context.read<AppState>();
-    // Field selects: the queue list identity only changes on real
-    // queue edits (append/metadata/rating restamps), never on ticks.
     final queue = context.select<AppState, List<Track>>(
       (s) => s.playerState.queue,
     );
@@ -742,13 +692,10 @@ class _UpNextTab extends StatelessWidget {
     final currentId = context.select<AppState, String?>(
       (s) => s.playerState.current?.videoId,
     );
-    // Glassy chips: translucent fills and hairline borders read on any
-    // cover tint, where solid surfaces or accent fills look pasted on.
     final scheme = Theme.of(context).colorScheme;
     final chipFill = Colors.black.withValues(alpha: 0.35);
     final chipEdge = BorderSide(color: Colors.white.withValues(alpha: 0.16));
-    // Stable reorder keys independent of position: duplicate video ids
-    // in one queue get an occurrence suffix so every key stays unique.
+
     final seenCounts = <String, int>{};
     final occurrences = List<int>.filled(queue.length, 0);
     for (var i = 0; i < queue.length; i++) {
@@ -756,13 +703,11 @@ class _UpNextTab extends StatelessWidget {
       occurrences[i] = seenCounts[id] ?? 0;
       seenCounts[id] = occurrences[i] + 1;
     }
+
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-          // The chip body is a `Material` that defaults to the opaque
-          // canvasColor; scoping a transparent canvas lets the translucent
-          // fills and hairline borders show the cover tint through.
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
           child: Theme(
             data: Theme.of(context).copyWith(canvasColor: Colors.transparent),
             child: SingleChildScrollView(
@@ -781,7 +726,7 @@ class _UpNextTab extends StatelessWidget {
                     side: chipEdge,
                     onSelected: (_) => state.player.toggleAutoplay(),
                   ),
-                  const SizedBox(width: 8),
+                  const SizedBox(width: 10),
                   ActionChip(
                     avatar: Icon(
                       Icons.sensors_rounded,
@@ -801,7 +746,6 @@ class _UpNextTab extends StatelessWidget {
                             if (current == null) return;
                             final res = await state.startRadio(current);
                             if (!context.mounted) return;
-                            // User moved on mid-fetch: stay silent.
                             if (state.player.state.current?.videoId !=
                                 current.videoId) {
                               return;
@@ -826,6 +770,7 @@ class _UpNextTab extends StatelessWidget {
             ),
           ),
         ),
+        const SizedBox(height: 4),
         Expanded(
           child: queue.isEmpty
               ? Center(
@@ -836,13 +781,12 @@ class _UpNextTab extends StatelessWidget {
                 )
               : ReorderableListView.builder(
                   buildDefaultDragHandles: false,
+                  padding: const EdgeInsets.only(bottom: 16),
                   itemCount: queue.length,
                   onReorderItem: (oldIndex, newIndex) =>
                       state.player.moveQueue(oldIndex, newIndex),
                   itemBuilder: (context, i) {
                     final t = queue[i];
-                    // Swipe to remove (with Undo); dragging stays on
-                    // the handle so the two gestures never fight.
                     return Dismissible(
                       key: ValueKey('${t.videoId}#${occurrences[i]}'),
                       direction: DismissDirection.endToStart,
@@ -874,9 +818,6 @@ class _UpNextTab extends StatelessWidget {
 }
 
 /// One Up next row: the track plus its reorder handle.
-///
-/// The handle and the row's ⋮ share one hover state, so both spring in
-/// on hover and hide together when the pointer leaves.
 class _QueueRow extends StatefulWidget {
   const _QueueRow({
     required this.index,
@@ -905,6 +846,8 @@ class _QueueRowState extends State<_QueueRow> with TrackMenuHost<_QueueRow> {
     final scheme = Theme.of(context).colorScheme;
     final showAnchor = anchorWanted;
     updateAnchorVisibility(showAnchor);
+    final touch = isCompactLayout(context);
+    final revealed = _hovering || _menuOpen || touch;
     final content = MouseRegion(
       onEnter: (_) => setState(() => _hovering = true),
       onExit: (_) => setState(() => _hovering = false),
@@ -914,6 +857,13 @@ class _QueueRowState extends State<_QueueRow> with TrackMenuHost<_QueueRow> {
           menuController,
           position: details.localPosition,
         ),
+        onLongPressStart: touch
+            ? (details) => openTrackMenu(
+                context,
+                menuController,
+                position: details.localPosition,
+              )
+            : null,
         child: Row(
           children: [
             Expanded(
@@ -922,10 +872,7 @@ class _QueueRowState extends State<_QueueRow> with TrackMenuHost<_QueueRow> {
                 playing: widget.playing,
                 onPlay: widget.onPlay,
                 rateable: true,
-                // The row hosts its own right-click menu; the row-local
-                // one stays off.
                 contextMenu: false,
-                // Shared so the ⋮ and the handle appear together.
                 hovering: _hovering || _menuOpen,
                 onMenuOpenChanged: (open) => setState(() => _menuOpen = open),
               ),
@@ -933,7 +880,7 @@ class _QueueRowState extends State<_QueueRow> with TrackMenuHost<_QueueRow> {
             AnimatedSize(
               duration: const Duration(milliseconds: 220),
               curve: Curves.easeOutBack,
-              child: (_hovering || _menuOpen)
+              child: revealed
                   ? ReorderableDragStartListener(
                       index: widget.index,
                       child: Padding(
@@ -960,8 +907,6 @@ class _QueueRowState extends State<_QueueRow> with TrackMenuHost<_QueueRow> {
       menuChildren: _queueMenuItems(context),
       builder: (ctx, controller, child) => child!,
       onClose: () => closeTrackMenu(context, menuController),
-      // Translucent so a right-click on another row/card reaches it; the
-      // coordinator closes this menu as the new one opens.
       consumeOutsideTaps: false,
       child: keyed,
     );
@@ -1052,7 +997,6 @@ Future<void> _confirmClearQueue(BuildContext context, AppState state) async {
 }
 
 /// Removes the queue entry at [index] with an Undo snackbar.
-/// Shared by swipe-to-dismiss and the right-click menu.
 void _removeQueueTrack(
   BuildContext context,
   AppState state,
@@ -1071,71 +1015,28 @@ void _removeQueueTrack(
   );
 }
 
-class _LyricsTab extends StatefulWidget {
+class _LyricsTab extends StatelessWidget {
   const _LyricsTab({required this.lyrics, required this.tabController});
 
-  /// The lyrics list's scroll state, owned by the tab strip (above the
-  /// pages) so it outlives a page switch.
   final _LyricsScroll lyrics;
-
-  /// The tab strip's controller, used to gate auto-scroll to the
-  /// active tab (replaces the old DefaultTabController lookup).
   final TabController tabController;
-
-  @override
-  State<_LyricsTab> createState() => _LyricsTabState();
-}
-
-class _LyricsTabState extends State<_LyricsTab> {
-  @override
-  void dispose() {
-    // The controller belongs to the tab strip, not to this page.
-    super.dispose();
-  }
 
   @override
   Widget build(BuildContext context) {
     final state = context.read<AppState>();
-    final source = context.select<AppState, LyricsSource>(
-      (s) => s.lyricsSource,
-    );
-    final scheme = Theme.of(context).colorScheme;
     return Column(
       children: [
-        // Provider switch centered under the tabs, fullscreen trailing
-        // at the right: equal flexes on both sides center the group
-        // exactly, and the shared Row aligns it with the icon.
         Row(
           children: [
             const Spacer(),
-            M3EToggleButtonGroup(
-              type: M3EButtonGroupType.connected,
-              size: M3EButtonSize.sm,
-              semanticLabel: 'Lyrics source',
-              selectedIndex: LyricsSource.values.indexOf(source),
-              onSelectedIndexChanged: (i) {
-                // Selection-required: tapping the active source keeps it.
-                if (i == null) return;
-                state.setLyricsSource(LyricsSource.values[i]);
-              },
-              actions: [
-                for (final s in LyricsSource.values)
-                  M3EToggleButtonGroupAction(label: Text(s.label)),
-              ],
-              decoration: toggleButtonGroupDecoration(scheme),
-            ),
+            LyricsProviderButton(state: state),
             Expanded(
               child: Align(
                 alignment: Alignment.centerRight,
                 child: IconButton(
                   icon: const Icon(Icons.fullscreen_rounded),
                   tooltip: 'Fullscreen lyrics',
-                  // Always enabled: lyrics may still be fetching, and the
-                  // fullscreen view follows them live when they land.
                   onPressed: () {
-                    // On phones the tab sits in a bottom sheet, which
-                    // would cover the fullscreen view; dismiss it and
-                    // bring it back on Lyrics when fullscreen is left.
                     final fromSheet = ModalRoute.of(context) is PopupRoute;
                     state.expandLyrics();
                     if (fromSheet) {
@@ -1150,11 +1051,10 @@ class _LyricsTabState extends State<_LyricsTab> {
         ),
         Expanded(
           child: _LyricsBody(
-            ctrl: widget.lyrics.ctrl,
-            restoreOffset: () => widget.lyrics.offset,
+            ctrl: lyrics.ctrl,
             large: false,
             tabIndex: _LyricsBody.lyricsTabIndex,
-            tabController: widget.tabController,
+            tabController: tabController,
           ),
         ),
       ],
@@ -1162,36 +1062,20 @@ class _LyricsTabState extends State<_LyricsTab> {
   }
 }
 
-/// Lyrics content shared by the tab and the fullscreen view:
-/// shimmering placeholder lines while fetching (same rows as
-/// the loaded list, so content reveals in place), the synced
-/// list when loaded, a static note when nothing was found.
+/// Lyrics content shared by the tab and the fullscreen view.
 class _LyricsBody extends StatelessWidget {
   const _LyricsBody({
     required this.ctrl,
     required this.large,
     this.tabIndex,
     this.tabController,
-    this.restoreOffset,
   });
 
   final ScrollController ctrl;
   final bool large;
-
-  /// The scroll offset to restore when the list is built again.
-  final double? Function()? restoreOffset;
-
-  /// Tab strip index this instance lives on, when inside the tab
-  /// strip — [lyricsTabIndex] for the Lyrics tab, null in the
-  /// fullscreen view (which always follows playback).
   final int? tabIndex;
-
-  /// The tab strip's controller, when this body lives inside the tab
-  /// strip. Null in the fullscreen view (always follows playback).
   final TabController? tabController;
 
-  /// Index of the lyrics tab in the Now Playing tab strip
-  /// (Up next 0, Lyrics 1, Info 2).
   static const int lyricsTabIndex = 1;
 
   @override
@@ -1215,8 +1099,6 @@ class _LyricsBody extends StatelessWidget {
       );
     }
     if (lyrics.isEmpty) {
-      // No lines from this tab's provider — a miss and a failed lookup
-      // look the same here, and the provider choice stays available.
       return Center(
         child: Text(
           'No lyrics available',
@@ -1226,8 +1108,6 @@ class _LyricsBody extends StatelessWidget {
         ),
       );
     }
-    // Active-line highlight + auto-scroll follow progress
-    // ticks, not full rebuilds.
     return ValueListenableBuilder<int>(
       valueListenable: state.progressTick,
       builder: (context, _, _) {
@@ -1240,16 +1120,14 @@ class _LyricsBody extends StatelessWidget {
           large: large,
           visibleTabIndex: tabIndex,
           tabController: tabController,
-          restoreOffset: restoreOffset,
         );
       },
     );
   }
 }
 
-/// Full-screen lyrics: big auto-scrolling lines with the mini player
-/// bar at the bottom. Entered from the Lyrics tab, exited via the
-/// collapse button (or Esc); closing Now Playing resets it.
+/// Full-screen lyrics: big auto-scrolling lines with the mini player bar at
+/// the bottom.
 class _FullscreenLyricsView extends StatefulWidget {
   const _FullscreenLyricsView({
     required this.track,
@@ -1338,7 +1216,7 @@ class _FullscreenLyricsViewState extends State<_FullscreenLyricsView> {
                     child: _LyricsBody(ctrl: _ctrl, large: true),
                   ),
                 ),
-                const PlayerBar(tappable: false),
+                const PlayerBar(tappable: false, alwaysCompact: true),
               ],
             ),
           ),
@@ -1352,9 +1230,6 @@ class _InfoTab extends StatelessWidget {
   const _InfoTab({this.theme, this.onNavigate});
 
   final ThemeData? theme;
-
-  /// Dismisses the host (the mobile Now Playing sheet) before the info
-  /// view opens an artist or album.
   final VoidCallback? onNavigate;
 
   @override
@@ -1364,94 +1239,5 @@ class _InfoTab extends StatelessWidget {
     );
     if (track == null) return const SizedBox.shrink();
     return SongInfoView(track: track, theme: theme, onNavigate: onNavigate);
-  }
-}
-
-/// Sleep timer option picked from the sheet.
-enum _SleepChoice { off, m15, m30, m45, m60, endOfTrack, endOfQueue }
-
-/// Clock button opening the sleep timer sheet. Static indicator
-/// only (active color) — the live remaining time lives in the header
-/// menu label, so no ticking timers exist anywhere in this UI.
-class _SleepTimerButton extends StatelessWidget {
-  const _SleepTimerButton({required this.state});
-
-  final AppState state;
-
-  @override
-  Widget build(BuildContext context) {
-    final mode = context.select<AppState, SleepTimerMode>(
-      (s) => s.playerState.sleepTimerMode,
-    );
-    final scheme = Theme.of(context).colorScheme;
-    final active = mode != SleepTimerMode.off;
-    return IconButton(
-      icon: Icon(active ? Icons.bedtime_rounded : Icons.bedtime_outlined),
-      tooltip: active ? 'Sleep timer on' : 'Sleep timer',
-      color: active ? scheme.primary : scheme.onSurface,
-      onPressed: () => _showSleepTimerSheet(context),
-    );
-  }
-}
-
-/// Sleep timer option sheet. Returns the choice; the caller applies
-/// it so the dialog stays free of player wiring.
-Future<void> _showSleepTimerSheet(BuildContext context) async {
-  final mode = context.read<AppState>().playerState.sleepTimerMode;
-  String label(_SleepChoice c) => switch (c) {
-    _SleepChoice.off => 'Cancel timer',
-    _SleepChoice.m15 => 'In 15 minutes',
-    _SleepChoice.m30 => 'In 30 minutes',
-    _SleepChoice.m45 => 'In 45 minutes',
-    _SleepChoice.m60 => 'In 1 hour',
-    _SleepChoice.endOfTrack => 'End of track',
-    _SleepChoice.endOfQueue => 'End of queue',
-  };
-  final choices = [
-    if (mode != SleepTimerMode.off) _SleepChoice.off,
-    _SleepChoice.m15,
-    _SleepChoice.m30,
-    _SleepChoice.m45,
-    _SleepChoice.m60,
-    _SleepChoice.endOfTrack,
-    _SleepChoice.endOfQueue,
-  ];
-  final choice = await showDialog<_SleepChoice>(
-    context: context,
-    builder: (context) => AlertDialog(
-      title: const Text('Sleep timer'),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          for (final c in choices)
-            M3ETextButton(
-              onPressed: () => Navigator.of(context).pop(c),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: Text(label(c)),
-              ),
-            ),
-        ],
-      ),
-    ),
-  );
-  if (choice == null || !context.mounted) return;
-  final player = context.read<AppState>().player;
-  switch (choice) {
-    case _SleepChoice.off:
-      player.cancelSleepTimer();
-    case _SleepChoice.m15:
-      player.setSleepTimerDuration(const Duration(minutes: 15));
-    case _SleepChoice.m30:
-      player.setSleepTimerDuration(const Duration(minutes: 30));
-    case _SleepChoice.m45:
-      player.setSleepTimerDuration(const Duration(minutes: 45));
-    case _SleepChoice.m60:
-      player.setSleepTimerDuration(const Duration(hours: 1));
-    case _SleepChoice.endOfTrack:
-      player.setSleepTimerEndOfTrack();
-    case _SleepChoice.endOfQueue:
-      player.setSleepTimerEndOfQueue();
   }
 }

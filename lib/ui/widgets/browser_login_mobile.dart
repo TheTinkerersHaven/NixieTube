@@ -43,6 +43,22 @@ Future<String?> readSystemCookies(Uri url) async {
   }
 }
 
+/// Clears the platform WebView cookie jar.
+///
+/// Signing out has to take Google's own session with it: the sign-in page
+/// reads this store, so a jar left behind would sign the next attempt back
+/// into the account that just left. Best effort — platforms without the
+/// channel (iOS, desktop, tests) have no jar to clear here.
+Future<void> clearSystemCookies() async {
+  try {
+    await _cookieChannel.invokeMethod<bool>('clearCookies');
+  } on MissingPluginException {
+    // No embedded login on this platform.
+  } catch (_) {
+    // A jar that cannot be cleared must not block signing out.
+  }
+}
+
 /// The outcome of reading the cookie store behind the sign-in page.
 class LoginCheck {
   const LoginCheck(this.header, this.status);

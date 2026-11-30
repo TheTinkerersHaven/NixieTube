@@ -147,6 +147,15 @@ class TrayService {
     } catch (_) {}
   }
 
+  /// Attaches the window listener that turns a close into a hide, once.
+  void _attachWindow() {
+    if (_windowListenerId != null) return;
+    final window = WindowManager.instance.getCurrent();
+    if (window == null) return;
+    _window = window;
+    _windowListenerId = window.addListener(_onWindowEvent);
+  }
+
   /// Current scheme, falling back to the built-in one before the
   /// themed shell publishes (matches MaterialApp's own fallback).
   ColorScheme get _effectiveScheme => _scheme.value ?? buildTheme().colorScheme;
@@ -156,11 +165,18 @@ class TrayService {
     if (!(Platform.isLinux || Platform.isMacOS || Platform.isWindows)) {
       return;
     }
-    _started = true;
+    // Close-to-tray does not depend on the icon existing: attach it before
+    // the tray checks so a host with no tray support still hides the window
+    // on close instead of losing its only quit path.
+    _attachWindow();
     try {
       if (!TrayManager.instance.isSupported()) return;
       final icon = TrayIcon.create();
       if (icon == null) return;
+      // Only mark a started tray once there is one: an early return used to
+      // leave a host that gained tray support later without one for the
+      // rest of the run.
+      _started = true;
       _icon = icon;
       await _renderIcon(_effectiveScheme, playing: _controller.state.playing);
       icon.setTooltip('NixieTube');
@@ -201,11 +217,6 @@ class TrayService {
             break;
         }
       });
-      final window = WindowManager.instance.getCurrent();
-      if (window != null) {
-        _window = window;
-        _windowListenerId = window.addListener(_onWindowEvent);
-      }
       _scheme.addListener(_onScheme);
       _sub = _controller.states.listen(_onState);
       _onState(_controller.state);

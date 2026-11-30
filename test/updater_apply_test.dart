@@ -55,7 +55,7 @@ void main() {
 
     expect(result, appImage.path);
     expect(appImage.readAsBytesSync(), payload);
-    expect(File('${appImage.path}.new').existsSync(), isFalse);
+    expect(File('${appImage.path}.new.$pid').existsSync(), isFalse);
   });
 
   test('refuses a payload that is not an ELF', () async {
@@ -68,7 +68,7 @@ void main() {
 
     expect(result, isNull);
     expect(appImage.readAsStringSync(), 'old binary');
-    expect(File('${appImage.path}.new').existsSync(), isFalse);
+    expect(File('${appImage.path}.new.$pid').existsSync(), isFalse);
   });
 
   test('refuses a tiny payload', () async {

@@ -2,6 +2,7 @@
 // the same player instead of a second engine, so the backend can reach it
 // without closing the audio device. No audio, no network.
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -29,10 +30,12 @@ class _Engine implements PlayerEngine {
 
   /// URL of the entry last queued behind the playing one.
   String? queued;
+
+  /// Holds [play] open so a test can act while the stream is opening.
+  Completer<void>? playGate;
   int promotes = 0;
   int resumes = 0;
   bool playing = false;
-
 
   @override
   void addListener(PlayerEngineListener listener) => listeners.add(listener);
@@ -41,6 +44,8 @@ class _Engine implements PlayerEngine {
   Future<String?> play(String url, {String? nextUrl}) async {
     played.add(url);
     queued = nextUrl;
+    final gate = playGate;
+    if (gate != null) await gate.future;
     playing = true;
     return null;
   }
@@ -150,6 +155,23 @@ void main() {
     // The window refills with the track after the one opened.
     await _until(() => engine.queued == 'https://x/v3');
     expect(engine.queued, 'https://x/v3');
+  });
+
+  test('a queue cleared during the open leaves nothing queued', () async {
+    build();
+    engine.playGate = Completer<void>();
+    controller.playTracks([_track('v1'), _track('v2'), _track('v3')]);
+    await _until(() => engine.played.length == 1);
+    // v2 rides along behind the open; the user clears the queue while the
+    // stream is still opening, so that entry names a row that is gone.
+    controller.clearQueue();
+    engine.playGate!.complete();
+    await _until(() => controller.state.loading == false);
+    await _until(() => engine.queued == null);
+
+    expect(engine.queued, isNull);
+    expect(controller.state.queue.map((t) => t.videoId), ['v1']);
+    expect(controller.state.current?.videoId, 'v1');
   });
 
   test('a natural handover adopts the queued row without reopening', () async {

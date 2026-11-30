@@ -3,6 +3,7 @@
 // finger instantly, and a song ending sweeps the thumb
 // from the end back to the start instead of teleporting.
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
@@ -79,7 +80,7 @@ const _t2 = Track(videoId: 'v2', title: 'Two', durationSec: 200);
 /// one loaded track (200s), returning the state and the
 /// controllable engine.
 Future<({AppState state, _FakeEngine engine, PlayerController player})>
-_setupSlider(WidgetTester tester) async {
+_setupSlider(WidgetTester tester, {Future<void>? gate}) async {
   final dir = Directory.systemTemp.createTempSync('nt-seek-test');
   addTearDown(() => dir.deleteSync(recursive: true));
   final tube = _QuietTube();
@@ -88,8 +89,12 @@ _setupSlider(WidgetTester tester) async {
   final player = PlayerController(
     engine: engine,
     tube: tube,
-    resolveStream: (id) async =>
-        ResolvedStream(url: 'https://x/$id', bitrate: 1),
+    // `gate` holds the *next* stream's open, so a test can watch the bar
+    // while the player reports loading — the window a manual skip creates.
+    resolveStream: (id) async {
+      if (gate != null && id != 'v1') await gate;
+      return ResolvedStream(url: 'https://x/$id', bitrate: 1);
+    },
     configDirPath: dir.path,
   );
   addTearDown(player.dispose);
@@ -113,7 +118,15 @@ _setupSlider(WidgetTester tester) async {
             child: SizedBox(
               width: 400,
               height: 100,
-              child: SeekSlider(state: state),
+              // Rebuilt with the state, like the player bar it stands in
+              // for: the loading flag changes while the slider stays mounted.
+              child: ListenableBuilder(
+                listenable: state,
+                builder: (context, _) => SeekSlider(
+                  state: state,
+                  loading: state.player.state.loading,
+                ),
+              ),
             ),
           ),
         ),
@@ -128,6 +141,13 @@ _setupSlider(WidgetTester tester) async {
 
 double _sliderValue(WidgetTester tester) =>
     tester.widget<M3ESlider>(find.byType(M3ESlider)).value;
+
+/// Where the thumb sits within the track, 0..1, whatever the slider's own
+/// range happens to be while a new track's duration is still unknown.
+double _fraction(WidgetTester tester) {
+  final slider = tester.widget<M3ESlider>(find.byType(M3ESlider));
+  return slider.max <= 1 ? 0 : slider.value / slider.max;
+}
 
 /// Pumps in 10ms steps until [check] passes or the budget
 /// runs out, returning whether it ever did. Animation
@@ -196,9 +216,7 @@ void main() {
     await tester.pump();
   });
 
-  testWidgets('a new track starts the bar at the start and keeps it there', (
-    tester,
-  ) async {
+  testWidgets('a new track travels the bar back to the start', (tester) async {
     final r = await _setupSlider(tester);
     r.engine.position = 500;
     await tester.pump(const Duration(milliseconds: 600));
@@ -208,10 +226,39 @@ void main() {
 
     // Another song takes over: the bar belongs to it, so it is back at
     // the start at once instead of gliding across from the old song.
+    // A real backend opens the new source at 0. The bar travels there from
+    // where it was, on its own clock, instead of teleporting. Measured as a
+    // fraction: while the duration is unknown the slider's scale collapses,
+    // so a raw millisecond value cannot tell "near the start" from "near the
+    // end".
+    r.engine.position = 0;
     r.state.playSongs(const [_t1, _t2], 1);
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(_sliderValue(tester), lessThan(1));
+    final seen = <double>[];
+    for (var i = 0; i < 30; i++) {
+      await tester.pump(const Duration(milliseconds: 30));
+      seen.add(_fraction(tester));
+    }
+    expect(seen.first, greaterThan(0.9), reason: 'still on the old song');
+    expect(
+      seen.any((f) => f > 0.1 && f < 0.9),
+      isTrue,
+      reason: 'the bar travelled back instead of jumping to the start',
+    );
+    expect(seen.last, lessThan(0.02), reason: 'it arrives at the start');
+
+    // And it follows a bezier, not a straight line: the distance covered per
+    // sample is small at first, largest mid-flight, then small again as it
+    // settles on the start. A linear ramp peaks on the first sample, and a
+    // plain ease-out peaks there too.
+    final steps = [
+      for (var i = 1; i < seen.length; i++)
+        if (seen[i - 1] - seen[i] > 0.0001) seen[i - 1] - seen[i],
+    ];
+    expect(steps.length, greaterThan(4), reason: 'the travel was sampled');
+    final peak = steps.indexOf(steps.reduce((a, b) => a > b ? a : b));
+    expect(peak, greaterThan(0), reason: 'it starts slowly');
+    expect(peak, lessThan(steps.length - 1), reason: 'it lands softly');
 
     // The previous track's position is still what the engine reports
     // for a poll or two: the bar stays put rather than following it.
@@ -225,6 +272,84 @@ void main() {
     expect(_sliderValue(tester), closeTo(800, 500));
     r.player.dispose();
     await tester.pump();
+  });
+
+  testWidgets('a stop between tracks travels the bar home only once', (
+    tester,
+  ) async {
+    // The gap between two songs has no current track in it. Measuring the
+    // fraction (not the raw ms, whose range collapses while the duration is
+    // unknown) shows whether the travel restarts from the old end.
+    final r = await _setupSlider(tester);
+    r.engine.position = 500;
+    await tester.pump(const Duration(milliseconds: 600));
+    r.engine.position = 198000;
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(_sliderValue(tester), closeTo(198000, 1000));
+
+    r.state.player.stop();
+    await tester.pump();
+    r.engine.position = 0;
+    r.state.playSongs(const [_t1, _t2], 1);
+    await tester.pump();
+
+    var dropped = false;
+    var roseAgain = false;
+    for (var i = 0; i < 60; i++) {
+      await tester.pump(const Duration(milliseconds: 20));
+      final value = _fraction(tester);
+      if (value < 0.5) dropped = true;
+      if (dropped && value > 0.75) roseAgain = true;
+      if (i == 20) r.engine.position = 2000;
+    }
+    expect(
+      roseAgain,
+      isFalse,
+      reason: 'the travel must not restart from the old end position',
+    );
+    expect(_fraction(tester), closeTo(0.01, 0.02));
+  });
+
+  testWidgets('a manual skip travels the bar back the same way', (
+    tester,
+  ) async {
+    final gate = Completer<void>();
+    final r = await _setupSlider(tester, gate: gate.future);
+    r.state.playSongs(const [_t1, _t2], 0);
+    r.engine.position = 500;
+    await tester.pump(const Duration(milliseconds: 600));
+    r.engine.position = 40000;
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(_sliderValue(tester), closeTo(40000, 2000));
+
+    // The listener skips, rather than waiting for the song to end. The next
+    // stream stays gated for a few frames, so the bar is on screen while the
+    // player reports loading — the window that used to unmount it.
+    r.engine.position = 0;
+    r.state.player.next();
+    await tester.pump();
+    final seen = <double>[];
+    for (var i = 0; i < 6; i++) {
+      await tester.pump(const Duration(milliseconds: 30));
+      expect(
+        find.byType(M3ESlider),
+        findsOneWidget,
+        reason: 'the bar stays on screen while the next stream opens',
+      );
+      seen.add(_fraction(tester));
+    }
+    gate.complete();
+    for (var i = 0; i < 24; i++) {
+      await tester.pump(const Duration(milliseconds: 30));
+      seen.add(_fraction(tester));
+    }
+    expect(seen.first, greaterThan(0.15), reason: 'it starts at the old spot');
+    expect(
+      seen.any((f) => f > 0.02 && f < 0.15),
+      isTrue,
+      reason: 'the bar travelled back instead of jumping to the start',
+    );
+    expect(seen.last, lessThan(0.02), reason: 'it arrives at the start');
   });
 
   testWidgets('a finished song sweeps the thumb back to the start', (

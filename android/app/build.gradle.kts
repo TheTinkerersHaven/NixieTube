@@ -29,6 +29,16 @@ android {
         versionName = flutter.versionName
     }
 
+    packaging {
+        jniLibs {
+            // The Discord Social SDK's JNI library is along for the ride:
+            // Rich Presence goes through the SDK's AIDL service only and
+            // nothing here loads it. Excluding it takes ~23 MB off the
+            // download without changing anything the app does.
+            excludes += "**/libdiscord_partner_sdk.so"
+        }
+    }
+
     buildTypes {
         release {
             // TODO: Add your own signing config for the release build.

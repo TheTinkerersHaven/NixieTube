@@ -85,14 +85,58 @@ class PresolvedPlayers {
 
   /// The pre-solved script for [playerId], from memory, then disk, then
   /// the published branch. Null when there is none, and never throws.
-  Future<String?> fetch(String playerId) async {
+  Future<String?> fetch(String playerId) {
     final id = playerId.trim();
-    if (!_validId.hasMatch(id)) return null;
+    if (!_validId.hasMatch(id)) return Future.value();
     final inMemory = _memory[id];
     if (inMemory != null) {
       // Touched, so the version being played is the last one evicted.
       _remember(id, inMemory);
-      return inMemory;
+      return Future.value(inMemory);
+    }
+    // One download per version, shared by every caller that wants it: a
+    // tapped tile racing the queue's downloads used to fetch the same
+    // multi-megabyte artifact several times at once.
+    final running = _fetching[id];
+    if (running != null) return running;
+    final fetch = _fetchUncached(id);
+    _fetching[id] = fetch;
+    fetch.whenComplete(() {
+      _fetching.remove(id)?.ignore();
+    }).ignore();
+    return fetch;
+  }
+
+  /// Fetches in flight, by version.
+  final Map<String, Future<String?>> _fetching = {};
+
+  /// Versions that came back empty, and when, so a rotation the branch has
+  /// not published yet does not cost a network attempt per resolve.
+  final Map<String, DateTime> _misses = {};
+  static const _missTtl = Duration(minutes: 10);
+
+  /// Forgets a version's cached artifact — memory, disk, and the negative
+  /// cache — so the next fetch asks the branch (or falls back) again.
+  ///
+  /// A published artifact can be wrong: the CI tool verifies it against
+  /// the player it extracted from, not against real challenge values, so a
+  /// bad one used to be served to every resolve until base.js rotated.
+  Future<void> invalidate(String playerId) async {
+    final id = playerId.trim();
+    if (!_validId.hasMatch(id)) return;
+    _memory.remove(id);
+    _fetching.remove(id)?.ignore();
+    _misses.remove(id);
+    try {
+      final file = File(_path(id));
+      if (await file.exists()) await file.delete();
+    } catch (_) {}
+  }
+
+  Future<String?> _fetchUncached(String id) async {
+    final failedAt = _misses[id];
+    if (failedAt != null && DateTime.now().difference(failedAt) < _missTtl) {
+      return null;
     }
     final cached = await _readCached(id);
     if (cached != null) {
@@ -106,10 +150,12 @@ class PresolvedPlayers {
       final body = (res.data ?? '').trim();
       if (res.statusCode != 200) {
         _log.d('no pre-solved player for $id: HTTP ${res.statusCode}');
+        _misses[id] = DateTime.now();
         return null;
       }
       if (!looksPreprocessed(body)) {
         _log.w('pre-solved player for $id is not a solver artifact');
+        _misses[id] = DateTime.now();
         return null;
       }
       _remember(id, body);
@@ -118,6 +164,7 @@ class PresolvedPlayers {
       return body;
     } catch (error) {
       _log.d('pre-solved player for $id unavailable: $error');
+      _misses[id] = DateTime.now();
       return null;
     }
   }

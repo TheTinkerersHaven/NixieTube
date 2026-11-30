@@ -41,8 +41,10 @@ TextStyle artistTitleStyle(BuildContext context) =>
 /// The style a hero title is set in: the Now Playing track title's own
 /// weight and width (a wide, rounded cut of Google Sans Flex), which the
 /// opened playlist's name copies so both surfaces read as one voice.
-TextStyle nowPlayingTitleStyle(BuildContext context) =>
-    Theme.of(context).textTheme.headlineLarge!.copyWith(
+TextStyle nowPlayingTitleStyle(BuildContext context) => Theme.of(context)
+    .textTheme
+    .headlineLarge!
+    .copyWith(
       height: 1.15,
       fontVariations: const [
         FontVariation('ROND', 50),
@@ -176,8 +178,8 @@ const double rowArtRadius = ExpressiveCorners.small;
 /// (Expressive large increased).
 const double playerRadius = ExpressiveCorners.largeIncreased;
 
-/// Bottom scroll clearance so list ends clear the floating player bar,
-/// which now overlays full-height content (bar + its transparent margins).
+/// Bottom scroll clearance so list ends clear the player bar, which sits
+/// over the bottom of full-height content.
 const double playerBarClearance = 150.0;
 
 /// Content height of the mobile bottom navigation bar, above the bottom

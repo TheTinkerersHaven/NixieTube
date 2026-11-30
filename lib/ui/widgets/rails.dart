@@ -108,63 +108,40 @@ class RailHeader extends StatelessWidget {
 /// Section header with a title and an optional "See all" action, used
 /// above the top-song list on artist pages.
 class SectionHeader extends StatelessWidget {
-  const SectionHeader({super.key, required this.title, this.onSeeAll});
+  const SectionHeader({
+    super.key,
+    required this.title,
+    this.onSeeAll,
+    this.trailing,
+  });
 
   final String title;
   final VoidCallback? onSeeAll;
 
+  /// Optional control after [onSeeAll], at the row's right edge (the
+  /// artist page's Play all).
+  final Widget? trailing;
+
   @override
   Widget build(BuildContext context) {
+    final trailing = this.trailing;
     return Row(
       children: [
         Expanded(
-          child: Text(title, style: Theme.of(context).textTheme.titleLarge),
+          child: Text(
+            title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.titleLarge,
+          ),
         ),
         if (onSeeAll != null)
           M3ETextButton(onPressed: onSeeAll, child: const Text('See all')),
+        if (trailing != null) ...[
+          if (onSeeAll != null) const SizedBox(width: spaceSm),
+          trailing,
+        ],
       ],
-    );
-  }
-}
-
-/// Horizontal rail of track cards; renders nothing when empty.
-class TrackRailGrid extends StatelessWidget {
-  const TrackRailGrid({
-    super.key,
-    required this.tracks,
-    required this.playingId,
-    required this.onPlay,
-    this.controller,
-  });
-
-  final List<Track> tracks;
-  final String? playingId;
-  final void Function(Track track) onPlay;
-  final ScrollController? controller;
-
-  @override
-  Widget build(BuildContext context) {
-    if (tracks.isEmpty) return const SizedBox.shrink();
-    return SizedBox(
-      height: 300,
-      child: SilkyListView.builder(
-        controller: controller,
-        scrollSpeed: 1.5,
-        silkyScrollDuration: const Duration(milliseconds: 700),
-        animationCurve: Curves.easeOutQuart,
-        mouseWheelVerticalDeltaBehavior:
-            MouseWheelVerticalDeltaBehavior.forwardToVerticalAncestorOrSelf,
-        scrollDirection: Axis.horizontal,
-        itemCount: tracks.length,
-        itemBuilder: (context, i) {
-          final t = tracks[i];
-          return TrackRailCard(
-            track: t,
-            playing: t.videoId == playingId,
-            onTap: () => onPlay(t),
-          );
-        },
-      ),
     );
   }
 }
@@ -239,9 +216,8 @@ class _BrowseRailState extends State<BrowseRail> {
               // rails, so a rail lines up with the section title above it.
               padding: EdgeInsets.zero,
               itemCount: widget.items.length,
-              separatorBuilder: (_, _) => SizedBox(
-                width: compact ? compactRailGap : 0,
-              ),
+              separatorBuilder: (_, _) =>
+                  SizedBox(width: compact ? compactRailGap : 0),
               itemBuilder: (context, i) {
                 final item = widget.items[i];
                 return widget.circular
@@ -522,10 +498,19 @@ class ErrorBox extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.all(24),
       child: Column(
+        // A Column takes the full height it is offered by default, so a
+        // centred error in a full-page slot painted its text at the top of
+        // the page instead of the middle of it.
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          Text(
-            message,
-            style: TextStyle(color: Theme.of(context).colorScheme.error),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 420),
+            child: Text(
+              message,
+              textAlign: TextAlign.center,
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
           ),
           const SizedBox(height: 8),
           M3EFilledButton.icon(

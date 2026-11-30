@@ -292,12 +292,13 @@ void main() {
         throw _blip();
       });
       expect(await tube.squareCoverOf('v1'), isNull);
-      // 3 attempts (each retried once inside post), then no answer at all.
-      expect(nextCalls, 6);
+      // 3 attempts, each already re-run by the HTTP retry layer, then no
+      // answer at all: the call level does not stack another one on top.
+      expect(nextCalls, 3);
       // A blip is not proof of absence: the track is deliberately not
       // remembered as coverless, so a later ask spends a fresh budget.
       expect(await tube.squareCoverOf('v1'), isNull);
-      expect(nextCalls, 12);
+      expect(nextCalls, 6);
     },
   );
 

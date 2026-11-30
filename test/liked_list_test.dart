@@ -361,7 +361,8 @@ void main() {
     // a Play all button (Discover) as for one without (Quick picks).
     double headingBox(String title) => tester
         .getSize(
-          find.ancestor(of: find.text(title), matching: find.byType(Padding))
+          find
+              .ancestor(of: find.text(title), matching: find.byType(Padding))
               .first,
         )
         .height;

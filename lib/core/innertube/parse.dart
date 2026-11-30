@@ -513,10 +513,13 @@ _readRowCredits(
     album = candidate;
   }
 
-  final segments = _creditSegmentFlags(columns);
+  // The runs are a pure function of the columns, and the flags are a
+  // function of the runs: compute them once and walk both.
+  final runs = _creditRuns(columns);
+  final segments = _creditSegmentFlags(runs);
   var segmentIdx = 0;
 
-  for (final run in _creditRuns(columns)) {
+  for (final run in runs) {
     if (run.bullet) {
       flushPlainGroup();
       segmentIdx++;
@@ -575,11 +578,11 @@ _readRowCredits(
 
 /// Which bullet-separated credit segments carry artist or album links.
 ({List<bool> hasArtist, List<bool> hasRelease}) _creditSegmentFlags(
-  List<List> columns,
+  List<_CreditRun> runs,
 ) {
   final hasArtist = <bool>[false];
   final hasRelease = <bool>[false];
-  for (final run in _creditRuns(columns)) {
+  for (final run in runs) {
     if (run.bullet) {
       hasArtist.add(false);
       hasRelease.add(false);
@@ -743,32 +746,46 @@ Shelf? parseShelf(dynamic el) {
 /// is returned when none is present, so a shelf without a token simply
 /// never offers a load-more action.
 String? _shelfContinuation(dynamic el, dynamic renderer) {
+  /// The token carried by [node], in any of the shapes YouTube uses: a
+  /// bare `continuation`, a `continuationCommand`, or the older
+  /// `continuations[].nextContinuationData`.
   String? token(dynamic node) {
     if (node is! Map) return null;
     final cont = nav(node, const ['continuation']);
+    if (cont is String) return cont.isEmpty ? null : cont;
     if (cont is Map) {
       final t = str(nav(cont, const ['token']));
       if (t?.isNotEmpty == true) return t;
+    }
+    final command = str(
+      nav(node, const ['continuationEndpoint', 'continuationCommand', 'token']),
+    );
+    if (command?.isNotEmpty == true) return command;
+    final continuations = nav(node, const ['continuations']);
+    if (continuations is List) {
+      for (final entry in continuations) {
+        final next = str(
+          nav(entry, const ['nextContinuationData', 'continuation']),
+        );
+        if (next?.isNotEmpty == true) return next;
+      }
     }
     return null;
   }
 
   final t = token(el);
-  if (t?.isNotEmpty == true) return t;
+  if (t != null) return t;
   final r = token(renderer);
-  if (r?.isNotEmpty == true) return r;
+  if (r != null) return r;
 
-  // A trailing continuationItemRenderer in contents.
-  final contents = nav(el, const ['contents']);
-  if (contents is List && contents.isNotEmpty) {
-    final last = contents.last;
-    if (last is Map) {
-      final ci = last['continuationItemRenderer'];
-      if (ci is Map) {
-        final ep = nav(ci, const ['continuationEndpoint']);
-        final ct = str(nav(ep, const ['continuationToken']));
-        if (ct?.isNotEmpty == true) return ct;
-      }
+  // A trailing continuationItemRenderer among the shelf's own contents
+  // (the element's `contents` is the renderer wrapper, not a list).
+  final contents = renderer is Map ? renderer['contents'] : null;
+  if (contents is List) {
+    for (final item in contents) {
+      final ci = nav(item, const ['continuationItemRenderer']);
+      final ct = token(ci);
+      if (ct != null) return ct;
     }
   }
   return null;
@@ -1338,10 +1355,18 @@ int _viewsBonus(String views) {
   if (views.isEmpty) return 0;
   final m = RegExp(r'([\d.,]+)\s*([KMBkmb]?)').firstMatch(views.trim());
   if (m == null) return 0;
-  final numStr = m.group(1)!.replaceAll(',', '');
+  final suffix = m.group(2)!.toUpperCase();
+  final raw = m.group(1)!;
+  // YouTube writes view counts with the viewer's grouping separator, so
+  // German shows "1.234.567" and English "1,234,567". An abbreviated
+  // count is the only case with a fractional part ("4.5K", "4,5 M"),
+  // which is what makes the reading unambiguous.
+  final numStr = suffix.isEmpty
+      ? raw.replaceAll(RegExp(r'[.,]'), '')
+      : raw.replaceAll(',', '.');
   final value = double.tryParse(numStr);
   if (value == null || value <= 0) return 0;
-  final mult = switch (m.group(2)!.toUpperCase()) {
+  final mult = switch (suffix) {
     'K' => 1e3,
     'M' => 1e6,
     'B' => 1e9,
@@ -1401,22 +1426,37 @@ List<SongItem> rankSearchSongs(
   }
 
   final ranked = songs.toList();
-  ranked.sort((a, b) => score(b).compareTo(score(a)));
+  // Ties keep YouTube's order: [List.sort] is not stable, so the source
+  // index is the tie-break rather than the sort's own discretion.
+  final sourceIndex = {for (var i = 0; i < ranked.length; i++) ranked[i]: i};
+  ranked.sort((a, b) {
+    final byScore = score(b).compareTo(score(a));
+    if (byScore != 0) return byScore;
+    return sourceIndex[a]!.compareTo(sourceIndex[b]!);
+  });
   return ranked;
 }
 
 /// Builds an album detail from a `browse` response, or null when the header
 /// or shelf is missing. Track rows are backfilled from the header.
+///
+/// A release YouTube models as a playlist-shaped page carries its rows in a
+/// `musicPlaylistShelfRenderer` instead: without that fallback those albums
+/// parsed as an empty track list.
 AlbumDetail? buildAlbum(dynamic res, String browseId) {
   final header =
       findFirst(res, 'musicDetailHeaderRenderer') ??
       findFirst(res, 'musicResponsiveHeaderRenderer');
   if (header is! Map) return null;
-  final shelf = findFirst(res, 'musicShelfRenderer');
+  final shelf =
+      findFirst(res, 'musicShelfRenderer') ??
+      findFirst(res, 'musicPlaylistShelfRenderer');
+  if (shelf is! Map) return null;
   final albumTitle = runsText(nav(header, const ['title', 'runs']));
   final subtitle = runsText(nav(header, const ['subtitle', 'runs']));
   var description = runsText(nav(header, const ['description', 'runs']));
-  if (description.isEmpty) description = subtitle;
+  // A description that only repeats the subtitle is noise, and `kind`
+  // already has the subtitle as its fallback.
   if (description == subtitle) description = '';
   final headerThumbs = parseThumbnails(header);
   final headerArtist = _headerArtist(header);
@@ -1430,6 +1470,10 @@ AlbumDetail? buildAlbum(dynamic res, String browseId) {
       if (li == null) continue;
       final parsed = parseListItem(li);
       if (parsed == null) continue;
+      // The running time of a release row lives in its fixed column, not
+      // in the credits [parseListItem] walks: without this every album row
+      // showed no length and the header had no total runtime.
+      final rowDuration = parseRowDuration(li);
       // Only linked header artists backfill track rows: stamping an
       // unlinked credit (e.g. Various Artists) would poison artist-based
       // matching downstream.
@@ -1458,6 +1502,9 @@ AlbumDetail? buildAlbum(dynamic res, String browseId) {
       );
       if (parsed.artists.isEmpty && linkedHeader != null) {
         track = track.copyWith(artistId: () => linkedHeader.browseId);
+      }
+      if (rowDuration > 0) {
+        track = track.copyWith(durationSec: rowDuration);
       }
       tracks.add(track);
     }
@@ -1595,7 +1642,9 @@ ArtistDetail? buildArtist(dynamic res) {
       final li = nav(it, const ['musicResponsiveListItemRenderer']);
       if (li == null) continue;
       final t = parseListItem(li);
-      if (t != null) parsed.add(t);
+      if (t == null) continue;
+      final duration = parseRowDuration(li);
+      parsed.add(duration > 0 ? t.copyWith(durationSec: duration) : t);
     }
     if (parsed.isNotEmpty) {
       topSongs.addAll(parsed);
@@ -1859,9 +1908,9 @@ List<Track> parseHistoryTracks(dynamic res, {int maxItems = 500}) {
   final seen = <String>{};
   _walkListItems(res, maxItems, (item) {
     final t = parseListItem(item);
-    if (t != null && t.videoId.isNotEmpty && seen.add(t.videoId)) {
-      tracks.add(t);
-    }
+    if (t == null || t.videoId.isEmpty || !seen.add(t.videoId)) return;
+    final duration = parseRowDuration(item);
+    tracks.add(duration > 0 ? t.copyWith(durationSec: duration) : t);
   });
   return tracks;
 }

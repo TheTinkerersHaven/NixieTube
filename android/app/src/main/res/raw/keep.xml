@@ -12,4 +12,4 @@
      `ic_nixietube_thumb_up` is the like button (lib/sys/media_session.dart);
      the `audio_service_*` family is the plugin's own transport set. -->
 <resources xmlns:tools="http://schemas.android.com/tools"
-    tools:keep="@drawable/ic_nixietube_thumb_up,@drawable/audio_service_*" />
+    tools:keep="@drawable/ic_nixietube_thumb_up,@drawable/ic_stat_nixietube,@drawable/audio_service_*" />

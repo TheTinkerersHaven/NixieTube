@@ -15,6 +15,16 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <!-- Required when targeting Android 14 (SDK 34) and above. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
+    <!-- The vendored Discord AAR can record audio and run a microphone
+         foreground service for voice chat, and its manifest merges all of
+         that into the app. NixieTube only uses the SDK's AIDL RPC
+         interfaces for Rich Presence, so a music player must not list
+         Microphone, or declare a mic-capable service, in its app info. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" tools:node="remove"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" tools:node="remove"/>
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" tools:node="remove"/>
+    <uses-permission android:name="android.permission.BLUETOOTH" tools:node="remove"/>
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" tools:node="remove"/>
     <application
         android:label="NixieTube"
         android:name="${applicationName}"
@@ -38,10 +48,6 @@
               android:name="io.flutter.embedding.android.NormalTheme"
               android:resource="@style/NormalTheme"
               />
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN"/>
-                <category android:name="android.intent.category.LAUNCHER"/>
-            </intent-filter>
         </activity>
         <!-- Media session: the notification, the lock-screen card,
              Bluetooth and wired headset buttons, Android Auto and Wear
@@ -59,6 +65,133 @@
                 <action android:name="android.intent.action.MEDIA_BUTTON" />
             </intent-filter>
         </receiver>
+        <!-- Same reason: the SDK's OAuth activity and its voice
+             foreground service are unusable here (nothing starts them),
+             and an exported third-party activity has no business in a
+             music player's manifest. -->
+        <activity android:name="com.discord.socialsdk.AuthenticationActivity" tools:node="remove"/>
+        <service android:name="com.discord.socialsdk.ForegroundService" tools:node="remove"/>
+
+        <!-- The launcher icon cannot be recoloured at runtime, so the app
+             ships one adaptive icon per hue bucket and enables the alias
+             closest to the phone's accent (nixietube/app_icon switches
+             them). Exactly one is enabled: the launcher shows that one. -->
+        <activity-alias
+            android:name=".IconNeutral"
+            android:targetActivity=".MainActivity"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:label="NixieTube">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <!-- Icon colour 0: the accent-following launcher entry. -->
+        <activity-alias
+            android:name=".IconHue0"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_hue0"
+            android:label="NixieTube">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <!-- Icon colour 1: the accent-following launcher entry. -->
+        <activity-alias
+            android:name=".IconHue1"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_hue1"
+            android:label="NixieTube">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <!-- Icon colour 2: the accent-following launcher entry. -->
+        <activity-alias
+            android:name=".IconHue2"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_hue2"
+            android:label="NixieTube">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <!-- Icon colour 3: the accent-following launcher entry. -->
+        <activity-alias
+            android:name=".IconHue3"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_hue3"
+            android:label="NixieTube">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <!-- Icon colour 4: the accent-following launcher entry. -->
+        <activity-alias
+            android:name=".IconHue4"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_hue4"
+            android:label="NixieTube">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <!-- Icon colour 5: the accent-following launcher entry. -->
+        <activity-alias
+            android:name=".IconHue5"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_hue5"
+            android:label="NixieTube">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <!-- Icon colour 6: the accent-following launcher entry. -->
+        <activity-alias
+            android:name=".IconHue6"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_hue6"
+            android:label="NixieTube">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
+        <!-- Icon colour 7: the accent-following launcher entry. -->
+        <activity-alias
+            android:name=".IconHue7"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_hue7"
+            android:label="NixieTube">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity-alias>
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

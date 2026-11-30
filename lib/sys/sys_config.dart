@@ -21,6 +21,8 @@
 // first start and then deleted (see [SysConfig.loadCredentials]).
 import 'dart:io';
 
+import '../core/models/audio_quality.dart';
+
 import 'atomic_io.dart';
 import 'paths.dart';
 import 'secure_store.dart';
@@ -42,6 +44,37 @@ const defaultAudioCacheMb = 512;
 /// most the slider offers.
 const defaultAudioDownloadAhead = 3;
 const maxAudioDownloadAhead = 10;
+
+/// Gap a track boundary gets when seamless playback is switched off, in
+/// milliseconds: long enough to read as a pause, short enough not to feel
+/// broken. The slider runs 0..[maxTrackGapMs].
+const defaultTrackGapMs = 800;
+const maxTrackGapMs = 8000;
+
+/// Headroom the output trim offers, in dB of attenuation. Stepped rather
+/// than continuous so the setting lands on readable numbers and the
+/// slider always has a position.
+const attenuationDbSteps = <int>[0, 2, 4, 6, 8, 10, 12, 15, 18, 24];
+
+const trackGapSteps = <int>[
+  0,
+  250,
+  500,
+  800,
+  1000,
+  1500,
+  2000,
+  3000,
+  5000,
+  8000,
+];
+
+/// Lyrics providers asked in this order until one answers, highest first:
+/// the word-synced sources, then LRCLIB, with YouTube Music's untimed text
+/// as the last resort. Written as `LyricsSource.name` keys so the setting
+/// survives a provider being renamed away.
+const defaultLyricsProviders =
+    'betterLyrics,unison,lyricsPlus,kugou,lrclib,ytmusic';
 
 /// The entry of [steps] closest to [value], so a stored number always
 /// names a slider position even when the file was hand-edited.
@@ -149,17 +182,10 @@ void writeProperties(
     }
     // Atomic: a crash while writing must not leave the settings file
     // truncated (that would reset every preference on the next launch).
-    writeAtomicSync(file.path, '$buf');
-    if (restrictive) {
-      // The fallback holds secrets: no world/group read. dart:io has no
-      // chmod, so shell out on Linux; elsewhere the file is still the
-      // best-effort fallback it always was.
-      try {
-        if (Platform.isLinux) {
-          Process.runSync('chmod', ['600', file.path]);
-        }
-      } catch (_) {}
-    }
+    // The fallback holds secrets when [restrictive]: its mode is applied
+    // to the temp file *before* the rename, so the credentials are never
+    // readable by another local user, even for the instant between.
+    writeAtomicSync(file.path, '$buf', restrictive: restrictive);
   } catch (_) {}
 }
 
@@ -249,6 +275,15 @@ class SysConfig {
   /// hand them to the (asynchronous) secret store in order.
   Future<void> _writes = Future<void>.value();
 
+  /// The credential keys the secret store currently holds.
+  ///
+  /// The legacy plain-text file is the fallback for a value the store
+  /// refused, so it may only be dropped once *every* credential is in the
+  /// store: deleting it after one successful write used to throw away a
+  /// value whose own write had failed, silently signing the user out on
+  /// the next start.
+  final Set<String> _inStore = {};
+
   /// The directory the settings (and the app's caches) live in.
   String get directory => _appFile.parent.path;
 
@@ -275,6 +310,7 @@ class SysConfig {
       } catch (_) {}
     }
     _values.addAll(ours);
+    _inStore.addAll(ours.keys);
     final legacy = readProperties(_authFile);
     final credentials = <String, String>{
       for (final entry in legacy.entries)
@@ -291,6 +327,7 @@ class SysConfig {
       try {
         await _secure.write(entry.key, entry.value);
         _values[entry.key] = entry.value;
+        _inStore.add(entry.key);
       } catch (_) {
         migrated = false;
       }
@@ -347,18 +384,30 @@ class SysConfig {
   Future<void> _writeCredential(String key, String value) async {
     try {
       await _secure.write(key, value);
-      _dropLegacyAuthFile();
+      _inStore.add(key);
+      _dropLegacyAuthFileIfComplete();
     } catch (_) {
       // No keyring: keep the value in the legacy file.
+      _inStore.remove(key);
       writeProperties(_authFile, _legacyValues, restrictive: true);
     }
+  }
+
+  /// Deletes the legacy credential file only when the store holds every
+  /// credential the app knows about: an earlier failure's value is still
+  /// only there.
+  void _dropLegacyAuthFileIfComplete() {
+    if (_inStore.containsAll(_legacyValues.keys)) _dropLegacyAuthFile();
   }
 
   /// Drops one credential from the secret store.
   Future<void> _removeCredential(String key) async {
     try {
       await _secure.delete(key);
-      _dropLegacyAuthFile();
+      // A sign-out removes the key it just deleted; what is left is
+      // still worth writing down.
+      _inStore.remove(key);
+      _dropLegacyAuthFileIfComplete();
     } catch (_) {
       writeProperties(_authFile, _legacyValues, restrictive: true);
     }
@@ -396,6 +445,11 @@ class SysConfig {
     }
     _persist();
   }
+
+  /// The bitrate ceiling the player resolves streams under.
+  AudioQuality get audioQuality =>
+      AudioQuality.fromKey(get('audio.quality', AudioQuality.auto.key));
+  set audioQuality(AudioQuality value) => set('audio.quality', value.key);
 
   /// Typed accessors. Getters read with
   /// per-key defaults; setters write through to disk. Groups below
@@ -451,9 +505,10 @@ class SysConfig {
   /// Cap on the on-disk audio cache, in MB. A stored value that is not
   /// one of [audioCacheMbSteps] snaps to the nearest step, so the
   /// slider always has a position.
-  int get audioCacheMb =>
-      _nearestStep(int.tryParse(get('audio.cacheMb')) ?? defaultAudioCacheMb,
-          audioCacheMbSteps);
+  int get audioCacheMb => _nearestStep(
+    int.tryParse(get('audio.cacheMb')) ?? defaultAudioCacheMb,
+    audioCacheMbSteps,
+  );
   set audioCacheMb(int v) => set('audio.cacheMb', '$v');
 
   /// How many queue rows past the playing one are downloaded in
@@ -464,9 +519,39 @@ class SysConfig {
   set audioDownloadAhead(int v) =>
       set('audio.downloadAhead', '${v.clamp(1, maxAudioDownloadAhead)}');
 
-  /// Lyrics provider key (`LyricsSource.name`, defaults to LRCLIB).
-  String get lyricsSource => get('lyrics.source', 'lrclib');
-  set lyricsSource(String v) => set('lyrics.source', v);
+  /// How much is taken off the output, in dB, from one of
+  /// [attenuationDbSteps]. The volume slider still reads what the user
+  /// set; the trim is applied under it.
+  int get audioAttenuationDb {
+    final value = int.tryParse(get('audio.attenuationDb')) ?? 0;
+    return attenuationDbSteps.contains(value) ? value : 0;
+  }
+
+  set audioAttenuationDb(int v) => set('audio.attenuationDb', '$v');
+
+  /// Whether a track's own loudness is taken off before it plays, so a
+  /// loudly mastered song does not sit above a quiet one.
+  bool get loudnessNormalization => getBool('audio.normalize');
+  set loudnessNormalization(bool v) => setBool('audio.normalize', v);
+
+  /// Whether the next track is handed over inside the player, with no gap
+  /// between tracks at all. Off inserts [trackGapMs] of silence.
+  bool get seamlessPlayback => getBool('playback.seamless', true);
+  set seamlessPlayback(bool v) => setBool('playback.seamless', v);
+
+  /// Silence inserted at a track boundary when [seamlessPlayback] is off,
+  /// snapped to [trackGapSteps] so the slider always has a position.
+  int get trackGapMs => _nearestStep(
+    int.tryParse(get('playback.gapMs')) ?? defaultTrackGapMs,
+    trackGapSteps,
+  );
+  set trackGapMs(int v) => set('playback.gapMs', '$v');
+
+  /// Lyrics provider priority, highest first, as comma-separated
+  /// `LyricsSource.name` keys. A provider missing from the list is
+  /// switched off, and an empty list means the tab has nothing to show.
+  String get lyricsProviders => get('lyrics.providers', defaultLyricsProviders);
+  set lyricsProviders(String v) => set('lyrics.providers', v);
 
   /// Accessibility (a11y). All default to off so the app keeps its
   /// full-fidelity look until the user opts in.

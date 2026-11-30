@@ -248,6 +248,27 @@ Future<Uint8List> _compressBytes(Uint8List bytes) async {
 ///
 /// The sampling window is inset from the edges: border and vignette
 /// pixels would otherwise dominate the outer rows and columns.
+/// [coverBands] from compressed [bytes], for a worker isolate.
+List<(int, int, int)>? _coverBandsFromBytes(Uint8List bytes) {
+  final image = img.decodeImage(bytes);
+  if (image == null) return null;
+  return coverBands(image);
+}
+
+/// Decode [bytes], shrink to [width] and PNG-encode, for a worker isolate.
+Uint8List _renderBannerPng(Uint8List bytes, int width) {
+  final image = img.decodeImage(bytes);
+  if (image == null) return Uint8List(0);
+  final sized = image.width > width
+      ? img.copyResize(image, width: width)
+      : image;
+  try {
+    return Uint8List.fromList(img.encodePng(sized));
+  } catch (_) {
+    return Uint8List(0);
+  }
+}
+
 List<(int, int, int)>? coverBands(img.Image src) {
   if (src.width <= 0 || src.height <= 0) return null;
   const size = 48;
@@ -298,13 +319,18 @@ void _workerMain(List<dynamic> args) {
     final job = message as List<dynamic>;
     final SendPort replyTo = job[0] as SendPort;
     final Uint8List bytes = job[1] as Uint8List;
+    final extra = job.length > 2 ? job[2] : null;
     try {
       // Banner and image jobs share one decode (full frame, never
       // cropped or trimmed). Tile renders no longer produce a
       // separate file: the UI decodes directly from the cached
       // (compressed) source bytes.
-      final rendered = _decode(bytes);
-      replyTo.send(rendered);
+      final kind = extra is List && extra.isNotEmpty ? extra[0] : 'decode';
+      replyTo.send(switch (kind) {
+        'bands' => _coverBandsFromBytes(bytes),
+        'banner' => _renderBannerPng(bytes, extra[1] as int),
+        _ => _decode(bytes),
+      });
     } catch (_) {
       replyTo.send(null);
     }
@@ -329,7 +355,7 @@ class _ArtPool {
   ReceivePort? _announce;
   final List<Future<Isolate>> _isolates = [];
   final List<SendPort> _idle = [];
-  final List<(SendPort, Uint8List)> _jobs = [];
+  final List<(SendPort, Uint8List, List<dynamic>?)> _jobs = [];
 
   void _ensureStarted() {
     if (_announce != null) return;
@@ -347,15 +373,19 @@ class _ArtPool {
     while (_idle.isNotEmpty && _jobs.isNotEmpty) {
       final worker = _idle.removeLast();
       final job = _jobs.removeAt(0);
-      worker.send([job.$1, job.$2]);
+      worker.send([job.$1, job.$2, job.$3]);
     }
   }
 
-  /// Runs [bytes] through the pool's job kind, resolving to its reply.
-  Future<T?> run<T>(Uint8List bytes) {
+  /// Runs [bytes] through the pool, resolving to its reply.
+  ///
+  /// [extra] names the job kind (`'decode'` when absent, `'bands'` or
+  /// `'banner'`) and carries its arguments — the pool exists because a
+  /// second isolate per job is the cost this avoids.
+  Future<T?> run<T>(Uint8List bytes, {List<dynamic>? extra}) {
     _ensureStarted();
     final reply = ReceivePort();
-    _jobs.add((reply.sendPort, bytes));
+    _jobs.add((reply.sendPort, bytes, extra));
     _drain();
     return reply.first
         .timeout(const Duration(seconds: 30))
@@ -387,7 +417,8 @@ class ArtworkStore {
   }) : _dio = dio ?? newResilientClient(),
        _dirPath = cacheDirPath ?? '${cacheDir().path}/art2',
        _imagePool = _ArtPool(),
-       _bannerPool = _ArtPool() {
+       _bannerPool = _ArtPool(),
+       _renderPool = _ArtPool() {
     // Ensure directory exists - use sync for constructor, but this is fine
     // as it only happens once during initialization
     Directory(_dirPath).createSync(recursive: true);
@@ -422,12 +453,16 @@ class ArtworkStore {
   final _ArtPool _imagePool;
   final _ArtPool _bannerPool;
 
+  /// Bands and banner PNGs: jobs that come back as plain data, not pixels.
+  final _ArtPool _renderPool;
+
   /// Shuts down the HTTP client and the worker pools. In-flight jobs
   /// fail fast; call once at app/test teardown.
   void close() {
     _dio.close();
     _imagePool.dispose();
     _bannerPool.dispose();
+    _renderPool.dispose();
   }
 
   /// Deletes every cached artwork file (raw bytes and tile renders) so
@@ -507,17 +542,37 @@ class ArtworkStore {
   /// the moment a download finishes).
   Future<String?> _cachedPath(String stem, String legacy) async {
     final hit = _resolved[stem];
-    if (hit != null) return hit;
+    if (hit != null) {
+      unawaited(_touch(hit));
+      return hit;
+    }
     for (final path in _variants(stem, legacy)) {
       try {
         if (await File(path).exists()) {
           _resolved[stem] = path;
           _capResolved();
+          unawaited(_touch(path));
           return path;
         }
       } catch (_) {}
     }
     return null;
+  }
+
+  /// Marks a cover as just used, so the age-based [prune] keeps one that is
+  /// on screen: otherwise a file whose album has not been opened in a month
+  /// is deleted while its tile is visible and re-downloaded straight after.
+  ///
+  /// Only a file already halfway to [maxAge] is refreshed: this runs on
+  /// every cache hit, and rewriting the timestamp of every tile on every
+  /// paint costs a syscall and a disk write for nothing.
+  Future<void> _touch(String path) async {
+    try {
+      final file = File(path);
+      final age = DateTime.now().difference(await file.lastModified());
+      if (age < maxAge ~/ 2) return;
+      await file.setLastModified(DateTime.now());
+    } catch (_) {}
   }
 
   /// Reads the stored bytes for [stem] through the memoized probe.
@@ -540,7 +595,11 @@ class ArtworkStore {
   /// included) so one URL maps to exactly one file. Returns the path.
   Future<String> _store(String stem, String legacy, List<int> bytes) async {
     final path = '$stem${_extensionFor(bytes)}';
-    await _writeAtomicallyAsync(path, bytes);
+    if (!await _writeAtomicallyAsync(path, bytes)) {
+      // Keep the old file and its memo: pointing the store at a path that
+      // was never written re-downloads the cover on every render.
+      return _resolved[stem] ?? path;
+    }
     for (final variant in _variants(stem, legacy)) {
       if (variant == path) continue;
       try {
@@ -550,8 +609,19 @@ class ArtworkStore {
     }
     _resolved[stem] = path;
     _capResolved();
+    // The cap is a promise the settings screen makes; pruning only at
+    // startup let a long session grow past it until the next launch.
+    _storedSincePrune++;
+    if (_storedSincePrune >= _pruneEvery) {
+      _storedSincePrune = 0;
+      unawaited(prune());
+    }
     return path;
   }
+
+  /// New files since the last size/age pass; see [_store].
+  int _storedSincePrune = 0;
+  static const _pruneEvery = 64;
 
   /// Deletes cached artwork older than [maxAge], then trims the
   /// contents back under [maxBytes] by deleting the oldest files
@@ -658,19 +728,28 @@ class ArtworkStore {
   /// Asynchronously writes bytes to file atomically using temp file + rename.
   /// This prevents corruption if the write is interrupted.
   Future<bool> _writeAtomicallyAsync(String path, List<int> bytes) async {
+    final tmp =
+        '$path.tmp.${DateTime.now().microsecondsSinceEpoch}.${_tmpNonce()}';
     try {
-      final tmp =
-          '$path.tmp.${DateTime.now().microsecondsSinceEpoch}.${_tmpNonce()}';
       final file = File(tmp);
       await file.writeAsBytes(bytes, flush: true);
       await file.rename(path);
       return true;
     } catch (_) {
+      // A half-written temp on a full disk is what keeps it full, and
+      // nothing else ever deletes a fresh one.
+      try {
+        final file = File(tmp);
+        if (file.existsSync()) file.deleteSync();
+      } catch (_) {}
       return false;
     }
   }
 
-  Future<List<int>?> _tryDownload(String url) async {
+  Future<List<int>?> _tryDownload(String url) =>
+      _keyed('net:$url', () => _fetchBytes(url));
+
+  Future<List<int>?> _fetchBytes(String url) async {
     try {
       final effectiveUrl = url.startsWith('//') ? 'https:$url' : url;
       // Bounded like every other request: a stalled GET must fail
@@ -713,7 +792,22 @@ class ArtworkStore {
   /// caching on miss. Decode runs on a worker isolate; nothing decoded
   /// is retained. Uses async file operations to prevent UI thread
   /// blocking.
-  Future<img.Image?> image(String url) {
+  Future<img.Image?> image(String url) async {
+    final bytes = await coverBytes(url);
+    if (bytes == null) return null;
+    try {
+      return await _imagePool.run<img.Image>(bytes);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// The stored, compressed bytes of [url]'s cover, downloading on miss.
+  ///
+  /// Nothing is decoded here: callers that only need pixels off the UI
+  /// isolate (the palette bands) take the bytes and decode in a worker,
+  /// instead of materialising a multi-megabyte [img.Image] on the frame.
+  Future<Uint8List?> coverBytes(String url) {
     if (url.trim().isEmpty) return Future.value();
     if ((_failures[url] ?? 0) >= maxFailures) return Future.value();
     return _keyed('img:$url', () async {
@@ -730,12 +824,46 @@ class ArtworkStore {
         await _store(stem, legacy, compressed);
         bytes = compressed;
       }
-      try {
-        return await _imagePool.run<img.Image>(Uint8List.fromList(bytes));
-      } catch (_) {
-        return null;
-      }
+      return Uint8List.fromList(bytes);
     });
+  }
+
+  /// The cover's palette bands, computed on a worker isolate.
+  ///
+  /// The decode and the 48x48 box filter used to run on the caller, with
+  /// the whole decoded frame (4.6 MB for a 1080px cover) crossing back from
+  /// the decode pool: one dropped frame per new cover, exactly when the
+  /// artwork animates in.
+  Future<List<(int, int, int)>?> coverBandsOf(String url) async {
+    final bytes = await coverBytes(url);
+    if (bytes == null) return null;
+    try {
+      return await _renderPool.run<List<(int, int, int)>>(
+        bytes,
+        extra: const ['bands'],
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// The banner's palette bands, computed on a worker isolate.
+  ///
+  /// Same 5x5 grid as [coverBandsOf], but sampled from the full-size bytes
+  /// a page hero renders from ([sourceBytes]) instead of the square cover
+  /// crop: the artist page's accent then costs no second download of the
+  /// same artwork.
+  Future<List<(int, int, int)>?> sourceBandsOf(String url) async {
+    final bytes = await sourceBytes(url);
+    if (bytes == null) return null;
+    try {
+      return await _renderPool.run<List<(int, int, int)>>(
+        bytes,
+        extra: const ['bands'],
+      );
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Finished banner PNG bytes for [url] at display width, memoized:
@@ -754,13 +882,18 @@ class ArtworkStore {
       unawaited(_bannerPng.remove(_bannerPng.keys.first));
     }
     Future<Uint8List> build() async {
-      final image = await source(url);
-      if (image == null) return Uint8List(0);
-      final sized = image.width > width
-          ? img.copyResize(image, width: width)
-          : image;
+      final bytes = await sourceBytes(url);
+      if (bytes == null) return Uint8List(0);
+      // The resize and the PNG encode are the expensive half (a 1280px
+      // banner is millions of pixels through a Dart filter plus deflate),
+      // and they used to run on the isolate that draws the frame, inside
+      // the artist page's first build.
       try {
-        return Uint8List.fromList(img.encodePng(sized));
+        final png = await _renderPool.run<Uint8List>(
+          bytes,
+          extra: ['banner', width],
+        );
+        return png ?? Uint8List(0);
       } catch (_) {
         return Uint8List(0);
       }
@@ -773,11 +906,20 @@ class ArtworkStore {
 
   /// Original, uncropped banner image at served aspect ratio.
   /// Uses async file operations to prevent UI thread blocking.
-  Future<img.Image?> source(String url) {
-    if (url.trim().isEmpty) return Future.value();
-    if ((_sourceFailures[url] ?? 0) >= maxFailures) {
-      return Future.value();
+  Future<img.Image?> source(String url) async {
+    final bytes = await sourceBytes(url);
+    if (bytes == null) return null;
+    try {
+      return await _bannerPool.run<img.Image>(bytes);
+    } catch (_) {
+      return null;
     }
+  }
+
+  /// The stored, compressed bytes of [url]'s full-size banner.
+  Future<Uint8List?> sourceBytes(String url) {
+    if (url.trim().isEmpty) return Future.value();
+    if ((_sourceFailures[url] ?? 0) >= maxFailures) return Future.value();
     return _keyed('src:$url', () async {
       final stem = '${_stem(url)}.source';
       final legacy = '${stem}4.img'; // legacy: `{sha}.source4.img`
@@ -792,11 +934,7 @@ class ArtworkStore {
         await _store(stem, legacy, compressed);
         bytes = compressed;
       }
-      try {
-        return await _bannerPool.run<img.Image>(Uint8List.fromList(bytes));
-      } catch (_) {
-        return null;
-      }
+      return Uint8List.fromList(bytes);
     });
   }
 

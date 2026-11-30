@@ -22,6 +22,14 @@ import 'dart:math';
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
 
+/// Request option that marks a request as safe to send twice.
+///
+/// The retry interceptor re-fires reads on its own; a write is only ever
+/// re-sent when the caller sets this, which is its promise that a
+/// duplicate cannot be seen (an idempotent InnerTube read posted as
+/// POST, for instance). Nothing in the app opts in for a mutation.
+const retryIdempotentKey = 'nt_retry_idempotent';
+
 /// A fresh Dio with the app-wide HTTP semantics.
 Dio newHttpClient() => Dio(
   BaseOptions(validateStatus: (_) => true, responseType: ResponseType.plain),
@@ -98,12 +106,26 @@ class _RetryInterceptor extends Interceptor {
   /// Attempt counter carried on the request across re-fires.
   static const _attemptKey = 'nt_retry_attempt';
 
-  /// Re-fires currently in flight. A `DioException` that carries a
+  /// How deep the retry ladder may nest. A `DioException` that carries a
   /// *foreign* `RequestOptions` (some adapters synthesize their own)
   /// would otherwise restart the ladder from zero every time and storm
-  /// the network; this caps the nesting no matter what the request
-  /// options say, and bounds the work a burst of failures can schedule.
-  int _inflight = 0;
+  /// the network. The depth rides on the zone rather than on the options,
+  /// so it survives those foreign options — and, unlike a shared counter,
+  /// one request's retries cannot starve every other request's. The cap is
+  /// the policy's own budget, so a ladder that lost its attempt counter
+  /// still spends no more tries than a well-behaved one.
+  static const _depthKey = #ntRetryDepth;
+
+  /// Methods whose send has no further effect, so a re-fire is safe.
+  static const _replayableMethods = {'GET', 'HEAD', 'OPTIONS', 'TRACE'};
+
+  /// Whether [options] may be sent a second time without duplicating what
+  /// it does. A write that is re-fired after a timeout can create the
+  /// playlist twice or scrobble the same play twice, so only reads (and
+  /// callers that opted in) are retried.
+  static bool _replayable(RequestOptions options) =>
+      _replayableMethods.contains(options.method.toUpperCase()) ||
+      options.extra[retryIdempotentKey] == true;
 
   /// `429` (throttled) and `5xx` (server-side) are worth another try;
   /// no other status is.
@@ -132,6 +154,7 @@ class _RetryInterceptor extends Interceptor {
           handler.resolve,
           handler.reject,
           response.requestOptions,
+          depth: _depth,
           retryAfter: response.headers.value('retry-after'),
         );
     if (!retried) handler.next(response);
@@ -148,6 +171,7 @@ class _RetryInterceptor extends Interceptor {
           handler.resolve,
           handler.reject,
           err.requestOptions,
+          depth: _depth,
           retryAfter: err.response?.headers.value('retry-after'),
         );
     if (!retried) handler.next(err);
@@ -162,27 +186,36 @@ class _RetryInterceptor extends Interceptor {
     void Function(Response<dynamic>) resolve,
     void Function(DioException) reject,
     RequestOptions options, {
+    required int depth,
     String? retryAfter,
   }) async {
     final attempt = (options.extra[_attemptKey] as int?) ?? 0;
-    if (attempt + 1 >= _policy.maxAttempts ||
-        _inflight >= _policy.maxAttempts) {
+    if (!_replayable(options) ||
+        depth + 1 >= _policy.maxAttempts ||
+        attempt + 1 >= _policy.maxAttempts) {
       return false;
     }
     options.extra[_attemptKey] = attempt + 1;
-    _inflight++;
     try {
       await Future<void>.delayed(_backoff(attempt, retryAfter));
-      resolve(await _dio.fetch<dynamic>(options));
+      // The re-fire re-enters this interceptor with the depth carried on
+      // the zone, so a foreign `RequestOptions` cannot reset the ladder.
+      resolve(
+        await runZoned(
+          () => _dio.fetch<dynamic>(options),
+          zoneValues: {_depthKey: depth + 1},
+        ),
+      );
     } on DioException catch (e) {
       reject(e);
     } catch (e) {
       reject(DioException(requestOptions: options, error: e));
-    } finally {
-      _inflight--;
     }
     return true;
   }
+
+  /// Retry nesting of the request being handled right now.
+  int get _depth => (Zone.current[_depthKey] as int?) ?? 0;
 
   /// Exponential backoff with jitter, never shorter than a server
   /// `Retry-After` hint.

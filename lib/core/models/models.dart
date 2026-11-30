@@ -160,6 +160,25 @@ class Track {
     return best.url;
   }
 
+  /// Artwork for the OS media notification: the square cover when it is
+  /// close in size to the largest thumbnail, else the largest one.
+  ///
+  /// A row can carry a small square crop (60-120px) beside a full-size
+  /// frame (1080px); taking the square alone is what put a blurry image
+  /// in the notification for exactly those tracks. The system crops what
+  /// it is given, so a bigger non-square frame is the better trade.
+  String? get notificationArtwork {
+    Thumbnail? square;
+    Thumbnail? largest;
+    for (final t in thumbnails) {
+      if (largest == null || t.width >= largest.width) largest = t;
+      if (t.isSquare && (square == null || t.width >= square.width)) square = t;
+    }
+    if (square == null) return largest?.url;
+    if (largest == null) return square.url;
+    return largest.width >= square.width * 1.5 ? largest.url : square.url;
+  }
+
   /// Song display art: prefer a true 1:1 cover over a larger 16:9 video
   /// frame. Falls back to the largest available. Ties (including
   /// missing dimensions) go to the LAST square thumb for the same
@@ -764,9 +783,60 @@ class AccountPlaylist {
   final String ownerId;
 }
 
+/// One timed word of a lyric line.
+///
+/// [endMs] is -1 when the provider only stamps the start: the next word's
+/// start (or the line's end) then closes it.
+class LyricWord {
+  const LyricWord({
+    required this.startMs,
+    required this.endMs,
+    required this.text,
+  });
+
+  final int startMs;
+  final int endMs;
+  final String text;
+
+  /// End of the word, [fallbackMs] standing in when the provider never
+  /// said when it stops.
+  int endOr(int fallbackMs) => endMs >= startMs ? endMs : fallbackMs;
+}
+
 /// One synced lyric line.
 class LyricLine {
-  const LyricLine({required this.timeMs, required this.text});
+  const LyricLine({
+    required this.timeMs,
+    required this.text,
+    this.words = const [],
+    this.endMs = -1,
+    this.singer,
+    this.singerName,
+  });
+
   final int timeMs;
   final String text;
+
+  /// Provider's id for whoever sings this line — Apple's `ttm:agent`,
+  /// LyricsPlus' `element.singer`. Null on single-voice lyrics and on the
+  /// providers that do not attribute lines at all.
+  final String? singer;
+
+  /// What to call [singer], when the provider or the track's credits name
+  /// them. Apple frequently ships agents with no name, in which case this
+  /// is null and the view shows no attribution.
+  final String? singerName;
+
+  /// Word-level timing, empty when the provider is line-only.
+  ///
+  /// Concatenating every [LyricWord.text] reproduces [text] exactly: the
+  /// karaoke row and the plain row then lay out with the same metrics, so
+  /// a line never re-wraps when its words start lighting up.
+  final List<LyricWord> words;
+
+  /// When the line stops being sung, -1 when the provider does not say.
+  final int endMs;
+
+  /// True when the line can be drawn word by word.
+  bool get wordTimed => words.isNotEmpty;
 }

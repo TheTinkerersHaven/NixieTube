@@ -61,10 +61,7 @@ class DetailScreen extends StatelessWidget {
     }
     if (detail.error != null) {
       return Center(
-        child: ErrorBox(
-          message: detail.error!,
-          onRetry: state.reloadDetail,
-        ),
+        child: ErrorBox(message: detail.error!, onRetry: state.reloadDetail),
       );
     }
     Widget body;
@@ -73,7 +70,9 @@ class DetailScreen extends StatelessWidget {
     } else if (detail.album != null) {
       final album = detail.album!;
       body = AlbumPlaylistView(
-        title: album.title.isNotEmpty ? album.title : (target?.title ?? 'Album'),
+        title: album.title.isNotEmpty
+            ? album.title
+            : (target?.title ?? 'Album'),
         subtitle: album.subtitle.isNotEmpty
             ? album.subtitle
             : (target?.subtitle ?? ''),
@@ -90,7 +89,9 @@ class DetailScreen extends StatelessWidget {
       final pl = detail.playlist!;
       body = AlbumPlaylistView(
         title: pl.title.isNotEmpty ? pl.title : (target?.title ?? 'Playlist'),
-        subtitle: pl.subtitle.isNotEmpty ? pl.subtitle : (target?.subtitle ?? ''),
+        subtitle: pl.subtitle.isNotEmpty
+            ? pl.subtitle
+            : (target?.subtitle ?? ''),
         description: '',
         art: pl.artworkOr(target),
         owner: pl.author,

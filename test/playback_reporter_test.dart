@@ -9,7 +9,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/core/player/player_state.dart';
-import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/playback_reporter.dart';
 
 /// A beacon the reporter sent, as (videoId, state).
@@ -51,11 +50,7 @@ void main() {
       addTearDown(tube.close);
       final dir = Directory.systemTemp.createTempSync('nt-report-test');
       addTearDown(() => dir.deleteSync(recursive: true));
-      reporter = PlaybackReporter(
-        tube: tube,
-        config: SysConfig(configPath: '${dir.path}/config.properties'),
-        notify: () {},
-      );
+      reporter = PlaybackReporter(tube: tube, notify: () {});
     });
 
     test('the first track opens with a playing beacon', () async {

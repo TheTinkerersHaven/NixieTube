@@ -138,6 +138,10 @@ void main() {
     env.state.logoutCookie();
     expect(env.state.config.get('cookie'), isEmpty);
     env.state.player.dispose();
+    // Signing out starts the anonymous feed reload; its request never
+    // answers here, so let the 60 s timeout retire the timer the pending-
+    // timer check would otherwise trip on.
+    await tester.pump(const Duration(seconds: 61));
     await tester.pump();
   });
 

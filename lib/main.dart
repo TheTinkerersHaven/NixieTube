@@ -17,6 +17,7 @@ import 'core/player/audio_cache.dart';
 import 'core/player/just_audio_player_engine.dart';
 import 'core/player/player_controller.dart';
 import 'core/player/stream_proxy.dart';
+import 'sys/app_icon.dart';
 import 'sys/discord.dart';
 import 'sys/discord_sdk_mobile.dart';
 import 'sys/lastfm.dart';
@@ -80,6 +81,9 @@ void main(List<String> args) async {
   // bar colours live in the root AnnotatedRegion (ui/app.dart), which
   // survives MaterialApp/AppBar re-applying the default styles.
   if (supportsBackgroundAudio(platform)) {
+    // The notification's fallback artwork is a file: the OS loads it
+    // itself, and a Flutter asset is not reachable from there.
+    unawaited(cacheNotificationLogo());
     await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
   }
   // Mobile apps have no writable HOME/XDG dirs: resolve the sandbox
@@ -99,6 +103,7 @@ void main(List<String> args) async {
   final streamResolver = StreamResolver(
     auth: tube.auth,
     authProvider: () => tube.auth,
+    quality: () => config.audioQuality,
   );
   // The first play otherwise pays for the YouTube homepage read that
   // yields the visitor id; fetching it while the app starts hides that
@@ -109,29 +114,28 @@ void main(List<String> args) async {
   // connection that dies mid-queue only costs the track already playing.
   // The cache resolves its own raw URL (unproxied, fresh visitor) instead
   // of reusing the playback one, whose byte budget the play is spending.
+  // A manifest is not a track: caching one would serve its playlist text as
+  // audio/mp4 for that video id forever after, so only progressive URLs are
+  // handed to the cache and to the proxy's re-resolve.
+  Future<String?> freshRawUrl(String videoId) async {
+    final stream = await streamResolver.resolve(
+      videoId,
+      proxy: false,
+      force: true,
+    );
+    if (stream == null || stream.codec == 'hls') return null;
+    return stream.url;
+  }
+
   final audioCache = AudioCache(
-    resolveUrl: (videoId) async {
-      final stream = await streamResolver.resolve(
-        videoId,
-        proxy: false,
-        force: true,
-      );
-      return stream?.url;
-    },
+    resolveUrl: freshRawUrl,
     isEnabled: () => config.audioCacheEnabled,
     maxBytes: () => config.audioCacheMb * 1024 * 1024,
   );
   StreamProxy.instance.cache = audioCache;
   // When the media edge's per-URL budget runs out mid-stream, the
   // loopback proxy asks for a fresh raw URL for the same video.
-  StreamProxy.instance.resolveFresh = (videoId) async {
-    final stream = await streamResolver.resolve(
-      videoId,
-      proxy: false,
-      force: true,
-    );
-    return stream?.url;
-  };
+  StreamProxy.instance.resolveFresh = freshRawUrl;
   final player = PlayerController(
     engine: JustAudioPlayerEngine(),
     tube: tube,
@@ -141,6 +145,10 @@ void main(List<String> args) async {
     createEngine: JustAudioPlayerEngine.new,
     downloadTrack: audioCache.download,
     downloadAhead: () => config.audioDownloadAhead,
+    seamlessPlayback: () => config.seamlessPlayback,
+    trackGapMs: () => config.trackGapMs,
+    attenuationDb: () => config.audioAttenuationDb.toDouble(),
+    normalizeLoudness: () => config.loudnessNormalization,
   );
   // Phones suspend a backgrounded app, so playback has to be attached to
   // an OS media session (a foreground service on Android, the audio
@@ -214,6 +222,14 @@ void main(List<String> args) async {
   Future<void> quitApp() async {
     await sleepInhibit.dispose();
     await StreamProxy.instance.close();
+    streamResolver.close();
+    // Covers resolved in the last couple of seconds are still waiting on
+    // their debounce: close() only schedules the write, and exit() would
+    // drop it.
+    await tube.flushSquareCovers().timeout(
+      const Duration(seconds: 2),
+      onTimeout: () {},
+    );
     await player.flushSession().timeout(
       const Duration(seconds: 2),
       onTimeout: () {},
@@ -222,8 +238,14 @@ void main(List<String> args) async {
       await discord.shutdown().timeout(const Duration(seconds: 2));
     } catch (_) {}
     // Queued cache writes (recents, play counts, enrichment) are flushed
-    // in a microtask; exit() would drop them.
+    // in a microtask; exit() would drop them. Credential writes are queued
+    // on the secret store the same way, and a keyring that is slow to
+    // answer used to lose the cookies written just before quitting.
     state.flushCaches();
+    await config.flushCredentials().timeout(
+      const Duration(seconds: 2),
+      onTimeout: () {},
+    );
     exit(0);
   }
 
@@ -436,6 +458,15 @@ class _ThemedMaterialAppState extends State<_ThemedMaterialApp> {
         context.read<AppState>().config.themeSystemPrimary = live;
       }
     }
+    // The launcher icon follows the same platform accent (an alias per hue
+    // bucket; see sys/app_icon.dart). The remembered value covers the first
+    // frames of a cold start, before the async fetch lands.
+    unawaited(
+      syncLauncherIcon(
+        darkDynamic?.primary ??
+            (rememberedSystem == null ? null : Color(rememberedSystem)),
+      ),
+    );
     final theme = buildTheme(
       highContrast: highContrast,
       scheme: _publishScheme(

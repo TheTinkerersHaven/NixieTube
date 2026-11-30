@@ -4,6 +4,7 @@
 // or 4 minutes, tracks over 30 seconds). The token lives in the platform
 // secret store via [SysConfig].
 
+import 'dart:async';
 import 'dart:convert' show jsonEncode;
 
 import 'package:dio/dio.dart';
@@ -17,8 +18,10 @@ import 'lastfm.dart'
         ScrobbleProgress,
         cleanScrobbleTitle,
         lastfmArtistName,
+        maxScrobbleAttempts,
         minScrobbleDurationSec,
         scrobbleCapSec,
+        scrobbleRetryDelayMs,
         seekBackToleranceMs;
 import 'sys_config.dart' show SysConfig;
 import 'version.dart' show appVersion;
@@ -75,22 +78,78 @@ class ListenBrainzService extends ChangeNotifier {
 
   /// Watches one player emission: now-playing on each new track, one
   /// scrobble per play once the standard threshold passes.
-  Future<void> update(PlayerState s) => _handleState(s, _progress);
+  /// The newest emission waiting to be handled; see the Last.fm service for
+  /// why only the latest is kept.
+  PlayerState? _pending;
+
+  /// Set while [_drain] runs: every emission arriving meanwhile shares it, so
+  /// two emissions can never both send the same play.
+  Completer<void>? _drain;
+
+  Future<void> update(PlayerState s) {
+    _pending = s;
+    final running = _drain;
+    if (running != null) return running.future;
+    final completer = Completer<void>();
+    _drain = completer;
+    unawaited(_drainStates(completer));
+    return completer.future;
+  }
+
+  Future<void> _drainStates(Completer<void> completer) async {
+    try {
+      while (true) {
+        final next = _pending;
+        if (next == null) return;
+        _pending = null;
+        try {
+          await _handleState(next, _progress);
+        } catch (_) {
+          // One failed emission must not stall the ones behind it.
+        }
+      }
+    } finally {
+      if (identical(_drain, completer)) _drain = null;
+      if (!completer.isCompleted) completer.complete();
+    }
+  }
 
   Future<void> _handleState(PlayerState s, ScrobbleProgress progress) async {
     final track = s.current;
     final videoId = track?.videoId;
+    final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     if (videoId == null || videoId != progress.videoId) {
-      progress.videoId = videoId;
-      progress.startEpochSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-      progress.lastPositionMs = 0;
-      progress.scrobbled = false;
-      if (videoId != null && track != null && ready()) {
+      progress.restart(videoId, nowSec);
+      // A restored session emits its track paused: announcing it would show
+      // "now playing" for a song the user never started.
+      if (videoId != null && track != null && ready() && s.playing) {
+        progress.announced = true;
         await _submit('playing_now', [_metadata(track)]);
       }
       return;
     }
-    if (track != null && ready() && !progress.scrobbled) {
+    if (track == null) {
+      progress.lastPositionMs = s.positionMs;
+      return;
+    }
+    // A restarted track is a new play even after the previous one was
+    // submitted, so this runs before the submitted latch.
+    if (s.positionMs < progress.lastPositionMs - seekBackToleranceMs) {
+      progress.restart(videoId, nowSec);
+      if (ready() && s.playing) {
+        progress.announced = true;
+        await _submit('playing_now', [_metadata(track)]);
+      }
+      progress.lastPositionMs = s.positionMs;
+      return;
+    }
+    // The restored session came in paused, so its announcement waits for
+    // the first audible emission here.
+    if (ready() && s.playing && !progress.announced) {
+      progress.announced = true;
+      await _submit('playing_now', [_metadata(track)]);
+    }
+    if (ready() && !progress.scrobbled) {
       await _handleProgress(s, track, progress);
     }
     progress.lastPositionMs = s.positionMs;
@@ -101,14 +160,6 @@ class ListenBrainzService extends ChangeNotifier {
     Track track,
     ScrobbleProgress progress,
   ) async {
-    if (s.positionMs < progress.lastPositionMs - seekBackToleranceMs) {
-      progress.startEpochSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-      progress.scrobbled = false;
-      if (s.playing) {
-        await _submit('playing_now', [_metadata(track)]);
-      }
-      return;
-    }
     var durationSec = track.durationSec;
     if (durationSec <= 0) {
       final fromState = s.durationMs ~/ 1000;
@@ -120,11 +171,18 @@ class ListenBrainzService extends ChangeNotifier {
     final thresholdMs = half < scrobbleCapSec * 1000
         ? half
         : scrobbleCapSec * 1000;
-    if (s.playing && s.positionMs >= thresholdMs) {
-      progress.scrobbled = await _submit('single', [
-        _metadata(track, listenedAtSec: progress.startEpochSec),
-      ]);
+    if (!s.playing || s.positionMs < thresholdMs) return;
+    if (progress.failures >= maxScrobbleAttempts) return;
+    if (s.positionMs < progress.retryAtMs) return;
+    final ok = await _submit('single', [
+      _metadata(track, listenedAtSec: progress.startEpochSec),
+    ]);
+    if (ok) {
+      progress.scrobbled = true;
+      return;
     }
+    progress.failures++;
+    progress.retryAtMs = s.positionMs + scrobbleRetryDelayMs;
   }
 
   /// Submits one listen (now-playing or scrobble) and reports success.

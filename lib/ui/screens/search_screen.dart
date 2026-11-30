@@ -3,6 +3,7 @@
 
 import 'dart:async' show Timer, unawaited;
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:provider/provider.dart';
@@ -29,43 +30,156 @@ class SearchScreen extends StatefulWidget {
 class _SearchScreenState extends State<SearchScreen> {
   final TextEditingController _controller = TextEditingController();
   final FocusNode _focus = FocusNode();
+
+  /// Anchors the suggestion dropdown to the field, whatever its height.
+  final LayerLink _fieldLink = LayerLink();
+  final ScrollController _suggestionsScroll = ScrollController();
+
+  /// Height of one suggestion row; the dropdown highlights and scrolls by it.
+  static const double _suggestionExtent = 48.0;
+
   String _filter = 'All';
   String _lastQuery = '';
   Timer? _suggestTimer;
+
+  /// Whether the dropdown may show: true while the user is typing, false
+  /// once they submit, pick a row or clear the field.
+  bool _suggestOpen = false;
+
+  /// Highlighted row, -1 for none (the arrows and Enter move it).
+  int _highlight = -1;
   (String, Brightness)? _bestMatchColorSchemeKey;
   Future<ColorScheme?>? _bestMatchColorSchemeFuture;
 
   @override
   void initState() {
     super.initState();
+    // The arrows belong to the dropdown while it is open: the field would
+    // otherwise just read them as caret movement.
+    _focus.onKeyEvent = _onFieldKey;
   }
 
   @override
   void dispose() {
     _suggestTimer?.cancel();
+    _focus.onKeyEvent = null;
+    _suggestionsScroll.dispose();
     _controller.dispose();
     _focus.dispose();
     super.dispose();
   }
+
+  /// The suggestions currently offered, latest answer from the backend.
+  List<String> _liveSuggestions() => context.read<AppState>().searchSuggestions;
 
   /// Debounced autocomplete: while typing, ask InnerTube for
   /// suggestions (what YTM shows under the search box).
   void _onQueryChanged(AppState state, String text) {
     _suggestTimer?.cancel();
     final q = text.trim();
+    _highlight = -1;
     if (q.isEmpty) {
       state.clearSearchSuggestions();
+      _setSuggestOpen(false);
       return;
     }
+    // Typing reopens the dropdown even with results on screen: the two are
+    // independent, and the dropdown is the way to refine the query.
+    _setSuggestOpen(true);
     _suggestTimer = Timer(const Duration(milliseconds: 250), () {
       unawaited(state.fetchSearchSuggestions(q));
+    });
+  }
+
+  void _setSuggestOpen(bool open) {
+    if (_suggestOpen == open) return;
+    setState(() {
+      _suggestOpen = open;
+      if (!open) _highlight = -1;
     });
   }
 
   void _submit(AppState state) {
     final q = _controller.text.trim();
     if (q.isEmpty) return;
+    _suggestTimer?.cancel();
+    _setSuggestOpen(false);
+    // A search is the end of typing: the keyboard goes away with it, so a
+    // back gesture afterwards belongs to the app (closing Now Playing, or
+    // stepping back a page) instead of being eaten by the text field.
+    _focus.unfocus();
     unawaited(state.searchFor(q));
+  }
+
+  /// Runs a suggestion: it becomes the query, the dropdown closes and the
+  /// field gives up focus.
+  void _applySuggestion(AppState state, String suggestion) {
+    _suggestTimer?.cancel();
+    _controller.value = TextEditingValue(
+      text: suggestion,
+      selection: TextSelection.collapsed(offset: suggestion.length),
+    );
+    _focus.unfocus();
+    _setSuggestOpen(false);
+    unawaited(state.searchFor(suggestion.trim()));
+  }
+
+  /// Clears the field and whatever the screen is showing.
+  void _clearAll(AppState state) {
+    _suggestTimer?.cancel();
+    _controller.clear();
+    _setSuggestOpen(false);
+    state.clearSearch();
+    state.clearSearchSuggestions();
+  }
+
+  /// Arrow keys walk the dropdown, Enter takes the highlighted row, Escape
+  /// closes it. Anything else is the field's.
+  KeyEventResult _onFieldKey(FocusNode node, KeyEvent event) {
+    if (!_suggestOpen) return KeyEventResult.ignored;
+    final suggestions = _liveSuggestions();
+    if (suggestions.isEmpty) return KeyEventResult.ignored;
+    if (event is KeyUpEvent) return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.arrowDown) {
+      _moveHighlight(1, suggestions.length);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.arrowUp) {
+      _moveHighlight(-1, suggestions.length);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.escape) {
+      _setSuggestOpen(false);
+      return KeyEventResult.handled;
+    }
+    if (key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.numpadEnter) {
+      if (_highlight >= 0 && _highlight < suggestions.length) {
+        _applySuggestion(context.read<AppState>(), suggestions[_highlight]);
+        return KeyEventResult.handled;
+      }
+    }
+    return KeyEventResult.ignored;
+  }
+
+  void _moveHighlight(int delta, int length) {
+    setState(() {
+      final next = _highlight + delta;
+      _highlight = next < 0 ? 0 : (next >= length ? length - 1 : next);
+    });
+    if (!_suggestionsScroll.hasClients) return;
+    final target = (_highlight * _suggestionExtent).clamp(
+      0.0,
+      _suggestionsScroll.position.maxScrollExtent,
+    );
+    unawaited(
+      _suggestionsScroll.animateTo(
+        target,
+        duration: const Duration(milliseconds: 120),
+        curve: Curves.easeOut,
+      ),
+    );
   }
 
   @override
@@ -90,57 +204,158 @@ class _SearchScreenState extends State<SearchScreen> {
         );
       }
     }
-    return Column(
-      children: [
-        Padding(
-          // The top inset keeps the field below the transparent status
-          // bar; the scaffold colour fills the area behind it.
-          padding: EdgeInsets.only(
-            left: screenPadding,
-            top: screenPadding + MediaQuery.viewPaddingOf(context).top,
-            right: screenPadding,
-            bottom: screenPadding,
-          ),
-          child: TextField(
-            controller: _controller,
-            focusNode: _focus,
-            decoration: InputDecoration(
-              labelText: 'Search songs, releases, artists',
-              prefixIcon: const Icon(Icons.search_rounded),
-              suffixIcon: ValueListenableBuilder<TextEditingValue>(
-                valueListenable: _controller,
-                builder: (context, value, _) => value.text.isEmpty
-                    ? const SizedBox.shrink()
-                    : IconButton(
-                        icon: const Icon(Icons.close_rounded),
-                        tooltip: 'Clear search',
-                        onPressed: () {
-                          _controller.clear();
-                          state.clearSearch();
-                          _focus.requestFocus();
-                        },
-                      ),
-              ),
-              border: const OutlineInputBorder(),
-            ),
-            textInputAction: TextInputAction.search,
-            onChanged: (v) => _onQueryChanged(state, v),
-            onSubmitted: (_) => _submit(state),
-          ),
+    final suggestions = context.select<AppState, List<String>>(
+      (s) => s.searchSuggestions,
+    );
+    final field = TextField(
+      controller: _controller,
+      focusNode: _focus,
+      decoration: InputDecoration(
+        labelText: 'Search songs, releases, artists',
+        prefixIcon: const Icon(Icons.search_rounded),
+        suffixIcon: ValueListenableBuilder<TextEditingValue>(
+          valueListenable: _controller,
+          builder: (context, value, _) {
+            // Results outlive the text: the field can be emptied while a
+            // search is still on screen, and the way to drop them has to
+            // stay within reach for both.
+            final hasResults = search.query.isNotEmpty;
+            if (value.text.isEmpty && !hasResults) {
+              return const SizedBox.shrink();
+            }
+            return IconButton(
+              icon: const Icon(Icons.close_rounded),
+              tooltip: 'Clear search',
+              onPressed: () {
+                _clearAll(state);
+                // Desktop keeps the caret where it was; on a phone asking
+                // for focus would bring the keyboard straight back.
+                if (!isCompactLayout(context)) _focus.requestFocus();
+              },
+            );
+          },
         ),
-        if (search.query.isNotEmpty) _filters(context, state),
-        if (search.loading)
-          const Padding(
-            padding: EdgeInsets.all(screenPadding),
-            child: M3ELoadingIndicator(),
+        border: const OutlineInputBorder(),
+      ),
+      textInputAction: TextInputAction.search,
+      onChanged: (v) => _onQueryChanged(state, v),
+      onSubmitted: (_) => _submit(state),
+    );
+
+    final showSuggestions = _suggestOpen && suggestions.isNotEmpty;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final dropdownWidth = constraints.maxWidth - screenPadding * 2;
+        return TapRegion(
+          // Tapping the results (or anywhere else) puts the dropdown away
+          // without swallowing the tap it was aimed at.
+          onTapOutside: (_) => _setSuggestOpen(false),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              Column(
+                children: [
+                  Padding(
+                    // The top inset keeps the field below the transparent
+                    // status bar; the scaffold colour fills the area behind.
+                    padding: EdgeInsets.only(
+                      left: screenPadding,
+                      top:
+                          screenPadding + MediaQuery.viewPaddingOf(context).top,
+                      right: screenPadding,
+                      bottom: screenPadding,
+                    ),
+                    child: CompositedTransformTarget(
+                      link: _fieldLink,
+                      child: field,
+                    ),
+                  ),
+                  if (search.query.isNotEmpty) _filters(context, state),
+                  if (search.loading)
+                    const Padding(
+                      padding: EdgeInsets.all(screenPadding),
+                      child: M3ELoadingIndicator(),
+                    ),
+                  if (search.error != null)
+                    ErrorBox(
+                      message: search.error!,
+                      onRetry: () => state.searchFor(search.query),
+                    ),
+                  Expanded(child: _body(context, state)),
+                ],
+              ),
+              // The dropdown hangs off the field, over whatever the page is
+              // showing: the results stay where they are and the suggestions
+              // are still one keystroke away while refining the query.
+              if (showSuggestions)
+                Positioned.fill(
+                  child: CompositedTransformFollower(
+                    link: _fieldLink,
+                    showWhenUnlinked: false,
+                    targetAnchor: Alignment.bottomLeft,
+                    followerAnchor: Alignment.topLeft,
+                    offset: const Offset(0, 6),
+                    child: Align(
+                      alignment: Alignment.topLeft,
+                      child: SizedBox(
+                        width: dropdownWidth,
+                        child: _suggestionDropdown(context, state, suggestions),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
           ),
-        if (search.error != null)
-          ErrorBox(
-            message: search.error!,
-            onRetry: () => state.searchFor(search.query),
-          ),
-        Expanded(child: _body(context, state)),
-      ],
+        );
+      },
+    );
+  }
+
+  /// The autocomplete list itself: one tappable row per suggestion, the
+  /// keyboard-highlighted one tinted and scrolled into view.
+  Widget _suggestionDropdown(
+    BuildContext context,
+    AppState state,
+    List<String> suggestions,
+  ) {
+    final scheme = Theme.of(context).colorScheme;
+    return Material(
+      key: const ValueKey('search-suggestions'),
+      elevation: 8,
+      color: scheme.surfaceContainerHigh,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.4)),
+      ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxHeight: 320),
+        child: ListView.builder(
+          controller: _suggestionsScroll,
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          itemExtent: _suggestionExtent,
+          itemCount: suggestions.length,
+          itemBuilder: (context, i) {
+            final suggestion = suggestions[i];
+            return ListTile(
+              dense: true,
+              selected: i == _highlight,
+              selectedTileColor: scheme.primary.withValues(alpha: 0.12),
+              leading: Icon(
+                Icons.search_rounded,
+                size: 20,
+                color: scheme.onSurfaceVariant,
+              ),
+              title: Text(
+                suggestion,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              onTap: () => _applySuggestion(state, suggestion),
+            );
+          },
+        ),
+      ),
     );
   }
 
@@ -184,7 +399,7 @@ class _SearchScreenState extends State<SearchScreen> {
   Widget _body(BuildContext context, AppState state) {
     final search = state.search;
     if (search.query.isEmpty) {
-      return _suggestions(context, state);
+      return _emptyBody(context, state);
     }
     final sections = search.sections;
     final keys = sections.keys
@@ -548,28 +763,13 @@ class _SearchScreenState extends State<SearchScreen> {
     );
   }
 
-  Widget _suggestions(BuildContext context, AppState state) {
-    final live = context.select<AppState, List<String>>(
-      (s) => s.searchSuggestions,
-    );
+  /// Nothing searched yet: a hint above the recent queries. Live
+  /// suggestions live in the dropdown, not here.
+  Widget _emptyBody(BuildContext context, AppState state) {
     final typing = _controller.text.trim().isNotEmpty;
     return screenList(
       children: [
-        // While typing, show InnerTube's live autocomplete above history.
-        if (typing && live.isNotEmpty) ...[
-          for (final s in live)
-            ListTile(
-              contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-              leading: const Icon(Icons.search_rounded),
-              title: Text(s, maxLines: 1, overflow: TextOverflow.ellipsis),
-              onTap: () {
-                _controller.text = s;
-                _submit(state);
-              },
-            ),
-          const SizedBox(height: 16),
-        ] else if (!typing)
-          const Text('Try searching for songs, artists or albums.'),
+        if (!typing) const Text('Try searching for songs, artists or albums.'),
         const SizedBox(height: 16),
         _recentSearches(context, state),
       ],
@@ -614,6 +814,9 @@ class _SearchScreenState extends State<SearchScreen> {
             ),
             onTap: () {
               _controller.text = q;
+              _suggestTimer?.cancel();
+              _focus.unfocus();
+              _setSuggestOpen(false);
               unawaited(state.searchFor(q));
             },
           ),

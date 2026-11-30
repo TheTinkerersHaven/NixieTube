@@ -74,17 +74,15 @@ void main() {
     expect(find.byIcon(Icons.chevron_right_rounded), findsNothing);
   });
 
-  testWidgets('a tap on the segment surface opens the category',
-      (tester) async {
+  testWidgets('a tap on the segment surface opens the category', (
+    tester,
+  ) async {
     await pumpIndex(tester);
 
     // The row's own padding used to be outside the hit area: aim there,
     // a few pixels inside the segment's right edge.
     final segment = find
-        .ancestor(
-          of: find.text('Playback'),
-          matching: find.byType(InkWell),
-        )
+        .ancestor(of: find.text('Playback'), matching: find.byType(InkWell))
         .first;
     final rect = tester.getRect(segment);
     await tester.tapAt(Offset(rect.right - 6, rect.center.dy));
@@ -96,9 +94,7 @@ void main() {
   testWidgets('the whole list is one segmented group', (tester) async {
     await pumpIndex(tester);
 
-    final list = tester.widget<M3ESegmentedList>(
-      find.byType(M3ESegmentedList),
-    );
+    final list = tester.widget<M3ESegmentedList>(find.byType(M3ESegmentedList));
     expect(list.onTap, isNotNull);
     expect(list.itemCount, greaterThan(3));
   });

@@ -261,9 +261,7 @@ void main() {
     expect(ctrl.offset, greaterThan(0));
   });
 
-  testWidgets('switching tabs keeps the lyrics scroll position', (
-    tester,
-  ) async {
+  testWidgets('opening the lyrics centres the line being sung', (tester) async {
     final dir = Directory.systemTemp.createTempSync('nt-lyrics-tabs');
     addTearDown(() => dir.deleteSync(recursive: true));
     final tube = InnerTube();
@@ -286,15 +284,8 @@ void main() {
       for (var i = 0; i < 30; i++)
         LyricLine(timeMs: i * 60000, text: 'line $i'),
     ];
-    // Mirrors the Now Playing tab strip: the controller and the
-    // remembered offset live above the pages, so they survive the page
-    // disposal a tab switch causes.
     final ctrl = ScrollController();
     addTearDown(ctrl.dispose);
-    var offset = 0.0;
-    ctrl.addListener(() {
-      if (ctrl.hasClients) offset = ctrl.offset;
-    });
     late TabController tabs;
     await tester.pumpWidget(
       ChangeNotifierProvider.value(
@@ -313,10 +304,11 @@ void main() {
                       LyricsList(
                         ctrl: ctrl,
                         lyrics: lines,
-                        positionMs: 0,
+                        // Midway through the song: the line being sung is
+                        // nowhere near the top of the list.
+                        positionMs: 15 * 60000,
                         state: state,
                         visibleTabIndex: 1,
-                        restoreOffset: () => offset,
                       ),
                       const SizedBox.shrink(),
                     ],
@@ -329,20 +321,25 @@ void main() {
       ),
     );
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
 
-    // Scroll the lyrics by hand.
-    ctrl.jumpTo(400);
+    // The list opens on the line being sung, not at the top of the song.
+    final opened = ctrl.offset;
+
+    // Scroll somewhere else by hand…
+    ctrl.jumpTo(0);
     await tester.pump();
-    expect(offset, greaterThan(0));
 
-    // Away and back: the list must not jump.
+    // …and coming back to the tab puts the active line on screen again
+    // rather than leaving the list where it was left.
     tabs.animateTo(0);
     await tester.pumpAndSettle();
     tabs.animateTo(1);
     await tester.pumpAndSettle();
     await tester.pump(const Duration(milliseconds: 400));
 
-    expect(ctrl.offset, closeTo(400, 1));
+    expect(ctrl.offset, greaterThan(0));
+    expect(ctrl.offset, closeTo(opened, 1));
   });
 
   testWidgets('a row keeps its height when it becomes the active line', (

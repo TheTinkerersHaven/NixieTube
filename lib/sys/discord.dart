@@ -264,6 +264,13 @@ class DiscordPresence extends DiscordPresenceBase {
   Timer? _retryTimer;
   PlayerState? _last;
 
+  /// Set by [dispose]: a retry already in flight can still land after the
+  /// notifier is gone, and notifying a disposed [ChangeNotifier] throws.
+  bool _disposed = false;
+
+  /// Handshake attempts in this run, so only the first is immediate.
+  int _connectAttempts = 0;
+
   /// Whether a link has ever come up, which is what makes a later retry
   /// obey [reconnectInterval] instead of [retryInterval].
   bool _linkedOnce = false;
@@ -302,6 +309,7 @@ class DiscordPresence extends DiscordPresenceBase {
   bool get _connected => _initialized && _rpc.isConnected;
 
   void _setStatus(String value) {
+    if (_disposed) return;
     if (_status != value) {
       _status = value;
       notifyListeners();
@@ -315,6 +323,8 @@ class DiscordPresence extends DiscordPresenceBase {
     if (_appId == value) return;
     _appId = value;
     _forgetPresence();
+    _connectAttempts = 0;
+    _retryDelay = Duration.zero;
     if (_enabled) {
       unawaited(shutdown());
     }
@@ -342,9 +352,17 @@ class DiscordPresence extends DiscordPresenceBase {
       unawaited(shutdown());
     } else {
       _setStatus('idle');
-      _armRetry();
+      // Turning the presence back on means "connect now": without this the
+      // counter that keeps the steady-state reconnects on the timer also
+      // held this first attempt back, by up to the reconnect interval.
+      _connectAttempts = 0;
+      _retryDelay = Duration.zero;
       final last = _last;
-      if (last != null) unawaited(update(last));
+      if (last != null) {
+        unawaited(update(last));
+      } else {
+        _armRetry();
+      }
     }
     notifyListeners();
   }
@@ -373,13 +391,6 @@ class DiscordPresence extends DiscordPresenceBase {
     final last = _last;
     if (_enabled && last != null) unawaited(update(last));
     notifyListeners();
-  }
-
-  /// Forgets the pushed presence: content and position bookkeeping,
-  /// so the next update re-sends even when nothing changed and the
-  /// resync cadence starts from a clean slate (used after reconnects).
-  void invalidate() {
-    _forgetPresence();
   }
 
   void _forgetPresence() {
@@ -435,6 +446,7 @@ class DiscordPresence extends DiscordPresenceBase {
   /// whether the link is usable; failures have already been folded into
   /// [status] for the settings row.
   Future<bool> _ensureConnected() async {
+    if (!_connected) _connectAttempts++;
     try {
       await _ensureInitialized();
     } catch (_) {
@@ -467,9 +479,37 @@ class DiscordPresence extends DiscordPresenceBase {
   }
 
   /// Pushes presence for [s], clearing when there is no track.
+  ///
+  /// When the link is down this only remembers the state and lets the
+  /// retry timer reconnect: the player emits twice a second, and each of
+  /// those used to run the whole handshake — forty unix-socket probes per
+  /// seconds' worth of emissions against a Discord that is not running.
   @override
   Future<void> update(PlayerState s) async {
+    if (_disposed) return;
     _last = s;
+    if (!_enabled) {
+      _cancelRetry();
+      final idle = _supported ? 'disabled' : discordUnsupportedStatus;
+      if (_status != idle) _setStatus(idle);
+      return;
+    }
+    if (!_connected) {
+      if (_connectAttempts == 0) {
+        // The first attempt is awaited: a caller that just handed over a
+        // state sees whether the presence came up, and the handshake does
+        // not race the next emission.
+        await _retryTick();
+      } else {
+        _armRetry();
+      }
+      return;
+    }
+    await _push(s);
+  }
+
+  /// Pushes the presence for [s]; the link is up.
+  Future<void> _push(PlayerState s) async {
     if (!_enabled) {
       _cancelRetry();
       final idle = _supported ? 'disabled' : discordUnsupportedStatus;
@@ -545,6 +585,7 @@ class DiscordPresence extends DiscordPresenceBase {
   /// that finds the link up does nothing, so a healthy session pays only
   /// a timer wake-up.
   void _armRetry() {
+    if (_disposed) return;
     if (_retryDelay == Duration.zero) _retryDelay = _retryFloor;
     if (_retryTimer != null) return;
     _retryTimer = Timer(_retryDelay, () {
@@ -566,7 +607,7 @@ class DiscordPresence extends DiscordPresenceBase {
   /// mid-restart.
   Future<void> _retryTick() async {
     await _retry();
-    if (!_enabled) return;
+    if (_disposed || !_enabled) return;
     if (_connected) {
       _retryDelay = _retryFloor;
       _armRetry();
@@ -587,11 +628,12 @@ class DiscordPresence extends DiscordPresenceBase {
     if (_connected) return;
     final last = _last;
     if (last == null) return;
+    if (!await _ensureConnected()) return;
     // Preserve pause timing across reconnects: a flaky link must not
     // reset the 15-minute hide clock. Only the push bookkeeping is
     // forgotten so the fresh link re-renders the activity.
     _resetPushBookkeeping();
-    await update(last);
+    await _push(last);
   }
 
   /// Tears down the IPC connection. State is settled synchronously (so
@@ -626,6 +668,7 @@ class DiscordPresence extends DiscordPresenceBase {
 
   @override
   void dispose() {
+    _disposed = true;
     _cancelRetry();
     unawaited(shutdown());
     super.dispose();

@@ -1,301 +1,250 @@
-// Mini player bar: cover, title, transport, error, time row and seek slider. Tapping expands to Now Playing.
+// The desktop player bar: one always-present component at the bottom of the
+// window. It has two configurations — compact while browsing, expanded while
+// Now Playing is open — sharing the exact same height and midpoint transport
+// so opening Now Playing smoothly re-flows its contents without shifting the
+// page above it.
 
-import 'package:m3e_core/m3e_core.dart';
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
-import 'package:motor/motor.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/models/models.dart';
-import '../../core/player/player_state.dart';
+import '../a11y.dart';
 import '../app_state.dart';
-import '../format.dart';
-import '../../sys/platform_features.dart';
-import 'seek_slider.dart';
 import '../theme.dart';
 import 'artwork_image.dart';
 import 'player_bar_mobile.dart';
-import 'volume_slider.dart';
+import 'palette_backdrop.dart';
+import 'player_dock.dart';
+import 'sleep_timer.dart';
 
-/// Bottom mini player bar; tap to expand Now Playing.
+/// Bottom player bar; tap the compact surface to expand Now Playing.
 ///
-/// Selects only the fields it renders (track, transport, error): palette
-/// lands, lyrics, overlay toggles and other AppState traffic skip the bar
-/// entirely instead of rebuilding its artwork, texts and slider.
+/// Selects only the fields it renders (track, loading, layout flags) so
+/// palette extraction, lyric ticks, and unrelated [AppState] updates skip
+/// rebuilding the bar's artwork, metadata, and transport controls.
 ///
-/// The surface tap is deliberately animation-free (transparent
-/// splash/highlight/hover) and can be disabled entirely via [tappable]
-/// — the copy inside the fullscreen lyrics view is inert, its inner
-/// transport controls stay live either way.
-///
-/// A narrow window gets [PlayerBarMobile]: the fullscreen lyrics view
-/// draws this bar on phones too, and the phone transport is the compact
-/// one (no volume button, three controls in one row).
+/// Narrow windows delegate to [PlayerBarMobile], which sits above the
+/// mobile navigation bar.
 class PlayerBar extends StatefulWidget {
-  const PlayerBar({super.key, this.tappable = true});
+  const PlayerBar({
+    super.key,
+    this.tappable = true,
+    this.alwaysCompact = false,
+  });
 
-  /// Whether tapping the bar surface opens Now Playing (or Search when
-  /// idle). False for embedded copies that are already there.
+  /// Whether tapping the compact bar opens Now Playing (or Search when idle).
+  /// False for embedded copies inside fullscreen views.
   final bool tappable;
+
+  /// Keeps the compact identity layout even when [AppState.nowOpen] is true
+  /// (used by the fullscreen lyrics overlay).
+  final bool alwaysCompact;
 
   @override
   State<PlayerBar> createState() => _PlayerBarState();
 }
 
-class _PlayerBarState extends State<PlayerBar> with TickerProviderStateMixin {
-  /// Whether the volume slider is expanded under the transport.
-  bool _volumeOpen = false;
-
+class _PlayerBarState extends State<PlayerBar> {
   @override
   Widget build(BuildContext context) {
     if (isCompactLayout(context)) {
       return PlayerBarMobile(tappable: widget.tappable);
     }
-    final tappable = widget.tappable;
+
     final track = context.select<AppState, Track?>(
       (s) => s.playerState.current,
     );
     final loading = context.select<AppState, bool>(
       (s) => s.playerState.loading,
     );
-    final playing = context.select<AppState, bool>(
-      (s) => s.playerState.playing,
-    );
+    final open = context.select<AppState, bool>((s) => s.nowOpen);
+    final lyricsFull = context.select<AppState, bool>((s) => s.lyricsFull);
+    final expanded = open && !widget.alwaysCompact;
     final state = context.read<AppState>();
     final scheme = Theme.of(context).colorScheme;
-    // Floating bottom bar: detached card with margins, rounding,
-    // elevation and an outline so it hovers above the content. The
-    // surrounding gap stays transparent so full-height screens show
-    // through behind it.
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(6, 0, 6, 6),
-      child: Material(
-        elevation: 6,
-        shadowColor: Colors.black.withValues(alpha: 0.35),
-        color: scheme.surfaceContainer,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(playerRadius),
-          side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.5)),
+
+    void handleExpandOrCollapse() {
+      if (lyricsFull) {
+        state.collapseLyrics();
+        return;
+      }
+      if (state.nowOpen) {
+        state.closeNow();
+      } else if (track != null) {
+        state.openNow();
+      } else {
+        state.go(Screen.search);
+      }
+    }
+
+    final subtitle = track == null
+        ? ''
+        : [
+            track.artistNames(),
+            track.album?.name ?? '',
+          ].where((s) => s.trim().isNotEmpty).join(' · ');
+
+    final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
+    const topRadius = 22.0;
+
+    // While the player is open the dock wears the cover's accent, like the
+    // page above it; browsing it keeps the theme's own accent. The switch is
+    // a lerp of the whole scheme, so the play button, the thumbs and the
+    // chevron cross-fade in step with the page sliding up.
+    Widget accented(Widget dock) => _BarAccent(active: open, child: dock);
+
+    // Attached to the bottom edge and both sides with rounded top corners so
+    // the dock reads as an elevated Material 3 Expressive surface.
+    return accented(
+      ClipRRect(
+        borderRadius: const BorderRadius.vertical(
+          top: Radius.circular(topRadius),
         ),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(playerRadius),
-          splashColor: Colors.transparent,
-          highlightColor: Colors.transparent,
-          hoverColor: Colors.transparent,
-          onTap: !tappable
-              ? null
-              : () {
-                  // Already there (e.g. taps can't reach the occluded
-                  // bar, but guard anyway): reopening would restart the
-                  // transition and hide the tabs.
-                  if (state.nowOpen) return;
-                  if (track != null) {
-                    state.openNow();
-                  } else {
-                    state.go(Screen.search);
-                  }
-                },
-          child: SizedBox(
-            width: double.infinity,
-            child: Padding(
-              // Vertical only: the rows above keep the 16dp side
-              // inset, while the seek slot below goes full-bleed
-              // to the card edges.
-              padding: const EdgeInsets.symmetric(vertical: 8),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    child: Row(
-                      children: [
-                        ArtworkImage(
-                          track?.displayArtwork,
-                          size: 56,
-                          radius: cardRadius,
-                          iconSize: 28,
-                          // Same square art the lists show (already
-                          // cached), so the bar never re-downloads.
-                          squareCoverKey: track?.videoId,
+        child: Material(
+          color: scheme.surfaceContainer,
+          child: InkWell(
+            // The whole bar is the affordance: anywhere that is not a control
+            // opens the player (or closes it while browsing is over). Ink stays
+            // transparent — the surface is a dock, not a button.
+            onTap: widget.tappable && !expanded ? handleExpandOrCollapse : null,
+            splashColor: Colors.transparent,
+            highlightColor: Colors.transparent,
+            hoverColor: Colors.transparent,
+            child: CustomPaint(
+              foregroundPainter: _TopRoundedBorderPainter(
+                radius: topRadius,
+                color: scheme.outlineVariant.withValues(alpha: 0.45),
+              ),
+              child: SizedBox(
+                width: double.infinity,
+                // Locks total bar height to [playerBarHeight] (+ system bottom inset)
+                // so [NowPlayingDesktop] bottom clearance matches to the pixel:
+                // 10px top + 24px progress + 6px gap + 46px controls + 10px bottom = 96.0.
+                height: playerBarHeight + bottomInset,
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(16, 10, 16, 10 + bottomInset),
+                  child: Column(
+                    children: [
+                      // Song bounds sit at the two ends of the bar:
+                      // elapsed position on the left, total track duration on the right.
+                      SizedBox(
+                        height: 24,
+                        // Always the progress line, even while the next
+                        // stream opens: the slider owns the travel back to
+                        // the start, and unmounting it here is what made a
+                        // skip teleport while a track ending animated. It
+                        // draws the loading squiggle itself until there is a
+                        // position to show.
+                        child: PlayerProgress(
+                          state: state,
+                          enabled: track != null,
+                          thumbHeight: 14,
+                          loading: loading,
                         ),
-                        const SizedBox(width: 14),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                track?.title ??
-                                    'Search for music to start playing',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: Theme.of(context).textTheme.bodyLarge,
-                              ),
-                              Text.rich(
-                                TextSpan(
-                                  children: [
-                                    if (track?.explicit == true)
-                                      WidgetSpan(
-                                        alignment: PlaceholderAlignment.middle,
-                                        child: Padding(
-                                          padding: const EdgeInsets.only(
-                                            right: 4,
-                                          ),
-                                          child: Icon(
-                                            Icons.explicit,
-                                            size: 14,
-                                            color: scheme.onSurfaceVariant,
-                                          ),
-                                        ),
-                                      ),
-                                    TextSpan(text: track?.artistNames() ?? ''),
-                                  ],
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: Theme.of(context).textTheme.bodySmall
-                                    ?.copyWith(color: scheme.onSurfaceVariant),
-                              ),
-                            ],
-                          ),
-                        ),
-                        // Controls stay mounted while a track
-                        // loads, only disabled: the row never
-                        // collapses, so the bar keeps its height.
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            IconButton(
-                              icon: const Icon(
-                                Icons.skip_previous_rounded,
-                                size: 28,
-                              ),
-                              tooltip: 'Previous',
-                              onPressed: track == null || loading
-                                  ? null
-                                  : () => state.player.previous(),
-                            ),
-                            IconButton(
-                              icon: Icon(
-                                playing
-                                    ? Icons.pause_rounded
-                                    : Icons.play_arrow_rounded,
-                                size: 28,
-                              ),
-                              tooltip: 'Play/pause',
-                              onPressed: track == null || loading
-                                  ? null
-                                  : () => state.player.togglePlayPause(),
-                            ),
-                            IconButton(
-                              icon: const Icon(
-                                Icons.skip_next_rounded,
-                                size: 28,
-                              ),
-                              tooltip: 'Next',
-                              onPressed: track == null || loading
-                                  ? null
-                                  : () => state.player.next(),
-                            ),
-                            // Touch hosts (Android, iOS) have hardware
-                            // volume keys: the button only steals width.
-                            // This also covers the copy under fullscreen
-                            // lyrics, which renders this same bar on a
-                            // phone.
-                            if (supportsVolumeSlider(currentPlatform()))
-                              SingleMotionBuilder(
-                                motion: M3EMotion.expressiveEffectsDefault
-                                    .toMotion(),
-                                value: _volumeOpen ? 1.0 : 0.0,
-                                builder: (context, value, _) {
-                                  return Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      IconButton(
-                                        icon: const Icon(
-                                          Icons.volume_up_rounded,
-                                          size: 28,
-                                        ),
-                                        tooltip: 'Volume',
-                                        color: _volumeOpen
-                                            ? scheme.primary
-                                            : null,
-                                        onPressed: () => setState(
-                                          () => _volumeOpen = !_volumeOpen,
-                                        ),
-                                      ),
-                                      const SizedBox(width: 4),
-                                      SizedBox(
-                                        width: 120.0 * value,
-                                        child: VolumeSlider(
-                                          state: state,
-                                          trackHeight: 12,
-                                          thumbHeight: 18,
-                                        ),
-                                      ),
-                                    ],
-                                  );
-                                },
-                              ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                  // Volume pop-out removed; volume control lives inline
-                  // in the transport row (see below).
-                  const SizedBox(height: 4),
-                  // Own layer: the 2Hz label change must not re-record
-                  // the card, its shadow and the texts above it.
-                  RepaintBoundary(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                      child: Row(
-                        children: [
-                          _ProgressText(
-                            buildText: (s) => Text(
-                              formatClock(s.positionMs),
-                              style: Theme.of(context).textTheme.bodySmall
-                                  ?.copyWith(color: scheme.onSurfaceVariant),
-                            ),
-                          ),
-                          const Spacer(),
-                          _ProgressText(
-                            buildText: (s) => Text(
-                              '-${formatClock((s.durationMs - s.positionMs).clamp(0, 1 << 62))}',
-                              style: Theme.of(context).textTheme.bodySmall
-                                  ?.copyWith(color: scheme.onSurfaceVariant),
-                            ),
-                          ),
-                        ],
                       ),
-                    ),
+                      const SizedBox(height: 6),
+                      Expanded(
+                        child: LayoutBuilder(
+                          builder: (context, c) {
+                            // Progressively reclaim horizontal space on narrower
+                            // desktop windows so the track title never collapses.
+                            final volumeWidth = c.maxWidth >= 820
+                                ? (c.maxWidth >= 1000 ? 104.0 : 74.0)
+                                : 0.0;
+                            final compactTransport = c.maxWidth < 740;
+
+                            return Row(
+                              children: [
+                                Expanded(
+                                  child: AnimatedSwitcher(
+                                    duration: const Duration(milliseconds: 180),
+                                    switchInCurve: Curves.easeOutCubic,
+                                    switchOutCurve: Curves.easeInCubic,
+                                    layoutBuilder:
+                                        (currentChild, previousChildren) {
+                                          return Stack(
+                                            alignment: Alignment.centerLeft,
+                                            children: [
+                                              ...previousChildren,
+                                              ?currentChild,
+                                            ],
+                                          );
+                                        },
+                                    child: expanded
+                                        ? _FullscreenCluster(
+                                            key: const ValueKey(
+                                              'dock-left-expanded',
+                                            ),
+                                            state: state,
+                                            track: track,
+                                          )
+                                        : _CompactIdentity(
+                                            key: const ValueKey(
+                                              'dock-left-compact',
+                                            ),
+                                            track: track,
+                                            subtitle: subtitle,
+                                            onTap: !widget.tappable || expanded
+                                                ? null
+                                                : handleExpandOrCollapse,
+                                          ),
+                                  ),
+                                ),
+                                const SizedBox(width: 12),
+                                // Centre: shuffle, transport, and repeat locked to
+                                // the horizontal midpoint in both bar configurations.
+                                PlayerTransport(
+                                  state: state,
+                                  showSecondaryActions: !compactTransport,
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Row(
+                                    mainAxisAlignment: MainAxisAlignment.end,
+                                    children: [
+                                      PlayerThumbPair(state: state),
+                                      if (volumeWidth > 0) ...[
+                                        const SizedBox(width: 12),
+                                        PlayerVolumeGroup(
+                                          state: state,
+                                          sliderWidth: volumeWidth,
+                                        ),
+                                      ],
+                                      if (!expanded) ...[
+                                        const SizedBox(width: 10),
+                                        IconButton.filledTonal(
+                                          icon: Icon(
+                                            lyricsFull
+                                                ? Icons
+                                                      .keyboard_arrow_down_rounded
+                                                : Icons
+                                                      .keyboard_arrow_up_rounded,
+                                          ),
+                                          tooltip: lyricsFull
+                                              ? 'Exit fullscreen lyrics'
+                                              : (track != null
+                                                    ? 'Open player'
+                                                    : 'Search music'),
+                                          style: IconButton.styleFrom(
+                                            fixedSize: const Size(38, 38),
+                                            minimumSize: const Size(38, 38),
+                                          ),
+                                          onPressed: handleExpandOrCollapse,
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            );
+                          },
+                        ),
+                      ),
+                    ],
                   ),
-                  // Snug 24dp slot: the slider compresses to it
-                  // (painting its 16dp track centered) while a
-                  // track loads the slot shows the squiggly linear
-                  // indicator instead — only 10dp tall, so the
-                  // symmetric padding ((24 - 10) / 2) centers it
-                  // exactly where the track sits, and swapping
-                  // between the two never moves the bar.
-                  SizedBox(
-                    height: 24,
-                    child: loading
-                        ? const Padding(
-                            padding: EdgeInsets.symmetric(
-                              vertical: 7,
-                              horizontal: 16,
-                            ),
-                            child: M3ELinearWavyProgressIndicator(),
-                          )
-                        : Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 5),
-                            child: SeekSlider(
-                              state: state,
-                              enabled: track != null,
-                              thumbHeight: 16,
-                            ),
-                          ),
-                  ),
-                ],
+                ),
               ),
             ),
           ),
@@ -305,19 +254,199 @@ class _PlayerBarState extends State<PlayerBar> with TickerProviderStateMixin {
   }
 }
 
-/// Text rebuilt on progress ticks only, reading the live player snapshot
-/// directly instead of rebuilding the whole bar twice a second.
-class _ProgressText extends StatelessWidget {
-  const _ProgressText({required this.buildText});
+/// Strokes a 1px hairline border along the top-left arc, top edge, and
+/// top-right arc without drawing an unwanted seam along the bottom edge.
+class _TopRoundedBorderPainter extends CustomPainter {
+  const _TopRoundedBorderPainter({required this.radius, required this.color});
 
-  final Widget Function(PlayerState s) buildText;
+  final double radius;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.0;
+
+    final r = radius.clamp(0.0, size.width / 2);
+    final path = Path()
+      ..moveTo(0.5, r)
+      ..arcToPoint(Offset(r, 0.5), radius: Radius.circular(r))
+      ..lineTo(size.width - r, 0.5)
+      ..arcToPoint(Offset(size.width - 0.5, r), radius: Radius.circular(r));
+
+    canvas.drawPath(path, paint);
+  }
+
+  @override
+  bool shouldRepaint(_TopRoundedBorderPainter oldDelegate) =>
+      oldDelegate.radius != radius || oldDelegate.color != color;
+}
+
+/// Compact left zone: cover art and track metadata with subtle hover feedback.
+class _CompactIdentity extends StatelessWidget {
+  const _CompactIdentity({
+    super.key,
+    required this.track,
+    required this.subtitle,
+    this.onTap,
+  });
+
+  final Track? track;
+  final String subtitle;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
-    final state = context.read<AppState>();
-    return ValueListenableBuilder<int>(
-      valueListenable: state.progressTick,
-      builder: (context, _, _) => buildText(state.player.state),
+    final scheme = Theme.of(context).colorScheme;
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(cardRadius),
+        child: Padding(
+          padding: const EdgeInsets.only(right: 10),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ArtworkImage(
+                track?.displayArtwork,
+                size: 46,
+                radius: cardRadius,
+                iconSize: 23,
+                // Same square art the lists show (already cached), so the bar
+                // never re-downloads.
+                squareCoverKey: track?.videoId,
+              ),
+              const SizedBox(width: 14),
+              Flexible(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      track?.title ?? 'Search for music to start playing',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.bodyLarge
+                          ?.copyWith(fontWeight: FontWeight.w600),
+                    ),
+                    if (subtitle.isNotEmpty)
+                      Text.rich(
+                        TextSpan(
+                          children: [
+                            if (track?.explicit == true)
+                              WidgetSpan(
+                                alignment: PlaceholderAlignment.middle,
+                                child: Padding(
+                                  padding: const EdgeInsets.only(right: 4),
+                                  child: Icon(
+                                    Icons.explicit,
+                                    size: 14,
+                                    color: scheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ),
+                            TextSpan(text: subtitle),
+                          ],
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodySmall
+                            ?.copyWith(color: scheme.onSurfaceVariant),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
+}
+
+/// Expanded left zone: track & session utilities (sleep timer, playlist add)
+/// that complement the top header without duplicating its pane strip or the
+/// contextual fullscreen lyrics button.
+class _FullscreenCluster extends StatelessWidget {
+  const _FullscreenCluster({
+    super.key,
+    required this.state,
+    required this.track,
+  });
+
+  final AppState state;
+  final Track? track;
+
+  @override
+  Widget build(BuildContext context) {
+    final signedIn = context.select<AppState, bool>((s) => s.account != null);
+    final libraryAvailable = context.select<AppState, bool>(
+      (s) => s.libraryAvailable,
+    );
+
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        SleepTimerButton(state: state),
+        if (signedIn && libraryAvailable && track != null) ...[
+          const SizedBox(width: 6),
+          IconButton(
+            icon: const Icon(Icons.playlist_add_rounded, size: 22),
+            tooltip: 'Add to playlist',
+            onPressed: () => unawaited(state.openPlaylistDialog(track!)),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+/// Wears the cover's accent while the player is open, and lerps back to the
+/// theme's own accent when it closes.
+///
+/// The scheme is animated as a whole ([ColorScheme.lerp]) rather than switched,
+/// so every role the dock paints with — the filled play button, the thumbs'
+/// tint, the tonal chevron — moves together, in step with the Now Playing
+/// slide. High contrast skips it: separation must not depend on artwork
+/// luminance, the same rule the page's own [CoverAccent] follows.
+class _BarAccent extends StatelessWidget {
+  const _BarAccent({required this.active, required this.child});
+
+  final bool active;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.select<AppState, List<Color>>(
+      (s) => s.coverPalette,
+    );
+    final theme = Theme.of(context);
+    final base = theme.colorScheme;
+    final accent = active && !highContrastOf(context)
+        ? coverAccent(palette)
+        : null;
+    final target = accent == null ? base : coverAccentScheme(base, accent);
+    return TweenAnimationBuilder<ColorScheme>(
+      duration: motionDuration(context, AppState.nowPlayingTransition),
+      tween: _SchemeTween(target),
+      builder: (context, scheme, child) => Theme(
+        data: theme.copyWith(colorScheme: scheme),
+        child: child!,
+      ),
+      child: child,
+    );
+  }
+}
+
+/// Animates between colour schemes with [ColorScheme.lerp].
+class _SchemeTween extends Tween<ColorScheme> {
+  _SchemeTween(this.target) : super(begin: target, end: target);
+
+  final ColorScheme target;
+
+  @override
+  ColorScheme lerp(double t) => ColorScheme.lerp(begin!, end!, t);
 }

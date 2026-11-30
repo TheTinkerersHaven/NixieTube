@@ -2,17 +2,47 @@
 // lyrics tab and the full-screen lyrics view: tap-to-seek rows,
 // auto-scroll tracking the song position, optional large type.
 
-import 'dart:math' show min;
+import 'dart:math' show max, min, pi, sin;
 
+import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/scheduler.dart' show Ticker;
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:motor/motor.dart';
 import 'package:provider/provider.dart';
 
+import '../../core/innertube/lyrics.dart' show lyricsCarryTiming;
 import '../../core/models/models.dart';
 import '../a11y.dart';
 import '../app_state.dart';
 import '../theme.dart';
+
+/// One row of the lyrics list: a sung line, or the instrumental space
+/// between two of them.
+///
+/// The breaks are rows of their own rather than decoration on a line, so
+/// the list scrolls and centres them like anything else — during a long
+/// passage what the eye is on is the passage.
+sealed class _LyricRow {
+  const _LyricRow(this.startMs);
+
+  /// When this row starts, in song time.
+  final int startMs;
+}
+
+class _LineRow extends _LyricRow {
+  const _LineRow(this.lineIndex, super.startMs);
+
+  /// Index into the list's `lyrics`.
+  final int lineIndex;
+}
+
+class _InterludeRow extends _LyricRow {
+  const _InterludeRow(super.startMs, this.endMs);
+
+  /// When the next line comes in.
+  final int endMs;
+}
 
 /// Synced lyric lines with a swelling active line that auto-scrolls
 /// into view as [positionMs] advances.
@@ -26,7 +56,6 @@ class LyricsList extends StatefulWidget {
     this.large = false,
     this.visibleTabIndex,
     this.tabController,
-    this.restoreOffset,
   });
 
   final ScrollController ctrl;
@@ -48,21 +77,12 @@ class LyricsList extends StatefulWidget {
   /// fullscreen view (always follows playback).
   final TabController? tabController;
 
-  /// The scroll offset to restore on the first build, or null to keep
-  /// the normal behaviour (follow the active line).
-  ///
-  /// A callback, not a value: switching tabs in the Now Playing view
-  /// disposes the list's page, so the list is built again from
-  /// scratch and the offset has to be read at that moment — otherwise
-  /// the reader would lose their place and land back on the active
-  /// line.
-  final double? Function()? restoreOffset;
-
   @override
   State<LyricsList> createState() => _LyricsListState();
 }
 
-class _LyricsListState extends State<LyricsList> {
+class _LyricsListState extends State<LyricsList>
+    with SingleTickerProviderStateMixin {
   /// Last line index we auto-scrolled to. Progress ticks rebuild twice a
   /// second; without this guard every tick restarts a 300ms scroll
   /// animation, which janks and fights manual scrolling.
@@ -75,19 +95,264 @@ class _LyricsListState extends State<LyricsList> {
   /// would never play. Doubles as the auto-scroll measuring point.
   List<GlobalKey> _rowKeys = const [];
 
-  /// Set while the first build restores a scroll offset: the
-  /// follow-scroll must not fight the restore.
-  bool _restoring = false;
+  /// Whether the active line has been centred since this list was last
+  /// visible. Opening the lyrics must land on the line being sung, whatever
+  /// the list did the last time it was on screen.
+  bool _centred = false;
 
-  /// The offset to restore, read when the list is built.
-  double? _restoreTo;
+  /// The strip this list lives on, watched so a return to the tab is noticed
+  /// even when nothing else rebuilds the list while it is off screen.
+  TabController? _tabs;
+
+  /// The song's position between the player's reports.
+  ///
+  /// The player reports twice a second. Reading the line boundary from those
+  /// reports meant a line starting just after one stayed dark for up to half
+  /// a second — long enough that the first two or three syllables went by
+  /// before the highlight arrived. This clock fills the gap, and both the
+  /// active line and its words are read from it.
+  final ValueNotifier<int> _clock = ValueNotifier<int>(0);
+
+  Ticker? _ticker;
+
+  /// Ticker time at the last anchor, and at the last frame.
+  Duration _anchorAt = Duration.zero;
+  Duration _last = Duration.zero;
+
+  /// Reported position at the anchor.
+  int _anchorMs = 0;
+
+  /// The line the clock says is being sung; -1 before the first one.
+  int _index = -1;
+
+  /// The rows drawn, in order: every line, with an interlude between two
+  /// lines whose timing leaves a long enough break.
+  List<_LyricRow> _rows = const [];
+
+  /// The lyrics [_rows] was laid out from, so the layout follows a swap
+  /// without being rebuilt on every tick.
+  List<LyricLine>? _rowsOf;
+
+  /// A break shorter than this is a breath, not a passage: the words stop
+  /// for two or three seconds constantly, and a squiggle for each of those
+  /// would turn the page into a progress bar. Information decides it: with
+  /// line timings only, the gap is what the words leave uncovered.
+  static const _interludeMinMs = 6000;
 
   @override
   void initState() {
     super.initState();
-    final restore = widget.restoreOffset?.call();
-    _restoreTo = restore;
-    _restoring = restore != null && restore > 0;
+    _anchorMs = widget.positionMs;
+    _clock.value = _anchorMs;
+    _layOutRows();
+    _index = _indexAt(_anchorMs);
+    _ticker = createTicker(_tick);
+    _syncClock();
+  }
+
+  /// The row playing at [ms]: the last one stamped at or before it.
+  int _indexAt(int ms) {
+    final lyrics = widget.lyrics;
+    if (!lyricsCarryTiming(lyrics)) return -1;
+    var index = -1;
+    for (var i = 0; i < _rows.length; i++) {
+      if (_rows[i].startMs <= ms) index = i;
+    }
+    return index;
+  }
+
+  /// When [line] stops being sung, or -1 when nothing says.
+  ///
+  /// Only a stated end counts: the provider's own stamp, or the last word's
+  /// when the line is word-timed. A line-synced file that only carries
+  /// start times knows nothing about where its words stop, and guessing it
+  /// would put a passage where a slow line is still being sung.
+  static int _sungEndOf(LyricLine line) {
+    var end = line.endMs > line.timeMs ? line.endMs : -1;
+    if (line.words.isNotEmpty) {
+      final last = line.words.last;
+      end = max(end, last.endOr(last.startMs));
+    }
+    return end > line.timeMs ? end : -1;
+  }
+
+  /// Lays the rows out: every line, plus a passage wherever the timings
+  /// leave a stretch long enough with nothing sung in it.
+  ///
+  /// Two places qualify. Before the first line, because the first stamp is
+  /// itself the proof that nothing is sung yet. And between two lines, when
+  /// the first one says where it stops and the next one starts long enough
+  /// after — a line that says nothing about its end is never split, or a
+  /// slow ballad would sprout a passage under every word.
+  void _layOutRows() {
+    if (identical(_rowsOf, widget.lyrics)) return;
+    _rowsOf = widget.lyrics;
+    final lyrics = widget.lyrics;
+    final rows = <_LyricRow>[];
+    for (var i = 0; i < lyrics.length; i++) {
+      final line = lyrics[i];
+      if (i == 0 && line.timeMs >= _interludeMinMs) {
+        rows.add(_InterludeRow(0, line.timeMs));
+      }
+      rows.add(_LineRow(i, line.timeMs));
+      if (i + 1 >= lyrics.length) continue;
+      final next = lyrics[i + 1];
+      final end = _sungEndOf(line);
+      if (line.timeMs < 0 || next.timeMs <= line.timeMs || end < 0) continue;
+      final sungEnd = min(end, next.timeMs);
+      if (next.timeMs - sungEnd >= _interludeMinMs) {
+        rows.add(_InterludeRow(sungEnd, next.timeMs));
+      }
+    }
+    _rows = rows;
+  }
+
+  /// Whoever sings [line], as far as colouring is concerned: the name when
+  /// one is known, else the provider's own id.
+  ///
+  /// Ids matter because Apple's records name their agents far less often
+  /// than they ship them — Godzilla comes back with two voices and no names
+  /// at all — and colouring by name alone left every such duet in one hue.
+  static String? _voiceKey(LyricLine line) => line.singerName ?? line.singer;
+
+  /// A hue per voice, in the order they start singing, or empty when there
+  /// is only one to colour. The scheme's three accents cover the ordinary
+  /// duet and trio; a fourth voice wraps around rather than inventing a
+  /// colour, which would leave the palette.
+  static Map<String, Color> _voiceColors(
+    List<LyricLine> lyrics,
+    ColorScheme scheme,
+  ) {
+    final keys = <String>[];
+    for (final line in lyrics) {
+      final key = _voiceKey(line);
+      if (key != null && !keys.contains(key)) keys.add(key);
+    }
+    if (keys.length < 2) return const {};
+    final palette = [scheme.primary, scheme.secondary, scheme.tertiary];
+    return {
+      for (var i = 0; i < keys.length; i++)
+        keys[i]: palette[i % palette.length],
+    };
+  }
+
+  /// Whoever sings line [index], when this line starts their part and the
+  /// lyrics are a duet or larger. A single named voice is just the artist,
+  /// and naming them above every line would be noise.
+  static String? _singerLabelAt(
+    List<LyricLine> lyrics,
+    int index,
+    Map<String, Color> voices,
+  ) {
+    if (voices.length < 2) return null;
+    final name = lyrics[index].singerName;
+    if (name == null) return null;
+    if (index > 0 && lyrics[index - 1].singerName == name) return null;
+    return name;
+  }
+
+  /// True while this list is the tab on screen (the fullscreen view has no
+  /// tab strip and always counts as visible).
+  bool _isVisible() {
+    final tabIndex = widget.visibleTabIndex;
+    if (tabIndex == null) return true;
+    final tabs = _tabs;
+    if (tabs == null) return true;
+    return tabs.index == tabIndex && !tabs.indexIsChanging;
+  }
+
+  /// Puts line [index] on screen — centred at once when [jump], easing there
+  /// when the song simply moved on to it.
+  void _followLine(int index, {required bool jump}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final ctrl = widget.ctrl;
+      if (!ctrl.hasClients) return;
+      // The lyrics may have swapped since this frame was scheduled; the
+      // fresh key list may no longer cover the stale index.
+      if (index < 0 || index >= _rowKeys.length) return;
+      final rowContext = _rowKeys[index].currentContext;
+      if (rowContext != null) {
+        // A zero duration makes ensureVisible jump instead of animate, which
+        // is what both reduced motion and the first centring ask for.
+        Scrollable.ensureVisible(
+          rowContext,
+          alignment: 0.35,
+          duration: jump
+              ? Duration.zero
+              : readMotionDuration(context, const Duration(milliseconds: 300)),
+          curve: Curves.easeOut,
+        );
+        return;
+      }
+      // The row is off-screen and not built yet: estimate its offset, then
+      // the next build has a real context to fine-tune against.
+      final activeType = widget.large
+          ? Theme.of(context).textTheme.headlineMedium
+          : Theme.of(context).textTheme.titleLarge;
+      final estimatedHeight =
+          (activeType?.fontSize ?? 22) * (activeType?.height ?? 1.4) +
+          2 * (widget.large ? 12 : 8);
+      final target = (index * estimatedHeight - (widget.large ? 32 : 24)).clamp(
+        0.0,
+        ctrl.position.maxScrollExtent,
+      );
+      if (jump) {
+        ctrl.jumpTo(target);
+        return;
+      }
+      scrollToOffset(
+        context,
+        ctrl,
+        target,
+        duration: const Duration(milliseconds: 300),
+      );
+    });
+  }
+
+  /// Re-anchors the clock on a fresh report and moves the highlight with it.
+  void _reanchor(int ms) {
+    _anchorMs = ms;
+    _anchorAt = _last;
+    _clock.value = ms;
+    final index = _indexAt(ms);
+    if (index != _index) setState(() => _index = index);
+  }
+
+  void _syncClock() {
+    final ticker = _ticker;
+    if (ticker == null) return;
+    if (widget.state.player.state.playing) {
+      if (!ticker.isActive) {
+        // A restarted ticker counts from zero again.
+        _last = Duration.zero;
+        _anchorAt = Duration.zero;
+        _anchorMs = widget.positionMs;
+        _clock.value = _anchorMs;
+        ticker.start();
+      }
+    } else if (ticker.isActive) {
+      ticker.stop();
+      _clock.value = widget.positionMs;
+    }
+  }
+
+  void _tick(Duration elapsed) {
+    _last = elapsed;
+    final at = _anchorMs + (elapsed - _anchorAt).inMilliseconds;
+    _clock.value = at;
+    // Only a line change rebuilds the rows: the words of the active one
+    // follow [_clock] on their own.
+    final index = _indexAt(at);
+    if (index != _index) setState(() => _index = index);
+  }
+
+  @override
+  void dispose() {
+    _tabs?.removeListener(_onTabChanged);
+    _ticker?.dispose();
+    _clock.dispose();
+    super.dispose();
   }
 
   void _ensureKeys(int count) {
@@ -97,99 +362,67 @@ class _LyricsListState extends State<LyricsList> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final tabs = widget.tabController ?? DefaultTabController.maybeOf(context);
+    if (tabs == _tabs) return;
+    _tabs?.removeListener(_onTabChanged);
+    _tabs = tabs;
+    _tabs?.addListener(_onTabChanged);
+  }
+
+  /// A tab switch is a chance to put the line being sung back on screen.
+  void _onTabChanged() {
+    if (!mounted) return;
+    // Either the tab is being shown (centre on the spot) or it is going
+    // away (the next visit centres again).
+    setState(() => _centred = false);
+  }
+
+  @override
   void didUpdateWidget(LyricsList old) {
     super.didUpdateWidget(old);
-    if (!identical(old.lyrics, widget.lyrics)) _autoIndex = -1;
+    if (!identical(old.lyrics, widget.lyrics)) {
+      _autoIndex = -1;
+      _layOutRows();
+      _index = _indexAt(_clock.value);
+    }
+    if (old.positionMs != widget.positionMs) {
+      _reanchor(widget.positionMs);
+    }
+    _syncClock();
   }
 
   @override
   Widget build(BuildContext context) {
-    _ensureKeys(widget.lyrics.length);
+    _layOutRows();
+    _ensureKeys(_rows.length);
+    final rows = _rows;
     final lyrics = widget.lyrics;
     final ctrl = widget.ctrl;
-    final timed = lyrics.any((l) => l.timeMs >= 0);
-    var currentIndex = -1;
-    if (timed) {
-      for (var i = 0; i < lyrics.length; i++) {
-        if (lyrics[i].timeMs <= widget.positionMs) currentIndex = i;
-      }
-      // Before the first timestamp nothing is sung yet: leave -1 so
-      // no line highlights early.
-    }
-    if (_restoring) {
-      // The list was rebuilt (the tab page was disposed): put the
-      // reader back where they were, and keep the follow-scroll quiet
-      // until the next line change.
-      _restoring = false;
-      if (currentIndex >= 0) _autoIndex = currentIndex;
-      final offset = _restoreTo ?? 0;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        if (!ctrl.hasClients) return;
-        if (ctrl.offset > 0) return;
-        ctrl.jumpTo(offset.clamp(0.0, ctrl.position.maxScrollExtent));
-      });
-    }
-    if (currentIndex >= 0 && currentIndex != _autoIndex) {
+    final timed = lyricsCarryTiming(lyrics);
+    // From the clock, not from the last report: see [_clock]. Before the
+    // first timestamp nothing is sung yet, so this stays -1 and no line
+    // highlights early.
+    final currentIndex = _index;
+    // Off-tab lists highlight but never scroll: scrolling an ancestor
+    // PageView would page the TabBarView back here. The next time the tab is
+    // shown, the line being sung is centred again.
+    final visible = _isVisible();
+    if (!visible) _centred = false;
+    if (visible &&
+        currentIndex >= 0 &&
+        (!_centred || currentIndex != _autoIndex)) {
+      final jump = !_centred;
+      _centred = true;
       _autoIndex = currentIndex;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        // Off-tab lists highlight but never scroll: the lines keep
-        // tracking (so the tab is current on return), but scrolling
-        // an ancestor PageView would page the TabBarView back here.
-        final tabIndex = widget.visibleTabIndex;
-        if (tabIndex != null) {
-          final tabs =
-              widget.tabController ?? DefaultTabController.maybeOf(context);
-          if (tabs == null || tabs.index != tabIndex || tabs.indexIsChanging) {
-            return;
-          }
-        }
-        // The lyrics may have swapped since this frame was scheduled;
-        // the fresh key list may no longer cover the stale index.
-        if (currentIndex < 0 || currentIndex >= _rowKeys.length) return;
-        final ctx = _rowKeys[currentIndex].currentContext;
-        if (ctx != null) {
-          // A zero duration makes ensureVisible jump instead of
-          // animate, which is what the reduced-motion setting asks for.
-          Scrollable.ensureVisible(
-            ctx,
-            alignment: 0.35,
-            duration: readMotionDuration(
-              context,
-              const Duration(milliseconds: 300),
-            ),
-            curve: Curves.easeOut,
-          );
-        } else {
-          // Row is off-screen and not yet built; estimate its
-          // scroll offset so the list brings it into view, then
-          // the next build cycle will have a valid context for
-          // ensureVisible.
-          // Every row is laid out in the sung style and merely scaled
-          // down while idle, so the fallback estimate is that style's
-          // line box rather than a guess along the idle one.
-          final activeType = widget.large
-              ? Theme.of(context).textTheme.headlineMedium
-              : Theme.of(context).textTheme.titleLarge;
-          final estimatedHeight =
-              (activeType?.fontSize ?? 22) * (activeType?.height ?? 1.4) +
-              2 * (widget.large ? 12 : 8);
-          final target =
-              (currentIndex * estimatedHeight - (widget.large ? 32 : 24)).clamp(
-                0.0,
-                ctrl.position.maxScrollExtent,
-              );
-          scrollToOffset(
-            context,
-            ctrl,
-            target,
-            duration: const Duration(milliseconds: 300),
-          );
-        }
-      });
+      _followLine(currentIndex, jump: jump);
     }
     final scheme = Theme.of(context).colorScheme;
+    // A duet gets a hue per voice, drawn from the theme's own accents so the
+    // parts read apart without leaving the palette. One voice keeps the
+    // single accent the rest of the app uses.
+    final voiceColors = _voiceColors(lyrics, scheme);
     final reducedMotion = context.select<AppState, bool>(
       (s) => s.config.reducedMotion,
     );
@@ -201,7 +434,10 @@ class _LyricsListState extends State<LyricsList> {
     // around its centre, so a full-width line only stays on screen when
     // the growth is absorbed by the padding (see the constraint below).
     final compact = isCompactLayout(context);
-    final swellScale = compact ? 0.12 : 0.2;
+    // A smaller swell on a phone buys back some of the measure it costs:
+    // the line has to fit at peak scale, so the divisor below is a real
+    // width tax on a 400dp screen.
+    final swellScale = compact ? 0.10 : 0.2;
     // No scrollbar: the list follows playback on its own and a thumb
     // flashing twice a second is visual noise.
     return ScrollConfiguration(
@@ -210,12 +446,48 @@ class _LyricsListState extends State<LyricsList> {
         controller: ctrl,
         padding: EdgeInsets.symmetric(
           vertical: widget.large ? 32 : 24,
-          horizontal: compact ? 4 : 8,
+          horizontal: compact ? 0 : 4,
         ),
-        itemCount: lyrics.length,
+        itemCount: rows.length,
         itemBuilder: (context, i) {
-          final line = lyrics[i];
+          final row = rows[i];
+          if (row is _InterludeRow) {
+            return Padding(
+              // Keyed like a lyric row, and for the same reason: the follow
+              // puts the active row's own box at the same place on screen.
+              // Without the key the passage had no context to scroll to, so
+              // the list fell back to an estimated offset and parked the
+              // squiggle at the top of the viewport.
+              key: _rowKeys[i],
+              padding: EdgeInsets.symmetric(
+                vertical: widget.large ? 12 : 8,
+                horizontal: compact ? 8 : 12,
+              ),
+              child: Center(
+                child: _InterludeLine(
+                  startMs: row.startMs,
+                  endMs: row.endMs,
+                  clock: _clock,
+                  // Only the row that is playing follows the clock; the ones
+                  // below draw an empty track and keep no ticker busy.
+                  active: i == currentIndex,
+                  large: widget.large,
+                  reducedMotion: reducedMotion,
+                  accent: scheme.primary,
+                  track: scheme.onSurfaceVariant,
+                ),
+              ),
+            );
+          }
+          final lineRow = row as _LineRow;
+          final line = lyrics[lineRow.lineIndex];
           final active = i == currentIndex;
+          final voice = voiceColors[_voiceKey(line)];
+          final singerLabel = _singerLabelAt(
+            lyrics,
+            lineRow.lineIndex,
+            voiceColors,
+          );
           // One set of metrics for the whole list, taken from the sung
           // style. The line is laid out in it whether it is sung or not,
           // so its words break in one place and never move: the idle
@@ -225,8 +497,8 @@ class _LyricsListState extends State<LyricsList> {
           // advances, so a lighter idle weight would re-break its words
           // the moment they were sung.
           final type = Theme.of(context).textTheme;
-          final idleSize = (widget.large ? type.titleLarge : type.bodyLarge)
-              ?.fontSize;
+          final idleSize =
+              (widget.large ? type.titleLarge : type.bodyLarge)?.fontSize;
           final sung =
               (widget.large ? type.headlineMedium : type.titleLarge) ??
               DefaultTextStyle.of(context).style;
@@ -249,11 +521,15 @@ class _LyricsListState extends State<LyricsList> {
             0.5,
             1.0,
           );
+          // The voice's hue stands in for the accent on this line: full
+          // strength while it is being sung, dimmed while it waits.
+          final sungColor = voice ?? scheme.primary;
+          final waitingColor = (voice ?? scheme.onSurfaceVariant).withValues(
+            alpha: 0.55,
+          );
           final color = active
-              ? scheme.primary
-              : (timed
-                    ? scheme.onSurfaceVariant.withValues(alpha: 0.55)
-                    : scheme.onSurface);
+              ? sungColor
+              : (timed ? waitingColor : scheme.onSurface);
           return InkWell(
             key: _rowKeys[i],
             onTap: line.timeMs >= 0
@@ -262,7 +538,10 @@ class _LyricsListState extends State<LyricsList> {
             child: Padding(
               padding: EdgeInsets.symmetric(
                 vertical: widget.large ? 12 : 8,
-                horizontal: compact ? 12 : 16,
+                // Narrow gutters: the capped measure below already keeps
+                // a wide window readable, and on a phone every dp of
+                // margin is a dp of lyric.
+                horizontal: compact ? 8 : 12,
               ),
               // Lines are measured against the width they have, not the
               // window: a lyrics column that runs edge to edge is hard to
@@ -273,7 +552,7 @@ class _LyricsListState extends State<LyricsList> {
               child: LayoutBuilder(
                 builder: (context, constraints) {
                   final measure = min(
-                    widget.large ? 720.0 : 560.0,
+                    widget.large ? 800.0 : 640.0,
                     constraints.maxWidth / (1 + swellScale),
                   );
                   // The line has one layout for its whole life: being
@@ -284,41 +563,70 @@ class _LyricsListState extends State<LyricsList> {
                   return Center(
                     child: ConstrainedBox(
                       constraints: BoxConstraints(maxWidth: measure),
-                      // A 0.5 damping ratio overshoots by ~16% at the
-                      // first peak and then rings back twice: pop in,
-                      // spring back, spring forward, slight spring
-                      // back. 0.75 cuts the ring to ~3%, which lands
-                      // as a single small overshoot: the swell settles
-                      // instead of rocking.
-                      child: SingleMotionBuilder(
-                        motion: M3EMotion.custom(
-                          stiffness: 300,
-                          damping: 0.75,
-                        ).toMotion(),
-                        value: active ? 1.0 : 0.0,
-                        active: !reducedMotion,
-                        builder: (context, scale, _) {
-                          // Idle size → sung size, with the spring's
-                          // overshoot on top so the line swells past its
-                          // resting size and settles back. Both ends are
-                          // the sizes the type scale asks for; only the
-                          // transform moves.
-                          final grow = idleScale + (1 - idleScale) * scale;
-                          return Transform.scale(
-                            scale: grow * (1 + scale * swellScale),
-                            child: AnimatedDefaultTextStyle(
-                              duration: swell,
-                              curve: Curves.easeOut,
-                              textAlign: TextAlign.center,
-                              // Colour is the only thing that animates:
-                              // every metric is the same in both states,
-                              // so the paragraph is laid out once and
-                              // its words stay where they are.
-                              style: layout.copyWith(color: color),
-                              child: Text(line.text),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        // Centred, not stretched: a stretched row hands the
+                        // karaoke Stack the full measure, and a Stack aligns
+                        // its children top-start — the line would hang on
+                        // the left exactly while it is being sung.
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          // Whoever starts singing here, named once above
+                          // their first line. Part of the row for good, so
+                          // the line's height never changes while it is
+                          // sung.
+                          if (singerLabel != null)
+                            _SingerLabel(
+                              singerLabel,
+                              color: voiceColors[singerLabel] ?? sungColor,
                             ),
-                          );
-                        },
+                          // A 0.5 damping ratio overshoots by ~16% at the
+                          // first peak and then rings back twice: pop in,
+                          // spring back, spring forward, slight spring
+                          // back. 0.75 cuts the ring to ~3%, which lands
+                          // as a single small overshoot: the swell settles
+                          // instead of rocking.
+                          SingleMotionBuilder(
+                            motion: M3EMotion.custom(
+                              stiffness: 300,
+                              damping: 0.75,
+                            ).toMotion(),
+                            value: active ? 1.0 : 0.0,
+                            active: !reducedMotion,
+                            builder: (context, scale, _) {
+                              // Idle size → sung size, with the spring's
+                              // overshoot on top so the line swells past its
+                              // resting size and settles back. Both ends are
+                              // the sizes the type scale asks for; only the
+                              // transform moves.
+                              final grow = idleScale + (1 - idleScale) * scale;
+                              return Transform.scale(
+                                scale: grow * (1 + scale * swellScale),
+                                child: AnimatedDefaultTextStyle(
+                                  duration: swell,
+                                  curve: Curves.easeOut,
+                                  textAlign: TextAlign.center,
+                                  // Colour is the only thing that animates:
+                                  // every metric is the same in both states,
+                                  // so the paragraph is laid out once and
+                                  // its words stay where they are.
+                                  style: layout.copyWith(color: color),
+                                  // Only the line being sung needs its words:
+                                  // the rest stay one plain run, which is cheap
+                                  // and measures exactly like the karaoke row.
+                                  child: active && line.wordTimed
+                                      ? _KaraokeText(
+                                          line: line,
+                                          clock: _clock,
+                                          sung: sungColor,
+                                          idle: waitingColor,
+                                        )
+                                      : Text(line.text),
+                                ),
+                              );
+                            },
+                          ),
+                        ],
                       ),
                     ),
                   );
@@ -328,6 +636,321 @@ class _LyricsListState extends State<LyricsList> {
           );
         },
       ),
+    );
+  }
+}
+
+/// The instrumental space between two lines, drawn as a squiggle that
+/// fills while it plays.
+///
+/// A long break with nothing on screen reads as broken lyrics: the words
+/// have scrolled away and the page stops moving. This is the song still
+/// playing — a line that fills at the speed the passage is passing, so the
+/// eye knows the next words are due and how soon. It only exists where the
+/// timings leave a gap wide enough to be sure of it.
+class _InterludeLine extends StatelessWidget {
+  const _InterludeLine({
+    required this.startMs,
+    required this.endMs,
+    required this.clock,
+    required this.active,
+    required this.large,
+    required this.reducedMotion,
+    required this.accent,
+    required this.track,
+  });
+
+  final int startMs;
+  final int endMs;
+  final ValueListenable<int> clock;
+
+  /// Whether this is the row passing right now: only that one follows the
+  /// clock, so a page of interludes costs nothing.
+  final bool active;
+  final bool large;
+  final bool reducedMotion;
+  final Color accent;
+  final Color track;
+
+  /// Long enough to read as a line of its own, short enough not to be
+  /// mistaken for the lyric it stands in for.
+  static const _width = 96.0;
+
+  /// Shorter than the progress bar this used to be drawn with, tall enough
+  /// that the wave still reads as one: a hairline rule is too quiet to say
+  /// the song is still going.
+  static const _height = 10.0;
+  static const _largeHeight = 12.0;
+
+  /// How far the wave travels each second of the song: one crest every
+  /// one-and-a-half seconds, a rolling wave rather than a spinner.
+  static const _travelPerSecond = 8.0;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!active) return _bar(0, 0);
+    return ValueListenableBuilder<int>(
+      valueListenable: clock,
+      builder: (context, positionMs, _) {
+        final span = endMs - startMs;
+        final played = span <= 0
+            ? 0.0
+            : ((positionMs - startMs) / span).clamp(0.0, 1.0);
+        // The travel comes from the song's own clock too, so the squiggle
+        // stops when the song does and no ticker of its own is ever added
+        // to this page.
+        return _bar(
+          played,
+          reducedMotion ? 0 : positionMs / 1000 * _travelPerSecond,
+        );
+      },
+    );
+  }
+
+  Widget _bar(double played, double phase) {
+    return RepaintBoundary(
+      child: SizedBox(
+        width: _width,
+        height: large ? _largeHeight : _height,
+        child: CustomPaint(
+          painter: LyricsSquigglePainter(
+            progress: played,
+            phase: phase,
+            accent: accent.withValues(alpha: 0.75),
+            track: track.withValues(alpha: 0.24),
+            strokeWidth: large ? 2.4 : 2.0,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The squiggle a lyric passage is drawn as: one slow wave, its played part
+/// lit.
+///
+/// Hand-painted rather than built on the Material progress indicator on
+/// purpose. The indicator animates every value it is given (about 300 ms of
+/// easing), so a passage fed a fresh value each frame never catches up and
+/// is still short of the end when the next line starts; it also runs a
+/// ticker of its own, which is work the player bar and this page would
+/// compete for. This paints exactly the value it is handed.
+class LyricsSquigglePainter extends CustomPainter {
+  const LyricsSquigglePainter({
+    required this.progress,
+    required this.phase,
+    required this.accent,
+    required this.track,
+    this.wavelength = 12,
+    this.strokeWidth = 2,
+    this.gapSize = 4,
+  });
+
+  /// Share of the passage already played, 0..1.
+  final double progress;
+
+  /// Horizontal offset of the wave in logical pixels.
+  final double phase;
+
+  /// The colour of the played part.
+  final Color accent;
+
+  /// The colour of the rest.
+  final Color track;
+
+  /// Distance between two crests.
+  final double wavelength;
+
+  final double strokeWidth;
+
+  /// Blank space between the played part and the rest, so the two runs read
+  /// as a bar filling rather than as one line that changes colour.
+  final double gapSize;
+
+  /// How tall the wave stands, as a share of its full amplitude, at
+  /// [progress].
+  ///
+  /// The passage starts and ends as a flat line, the way the progress
+  /// indicator this replaced drew it: a wave rising out of the track where
+  /// the words stop, rolling along through the music, and settling back into
+  /// a line as the next lyric comes in. The thresholds are the indicator's
+  /// own (10% and 95%), ramped rather than stepped so the change is smooth
+  /// without an animation of its own.
+  static double amplitudeAt(double progress) {
+    final played = progress.clamp(0.0, 1.0);
+    if (played <= 0.1) return played / 0.1;
+    if (played >= 0.95) return (1 - played) / 0.05;
+    return 1;
+  }
+
+  Path _wave(Size size, double amplitudeShare) {
+    final mid = size.height / 2;
+    final amplitude = max(0.0, mid - strokeWidth) * amplitudeShare;
+    double heightAt(double x) =>
+        sin((x + phase) / wavelength * 2 * pi) * amplitude;
+    final path = Path()..moveTo(0, mid + heightAt(0));
+    for (var x = 1.0; x <= size.width; x += 1) {
+      path.lineTo(x, mid + heightAt(x));
+    }
+    return path;
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+    Paint stroke(Color color) => Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = strokeWidth
+      ..strokeCap = StrokeCap.round
+      ..color = color;
+    final mid = size.height / 2;
+    final played = size.width * progress.clamp(0.0, 1.0);
+    // The part still to play is a flat line: the wave belongs to what is
+    // playing now, not to the row's whole width.
+    final trackFrom = played > 0 ? played + gapSize : 0.0;
+    if (trackFrom < size.width) {
+      canvas.drawLine(
+        Offset(trackFrom, mid),
+        Offset(size.width, mid),
+        stroke(track),
+      );
+    }
+    if (played <= 0) return;
+    canvas.save();
+    canvas.clipRect(Rect.fromLTWH(0, 0, played, size.height));
+    canvas.drawPath(_wave(size, amplitudeAt(progress)), stroke(accent));
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(LyricsSquigglePainter old) =>
+      old.progress != progress ||
+      old.phase != phase ||
+      old.accent != accent ||
+      old.track != track ||
+      old.wavelength != wavelength ||
+      old.strokeWidth != strokeWidth ||
+      old.gapSize != gapSize;
+}
+
+/// The name of the singer whose part starts on the line below.
+class _SingerLabel extends StatelessWidget {
+  const _SingerLabel(this.name, {required this.color});
+
+  final String name;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 10, bottom: 1),
+      child: Text(
+        name,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        textAlign: TextAlign.center,
+        style: Theme.of(context).textTheme.labelSmall
+            ?.copyWith(color: color, letterSpacing: 0.4),
+      ),
+    );
+  }
+}
+
+/// How much heavier the words already sung are drawn, as a share of the
+/// row's font size: a stroke traced round each glyph, which thickens the
+/// stems by ~2% without touching a single advance.
+///
+/// Real weight would be the obvious way to say this, but the bundled font
+/// is variable and `wght` moves the glyph widths — measured at +1% to +4%
+/// a line. A line sitting near the wrap point would then need a second line
+/// the moment its words started filling in, moving everything below it.
+/// Stroking instead keeps the paragraph's metrics identical, so the words
+/// stay exactly where they were.
+const _sungStrokeShare = 0.018;
+
+/// One lyric line drawn word by word.
+///
+/// The position comes from the list's own clock, which fills the gap between
+/// the player's twice-a-second reports: reading the words from the reported
+/// position would light each one late by up to half a second.
+class _KaraokeText extends StatelessWidget {
+  const _KaraokeText({
+    required this.line,
+    required this.clock,
+    required this.sung,
+    required this.idle,
+  });
+
+  final LyricLine line;
+  final ValueListenable<int> clock;
+  final Color sung;
+  final Color idle;
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<int>(
+      valueListenable: clock,
+      builder: (context, positionMs, _) => _paragraph(context, positionMs),
+    );
+  }
+
+  Widget _paragraph(BuildContext context, int positionMs) {
+    final fontSize = DefaultTextStyle.of(context).style.fontSize ?? 22;
+    final stroke = fontSize * _sungStrokeShare;
+    // Two passes of one paragraph: the filled text, then a stroke traced
+    // over the words already sung. Both lay out the same string in the same
+    // style, so the second sits exactly on the first — a stroke is paint,
+    // not metrics.
+    Widget layer({required bool outline}) => Text.rich(
+      TextSpan(
+        children: [
+          for (final word in line.words)
+            TextSpan(
+              text: word.text,
+              style: _wordStyle(
+                word,
+                at: positionMs,
+                outline: outline,
+                stroke: stroke,
+              ),
+            ),
+        ],
+      ),
+      textAlign: TextAlign.center,
+    );
+
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        layer(outline: false),
+        // The outline repeats the same words for the eye only: a screen
+        // reader must hear the line once.
+        ExcludeSemantics(child: layer(outline: true)),
+      ],
+    );
+  }
+
+  /// One word's style for the fill pass or the outline pass.
+  ///
+  /// The outline pass paints nothing for words that are not sung yet: it
+  /// still carries their text so both paragraphs break lines identically.
+  TextStyle _wordStyle(
+    LyricWord word, {
+    required int at,
+    required bool outline,
+    required double stroke,
+  }) {
+    final isSung = word.startMs <= at;
+    if (!outline) {
+      return TextStyle(color: isSung ? sung : idle);
+    }
+    if (!isSung) return const TextStyle(color: Color(0x00000000));
+    return TextStyle(
+      foreground: Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = stroke
+        ..strokeJoin = StrokeJoin.round
+        ..color = sung,
     );
   }
 }

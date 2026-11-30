@@ -1217,7 +1217,6 @@ class _PageDots extends StatelessWidget {
   }
 }
 
-
 /// The heading of a personal-block column.
 ///
 /// Both columns use it, so "Quick picks" and "Liked songs" sit on the
@@ -1246,46 +1245,46 @@ class _PersonalHeading extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.only(bottom: sectionHeaderGap),
       child: Row(
-      children: [
-        Expanded(
-          child: SizedBox(
-            height: height,
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: Row(
-                // The note sits on the title's baseline, so it reads as
-                // a caption of it.
-                crossAxisAlignment: CrossAxisAlignment.baseline,
-                textBaseline: TextBaseline.alphabetic,
-                children: [
-                  Flexible(
-                    child: Text(title, style: theme.textTheme.titleLarge),
-                  ),
-                  if (note != null) ...[
-                    const SizedBox(width: 8),
+        children: [
+          Expanded(
+            child: SizedBox(
+              height: height,
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Row(
+                  // The note sits on the title's baseline, so it reads as
+                  // a caption of it.
+                  crossAxisAlignment: CrossAxisAlignment.baseline,
+                  textBaseline: TextBaseline.alphabetic,
+                  children: [
                     Flexible(
-                      child: Tooltip(
-                        message:
-                            'YouTube counts every song of the playlist, but '
-                            'its playlist page only serves the ones it '
-                            'renders — the rest cannot be loaded.',
-                        child: Text(
-                          note!,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant,
+                      child: Text(title, style: theme.textTheme.titleLarge),
+                    ),
+                    if (note != null) ...[
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: Tooltip(
+                          message:
+                              'YouTube counts every song of the playlist, but '
+                              'its playlist page only serves the ones it '
+                              'renders — the rest cannot be loaded.',
+                          child: Text(
+                            note!,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
                           ),
                         ),
                       ),
-                    ),
+                    ],
                   ],
-                ],
+                ),
               ),
             ),
           ),
-        ),
-        trailing(height),
-      ],
+          trailing(height),
+        ],
       ),
     );
   }
