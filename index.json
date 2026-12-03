@@ -1,6 +1,15 @@
 {
-  "latest": "e7620c75",
+  "latest": "21c1f4b5",
   "players": {
+    "21c1f4b5": {
+      "created": "2026-12-03T01:19:35.566Z",
+      "solvedAt": "2026-12-03T01:19:35.566Z",
+      "bytes": 3904379,
+      "sha256": "0e77b51f3fe71b80ede6884f04a10045d29d8f00e5e2ac1e481742145f9fffe0",
+      "playerBytes": 2761208,
+      "playerSha256": "fd6e3f658b8608419a9cb32f593e64af2c20834f30e7117e718786b1286dd604",
+      "jsPath": "/s/player/21c1f4b5/player_es6.vflset/en_US/base.js"
+    },
     "e7620c75": {
       "created": "2026-12-01T20:09:19.101Z",
       "solvedAt": "2026-12-01T20:09:19.101Z",
