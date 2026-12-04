@@ -10,6 +10,10 @@ import 'package:nixietube/ui/app_state.dart'
 const _t1 = Track(videoId: 'v1', title: 'One');
 const _t2 = Track(videoId: 'v2', title: 'Two');
 
+/// A position one progress tick past the fixture default: the queue has not
+/// changed, only the clock moved.
+const _advancedPositionMs = 1500;
+
 PlayerState _state({
   Track? current,
   bool playing = true,
@@ -35,8 +39,8 @@ void main() {
     test('position-only movement is progress-only', () {
       expect(
         isProgressOnlyUpdate(
-          _state(positionMs: 1000),
-          _state(positionMs: 1500),
+          _state(),
+          _state(positionMs: _advancedPositionMs),
         ),
         isTrue,
       );
@@ -54,7 +58,7 @@ void main() {
 
     test('duration latch and seeks are real', () {
       final base = _state(durationMs: 0);
-      expect(isProgressOnlyUpdate(base, _state(durationMs: 200000)), isFalse);
+      expect(isProgressOnlyUpdate(base, _state()), isFalse);
     });
 
     test('rating changes are real', () {

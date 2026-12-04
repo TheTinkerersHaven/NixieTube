@@ -29,6 +29,7 @@ String? _clipText(String? text, int limit) {
   if (text == null) return null;
   final trimmed = text.trim();
   if (trimmed.isEmpty) return null;
+
   return trimmed.length > limit ? trimmed.substring(0, limit) : trimmed;
 }
 
@@ -42,9 +43,22 @@ const int _opPong = 4;
 /// How many `discord-ipc-N` sockets to probe (N is 0..9).
 const int _maxSocketIndex = 10;
 
-/// Upper bound on one frame's payload. Discord's frames are small; this
-/// only guards a corrupt length field from forcing a huge allocation.
-const int _maxFrameBytes = 8 << 20;
+/// Upper bound on one frame's payload, in mebibytes. Discord's frames are
+/// small; this only guards a corrupt length field from forcing a huge
+/// allocation.
+const int _maxFrameMiB = 8;
+
+/// Upper bound on one frame's payload, in bytes.
+const int _maxFrameBytes = _maxFrameMiB * 1024 * 1024;
+
+/// Each header field — the opcode, then the payload length — is a
+/// little-endian uint32, so four bytes; the header is the two of them.
+const int _frameFieldBytes = 4;
+const int _frameHeaderBytes = _frameFieldBytes * 2;
+
+/// Bits in a byte: the little-endian decoder shifts each byte up by its own
+/// offset in bytes, so 8, 16 and 24.
+const int _bitsPerByte = 8;
 
 /// How long the socket open and the handshake may take before the attempt
 /// is abandoned (the presence is best-effort; the caller retries).
@@ -55,9 +69,16 @@ const Duration _connectTimeout = Duration(seconds: 5);
 /// Activity types Discord accepts over RPC: playing, listening, watching
 /// and competing (streaming and custom are not allowed for `SET_ACTIVITY`).
 enum DiscordActivityType {
+  /// The client shows this as "Playing" and then the app's name.
   playing(0),
+
+  /// The client shows this as "Listening to" and then the app's name.
   listening(2),
+
+  /// The client shows this as "Watching" and then the app's name.
   watching(3),
+
+  /// The client shows this as "Competing in" and then the app's name.
   competing(5);
 
   const DiscordActivityType(this.value);
@@ -68,11 +89,18 @@ enum DiscordActivityType {
 
 /// Unix-second timestamps; both set renders a progress bar.
 class DiscordTimestamps {
+  /// Places the presence's progress bar between the two instants.
   const DiscordTimestamps({this.start, this.end});
 
+  /// Left end of the bar, in seconds since the Unix epoch; null leaves the
+  /// bar open at that end.
   final int? start;
+
+  /// Right end of the bar, in seconds since the Unix epoch; null leaves the
+  /// bar open at that end.
   final int? end;
 
+  /// Encodes whichever instants are set, under the keys Discord reads.
   Map<String, dynamic> toJson() => {
     if (start != null) 'start': start,
     if (end != null) 'end': end,
@@ -82,13 +110,20 @@ class DiscordTimestamps {
 /// Activity images and hover text. [largeImage] accepts either an asset
 /// key registered in the developer portal or an external image URL.
 class DiscordAssets {
+  /// Names the artwork Discord shows and the text it shows over it.
   const DiscordAssets({this.largeImage, this.largeText});
 
+  /// Either an asset key registered in the developer portal or an external
+  /// image URL; null shows no artwork.
   final String? largeImage;
+
+  /// Text Discord shows when the pointer rests on the artwork.
   final String? largeText;
 
+  /// Whether neither field is set, so there is no artwork to send.
   bool get isEmpty => largeImage == null && largeText == null;
 
+  /// Encodes the set fields under the keys Discord reads.
   Map<String, dynamic> toJson() => {
     if (largeImage != null) 'large_image': largeImage,
     if (largeText != null) 'large_text': largeText,
@@ -97,16 +132,21 @@ class DiscordAssets {
 
 /// A custom button under the presence (max 2; label 1–32, url 1–512).
 class DiscordButton {
+  /// Cuts the label and the URL to the lengths Discord accepts.
   DiscordButton({required String label, required String url})
     : label = _clipText(label, _labelLimit) ?? '',
       url = url.length > _urlLimit ? url.substring(0, _urlLimit) : url;
 
+  /// Text on the button, already cut to 32 characters.
+  final String label;
+
+  /// Address the button opens, already cut to 512 characters.
+  final String url;
+
   static const _labelLimit = 32;
   static const _urlLimit = 512;
 
-  final String label;
-  final String url;
-
+  /// Encodes the pair under the keys Discord reads.
   Map<String, dynamic> toJson() => {'label': label, 'url': url};
 }
 
@@ -116,6 +156,8 @@ const int discordTextLimit = 128;
 /// The presence we push, mirroring the documented activity object. Only
 /// the fields NixieTube uses are modelled.
 class DiscordActivity {
+  /// Trims the two text lines to what Discord renders and keeps at most two
+  /// buttons.
   DiscordActivity({
     this.name,
     String? details,
@@ -147,18 +189,28 @@ class DiscordActivity {
   /// Party status / custom status (third line).
   final String? state;
 
+  /// Where the progress bar starts and ends; null shows no bar.
   final DiscordTimestamps? timestamps;
+
+  /// The artwork under the presence; null sends no image.
   final DiscordAssets? assets;
+
+  /// Up to two buttons, in the order Discord shows them.
   final List<DiscordButton> buttons;
+
+  /// Whether the presence reads as playing, listening, watching or competing.
   final DiscordActivityType type;
 
+  /// Encodes the activity Discord's `SET_ACTIVITY` takes, leaving out every
+  /// unset field.
   Map<String, dynamic> toJson() => {
     'type': type.value,
     if (name != null) 'name': name,
     if (details != null) 'details': details,
     if (state != null) 'state': state,
-    if (timestamps != null) 'timestamps': timestamps!.toJson(),
-    if (assets != null && !assets!.isEmpty) 'assets': assets!.toJson(),
+    if (timestamps case final timestamps?) 'timestamps': timestamps.toJson(),
+    if (assets case final assets? when !assets.isEmpty)
+      'assets': assets.toJson(),
     if (buttons.isNotEmpty) 'buttons': [for (final b in buttons) b.toJson()],
   };
 }
@@ -169,10 +221,13 @@ class DiscordActivity {
 /// followed by the UTF-8 payload.
 Uint8List encodeRpcFrame(int opcode, String payload) {
   final body = utf8.encode(payload);
-  final out = Uint8List(8 + body.length);
-  ByteData.view(out.buffer).setUint32(0, opcode, Endian.little);
-  ByteData.view(out.buffer).setUint32(4, body.length, Endian.little);
-  out.setRange(8, out.length, body);
+  final out = Uint8List(_frameHeaderBytes + body.length);
+  final header = ByteData.view(out.buffer);
+  header.setUint32(0, opcode, Endian.little);
+  // The payload length follows the opcode, one field in.
+  header.setUint32(_frameFieldBytes, body.length, Endian.little);
+  out.setRange(_frameHeaderBytes, out.length, body);
+
   return out;
 }
 
@@ -197,8 +252,10 @@ Uint8List encodeSetActivityFrame({
 
 /// Raised when the peer sends a frame we cannot make sense of.
 class RpcProtocolException implements Exception {
+  /// Carries the reason a frame was rejected.
   const RpcProtocolException(this.message);
 
+  /// What was wrong with the frame, as a sentence for the log.
   final String message;
 
   @override
@@ -217,28 +274,32 @@ class RpcFrameReader {
   List<({int opcode, String payload})> add(List<int> chunk) {
     _pending.addAll(chunk);
     final frames = <({int opcode, String payload})>[];
-    while (_pending.length >= 8) {
+    while (_pending.length >= _frameHeaderBytes) {
       final opcode = _u32(_pending, 0);
-      final length = _u32(_pending, 4);
+      final length = _u32(_pending, _frameFieldBytes);
       if (length < 0 || length > _maxFrameBytes) {
         throw RpcProtocolException('implausible frame length $length');
       }
-      if (_pending.length < 8 + length) break;
-      final body = _pending.sublist(8, 8 + length);
-      _pending.removeRange(0, 8 + length);
+      if (_pending.length < _frameHeaderBytes + length) break;
+      final body = _pending.sublist(
+        _frameHeaderBytes,
+        _frameHeaderBytes + length,
+      );
+      _pending.removeRange(0, _frameHeaderBytes + length);
       frames.add((
         opcode: opcode,
         payload: utf8.decode(body, allowMalformed: true),
       ));
     }
+
     return frames;
   }
 
   static int _u32(List<int> bytes, int at) =>
       bytes[at] |
-      (bytes[at + 1] << 8) |
-      (bytes[at + 2] << 16) |
-      (bytes[at + 3] << 24);
+      (bytes[at + 1] << _bitsPerByte) |
+      (bytes[at + 2] << (_bitsPerByte * 2)) |
+      (bytes[at + 3] << (_bitsPerByte * 3));
 }
 
 // ---------- Client ----------
@@ -250,10 +311,22 @@ abstract interface class DiscordRpc {
   /// succeeded.
   bool get isConnected;
 
+  /// Records the application id the handshake presents; nothing is sent until
+  /// `connect` runs.
   Future<void> initialize(String appId);
+
+  /// Opens a socket and handshakes on it, throwing when Discord is absent or
+  /// refuses the application id.
   Future<void> connect();
+
+  /// Publishes the presence, replacing whatever Discord shows for this
+  /// application.
   Future<void> setActivity(DiscordActivity activity);
+
+  /// Removes the presence this application published.
   Future<void> clearActivity();
+
+  /// Ends the session, telling Discord first where the link is up.
   Future<void> disconnect();
 }
 
@@ -288,6 +361,8 @@ class _IpcSession {
 /// it. Reconnection is the caller's business (NixieTube runs a periodic
 /// retry), so this class never retries on its own.
 class DiscordIpcClient implements DiscordRpc {
+  /// Probes the given socket paths, or the protocol's own list when
+  /// `socketPaths` is null.
   DiscordIpcClient({List<String>? socketPaths})
     : _socketPaths = socketPaths ?? defaultSocketPaths();
 
@@ -318,43 +393,22 @@ class DiscordIpcClient implements DiscordRpc {
   /// report the real cause.
   @override
   Future<void> connect() async {
-    if (_clientId == null || _clientId!.isEmpty) {
+    final clientId = _clientId;
+    if (clientId == null || clientId.isEmpty) {
       throw StateError('no Discord application id configured');
     }
     // Serialize: a second caller while one is in flight awaits the
     // same attempt instead of opening a parallel socket (the
     // superseded session would otherwise leave its handshake
     // completer dangling for the full timeout).
-    if (_connectInFlight != null) return _connectInFlight!;
-    final future = _doConnect();
+    final inFlight = _connectInFlight;
+    if (inFlight != null) return inFlight;
+    final future = _doConnect(clientId);
     _connectInFlight = future;
     try {
       await future;
     } finally {
       _connectInFlight = null;
-    }
-  }
-
-  Future<void> _doConnect() async {
-    await disconnect();
-    final session = _IpcSession(await _openSocket());
-    _session = session;
-    session.subscription = session.socket.listen(
-      (chunk) => _onData(session, chunk),
-      onDone: () => _onClosed(session),
-      onError: (Object _) => _onClosed(session),
-      cancelOnError: true,
-    );
-    try {
-      session.socket.add(encodeHandshakeFrame(_clientId!));
-      await session.handshake.future.timeout(
-        _connectTimeout,
-        onTimeout: () => throw TimeoutException('no READY from Discord'),
-      );
-      _connected = true;
-    } catch (_) {
-      await _retire(session);
-      rethrow;
     }
   }
 
@@ -395,12 +449,52 @@ class DiscordIpcClient implements DiscordRpc {
     if (_connected) {
       try {
         await _write(_opClose, '{}');
-      } catch (_) {}
+      } on Object catch (_) {}
     }
     _connected = false;
     final session = _session;
     _session = null;
     if (session != null) await _retire(session);
+  }
+
+  /// The `discord-ipc-{0..9}` paths in the order the protocol documents:
+  /// `XDG_RUNTIME_DIR`, `TMPDIR`, `TMP`, `TEMP`, then `/tmp`, each probed
+  /// for every index before moving on to the next directory.
+  static List<String> defaultSocketPaths([Map<String, String>? env]) {
+    final environment = env ?? Platform.environment;
+    final dirs = <String>[
+      for (final key in const ['XDG_RUNTIME_DIR', 'TMPDIR', 'TMP', 'TEMP'])
+        if (environment[key] case final dir? when dir.isNotEmpty) dir,
+      '/tmp',
+    ];
+
+    return [
+      for (final dir in dirs)
+        for (var i = 0; i < _maxSocketIndex; i++) '$dir/discord-ipc-$i',
+    ];
+  }
+
+  Future<void> _doConnect(String clientId) async {
+    await disconnect();
+    final session = _IpcSession(await _openSocket());
+    _session = session;
+    session.subscription = session.socket.listen(
+      (chunk) => _onData(session, chunk),
+      onDone: () => _onClosed(session),
+      onError: (Object _) => _onClosed(session),
+      cancelOnError: true,
+    );
+    try {
+      session.socket.add(encodeHandshakeFrame(clientId));
+      await session.handshake.future.timeout(
+        _connectTimeout,
+        onTimeout: () => throw TimeoutException('no READY from Discord'),
+      );
+      _connected = true;
+    } catch (_) {
+      await _retire(session);
+      rethrow;
+    }
   }
 
   String _nextNonce() => '$pid-${_nonce++}';
@@ -424,6 +518,7 @@ class DiscordIpcClient implements DiscordRpc {
       frames = session.reader.add(chunk);
     } on RpcProtocolException {
       _onClosed(session);
+
       return;
     }
     for (final frame in frames) {
@@ -454,7 +549,7 @@ class DiscordIpcClient implements DiscordRpc {
       try {
         final json = jsonDecode(payload);
         if (json is Map) reason = json['message']?.toString();
-      } catch (_) {}
+      } on Object catch (_) {}
       handshake.completeError(
         StateError(reason ?? 'Discord closed the IPC connection'),
       );
@@ -470,13 +565,14 @@ class DiscordIpcClient implements DiscordRpc {
       final decoded = jsonDecode(payload);
       if (decoded is! Map) return;
       json = decoded.cast<String, dynamic>();
-    } catch (_) {
+    } on Object catch (_) {
       return;
     }
     final evt = json['evt'];
     final handshake = session.handshake;
     if (evt == 'READY') {
       if (!handshake.isCompleted) handshake.complete();
+
       return;
     }
     if (evt == 'ERROR') {
@@ -517,14 +613,14 @@ class DiscordIpcClient implements DiscordRpc {
     }
     try {
       await session.subscription?.cancel();
-    } catch (_) {}
+    } on Object catch (_) {}
     session.subscription = null;
     try {
       await session.socket.close();
-    } catch (_) {}
+    } on Object catch (_) {}
     try {
       await session.socket.done;
-    } catch (_) {}
+    } on Object catch (_) {}
   }
 
   /// Connects to the first socket that accepts us.
@@ -537,7 +633,7 @@ class DiscordIpcClient implements DiscordRpc {
           0,
           timeout: _connectTimeout,
         );
-      } catch (e) {
+      } on Object catch (e) {
         last = e;
       }
     }
@@ -546,21 +642,5 @@ class DiscordIpcClient implements DiscordRpc {
           ? 'no Discord IPC socket found (is Discord running?)'
           : 'no Discord IPC socket reachable: $last',
     );
-  }
-
-  /// The `discord-ipc-{0..9}` paths in the order the protocol documents:
-  /// `XDG_RUNTIME_DIR`, `TMPDIR`, `TMP`, `TEMP`, then `/tmp`, each probed
-  /// for every index before moving on to the next directory.
-  static List<String> defaultSocketPaths([Map<String, String>? env]) {
-    final environment = env ?? Platform.environment;
-    final dirs = <String>[
-      for (final key in const ['XDG_RUNTIME_DIR', 'TMPDIR', 'TMP', 'TEMP'])
-        if (environment[key] case final dir? when dir.isNotEmpty) dir,
-      '/tmp',
-    ];
-    return [
-      for (final dir in dirs)
-        for (var i = 0; i < _maxSocketIndex; i++) '$dir/discord-ipc-$i',
-    ];
   }
 }

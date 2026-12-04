@@ -2,47 +2,23 @@
 // the top songs and the rails, while a wide window keeps it beside the
 // top songs.
 
-import 'dart:io';
-
 import 'package:flutter_test/flutter_test.dart';
-
-import 'fakes.dart';
-
 import 'package:material_ui/material_ui.dart';
-import 'package:provider/provider.dart';
-
-import 'package:nixietube/core/artwork/artwork_store.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/models/models.dart';
-import 'package:nixietube/core/player/player_controller.dart';
-import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/screens/detail_screen.dart';
 import 'package:nixietube/ui/theme.dart';
+import 'package:provider/provider.dart';
 
-/// Boots an [AppState] whose detail is already a loaded [artist].
+import 'fakes.dart';
+
+/// Boots an `AppState` whose detail is already a loaded `artist`.
 Future<void> _pumpArtist(WidgetTester tester, {required Size size}) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1.0;
   addTearDown(tester.view.resetPhysicalSize);
-  final dir = Directory.systemTemp.createTempSync('nt-artist-layout');
-  addTearDown(() => dir.deleteSync(recursive: true));
-  final tube = InnerTube();
-  addTearDown(tube.close);
-  final player = PlayerController(
-    engine: FakeEngine(),
-    tube: tube,
-    configDirPath: dir.path,
-  );
-  addTearDown(player.dispose);
-  final state = AppState(
-    tube: tube,
-    player: player,
-    art: ArtworkStore(cacheDirPath: '${dir.path}/art'),
-    config: SysConfig(configPath: '${dir.path}/config.properties'),
-    openUrl: (_) async {},
-  );
-  addTearDown(state.dispose);
+  final state = await bootAppState(tube: InnerTube());
   state.detail = DetailUiState(loading: false, artist: _artist);
   await tester.pumpWidget(
     MaterialApp(

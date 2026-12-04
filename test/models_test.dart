@@ -4,6 +4,9 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nixietube/core/models/models.dart';
 
+/// The width an upscale asks for: the largest thumbnail size YouTube serves.
+const _upscaleTargetPx = 540;
+
 void main() {
   group('Thumbnail.isSquare', () {
     test('explicit dimensions win', () {
@@ -37,13 +40,13 @@ void main() {
 
     test('rewrites known w/h proportionally', () {
       const t = Thumbnail('https://x/y=w60-h60-l90-rj', width: 60, height: 60);
-      final up = t.upscaledTo(540);
+      final up = t.upscaledTo(_upscaleTargetPx);
       expect(up.url, contains('=w540-h540'));
     });
 
     test('appends a width request when no size param exists', () {
       const t = Thumbnail('https://x/plain.jpg');
-      expect(t.upscaledTo(540).url, 'https://x/plain.jpg=w540');
+      expect(t.upscaledTo(_upscaleTargetPx).url, 'https://x/plain.jpg=w540');
     });
   });
 

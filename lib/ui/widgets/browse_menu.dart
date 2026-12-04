@@ -9,19 +9,19 @@ import 'dart:async' show unawaited;
 import 'package:flutter/services.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/theme.dart';
+import 'package:nixietube/ui/widgets/album_info.dart';
+import 'package:nixietube/ui/widgets/track_menu_scope.dart';
 import 'package:provider/provider.dart';
-
-import '../../core/models/models.dart';
-import '../app_state.dart';
-import '../theme.dart';
-import 'album_info.dart';
-import 'track_menu_scope.dart';
 
 /// Menu entries for a browsable card.
 List<Widget> browseMenuItems(BuildContext context, BrowseItem item) {
   final state = context.read<AppState>();
   final playable = item.browseId.startsWith('MPRE') || item.isPlaylist;
   final albumInfoAvailable = _isAlbumId(item.browseId);
+
   return [
     if (playable)
       M3EMenuItemButton(
@@ -77,6 +77,7 @@ Future<void> _showAlbumInfo(BuildContext context, BrowseItem item) async {
         content: Text("Couldn't load this album — check your connection."),
       ),
     );
+
     return;
   }
   await showDialog<void>(
@@ -130,9 +131,16 @@ Future<void> _shuffleAlbumOrPlaylist(
 
 /// Right-click and ⋮ menu for a browsable card.
 class BrowseMenuTarget extends StatefulWidget {
+  /// Creates the target around `child`, opening the menu for `item` on
+  /// right-click, on a long press, or from the ⋮ anchor where a pointer
+  /// can hover.
   const BrowseMenuTarget({super.key, required this.item, required this.child});
 
+  /// The browsable card the menu acts on: play, shuffle, queue and the
+  /// rest.
   final BrowseItem item;
+
+  /// The card itself, wrapped so that it can be pressed.
   final Widget child;
 
   @override
@@ -146,10 +154,11 @@ class _BrowseMenuTargetState extends State<BrowseMenuTarget>
     final showAnchor = anchorWanted;
     updateAnchorVisibility(showAnchor);
     final keyed = KeyedSubtree(key: menuChildKey, child: widget.child);
-    // On phones there is no right-click: press and hold the card opens
-    // the same menu at the press point.
+    // A touch host has no hover for the ⋮ and no right-click: press and
+    // hold opens the same menu at the press point, at any width — a
+    // tablet or a sideways phone takes the wide layout and keeps the hold.
     final void Function(LongPressStartDetails)? longPress =
-        isCompactLayout(context)
+        holdOpensMenu(context)
         ? (details) => openTrackMenu(
             context,
             menuController,
@@ -166,11 +175,12 @@ class _BrowseMenuTargetState extends State<BrowseMenuTarget>
       child: child,
     );
     if (!showAnchor) return wrap(keyed);
+
     return wrap(
       M3EMenuAnchor(
         controller: menuController,
         menuChildren: browseMenuItems(context, widget.item),
-        builder: (ctx, controller, child) => child!,
+        builder: (ctx, controller, child) => child ?? keyed,
         onClose: () => closeTrackMenu(context, menuController),
         consumeOutsideTaps: false,
         child: keyed,

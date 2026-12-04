@@ -4,18 +4,19 @@
 
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:nixietube/core/player/player_state.dart';
+import 'package:nixietube/ui/app_state.dart';
 import 'package:provider/provider.dart';
-
-import '../../core/player/player_state.dart';
-import '../app_state.dart';
 
 /// Moon button opening the sleep timer sheet.
 ///
 /// Static indicator only (active colour) — the live remaining time lives in
 /// the title menu's label, so no ticking timers exist anywhere in this UI.
 class SleepTimerButton extends StatelessWidget {
+  /// Creates the button for the timer mode of [state]'s player.
   const SleepTimerButton({super.key, required this.state});
 
+  /// The app state the current sleep timer mode is read from.
   final AppState state;
 
   @override
@@ -25,6 +26,7 @@ class SleepTimerButton extends StatelessWidget {
     );
     final scheme = Theme.of(context).colorScheme;
     final active = mode != SleepTimerMode.off;
+
     return IconButton(
       icon: Icon(active ? Icons.bedtime_rounded : Icons.bedtime_outlined),
       tooltip: active ? 'Sleep timer on' : 'Sleep timer',
@@ -38,6 +40,10 @@ class SleepTimerButton extends StatelessWidget {
 /// stays free of player wiring.
 enum _SleepChoice { off, m15, m30, m45, m60, endOfTrack, endOfQueue }
 
+/// Shows the sleep timer choices and applies the picked one to the player.
+///
+/// The future completes when the sheet closes, whether or not a timer was
+/// set, so a caller can await the decision.
 Future<void> showSleepTimerSheet(BuildContext context) async {
   final mode = context.read<AppState>().playerState.sleepTimerMode;
   String label(_SleepChoice c) => switch (c) {

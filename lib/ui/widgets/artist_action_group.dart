@@ -7,11 +7,10 @@ import 'dart:async' show unawaited;
 
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/theme.dart';
 import 'package:provider/provider.dart';
-
-import '../../core/models/models.dart';
-import '../app_state.dart';
-import '../theme.dart';
 
 /// Gap between the group's segments.
 const double _segmentSpacing = 2.0;
@@ -26,6 +25,8 @@ const double _minSegmentWidth = 88.0;
 /// the row ([fillWidth]); the wide hero leaves each segment at its content
 /// width, so the group closes the name row's right edge.
 class ArtistActionGroup extends StatelessWidget {
+  /// Builds the group for `artist`, reading the account and the subscription
+  /// verdict from the app state above it.
   const ArtistActionGroup({
     super.key,
     required this.artist,
@@ -33,12 +34,15 @@ class ArtistActionGroup extends StatelessWidget {
     this.semanticLabel = 'Artist actions',
   });
 
+  /// The artist the segments act on: Subscribe follows this channel, Shuffle
+  /// and Radio queue these songs.
   final ArtistDetail artist;
 
   /// Stretches the segments over the available width instead of sizing each
   /// one to its own label.
   final bool fillWidth;
 
+  /// Name read out for the group as a whole, ahead of its segments.
   final String semanticLabel;
 
   @override
@@ -49,10 +53,11 @@ class ArtistActionGroup extends StatelessWidget {
     final detailItem = context.select<AppState, BrowseItem?>(
       (s) => s.detailItem,
     );
-    final subscribed = context.select<AppState, bool>(
-      (s) =>
-          s.detailItem == null ? false : s.isSubscribed(s.detailItem!.browseId),
-    );
+    final subscribed = context.select<AppState, bool>((s) {
+      final item = s.detailItem;
+
+      return item != null && s.isSubscribed(item.browseId);
+    });
     // Subscribe leads as the group's main action when signed in; signed out,
     // only the listening modes remain.
     final channelId = signedIn ? detailItem?.browseId : null;
@@ -115,7 +120,6 @@ class ArtistActionGroup extends StatelessWidget {
 
     Widget group(double? width) => M3EToggleButtonGroup(
       type: M3EButtonGroupType.connected,
-      size: M3EButtonSize.sm,
       spacing: _segmentSpacing,
       semanticLabel: semanticLabel,
       overflow: M3EButtonGroupOverflow.none,
@@ -137,10 +141,12 @@ class ArtistActionGroup extends StatelessWidget {
     // Content-width segments keep the wide hero's name row from stretching
     // a three-button group over the whole window.
     if (!fillWidth) return group(null);
+
     return LayoutBuilder(
       builder: (context, c) {
         final segment = ((c.maxWidth - _segmentSpacing * (count - 1)) / count)
             .clamp(_minSegmentWidth, double.infinity);
+
         return group(segment);
       },
     );
@@ -169,13 +175,17 @@ Future<void> _startArtistRadio(
 /// Play all for the artist's top songs, shaped to sit in the "Top songs"
 /// header beside See all.
 class ArtistPlayAllButton extends StatelessWidget {
+  /// Builds the button; it queues every top song at once and stays disabled
+  /// while the artist has none.
   const ArtistPlayAllButton({super.key, required this.artist});
 
+  /// The artist whose top songs Play all queues.
   final ArtistDetail artist;
 
   @override
   Widget build(BuildContext context) {
     final state = context.read<AppState>();
+
     return M3EFilledButton.icon(
       onPressed: artist.topSongs.isEmpty
           ? null
@@ -183,7 +193,6 @@ class ArtistPlayAllButton extends StatelessWidget {
       icon: const Icon(Icons.play_arrow_rounded),
       label: const Text('Play all'),
       size: M3EButtonSize.fromBase(M3EButtonSize.sm, height: 36, iconSize: 20),
-      shape: M3EButtonShape.round,
     );
   }
 }

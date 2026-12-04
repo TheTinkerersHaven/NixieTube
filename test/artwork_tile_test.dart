@@ -9,22 +9,80 @@ import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 import 'package:material_ui/material_ui.dart';
-import 'package:provider/provider.dart';
-import 'package:skeletonizer/skeletonizer.dart';
-
 import 'package:nixietube/core/artwork/artwork_store.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
+import 'package:nixietube/core/innertube/stream_resolver.dart';
 import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/core/player/player_controller.dart';
 import 'package:nixietube/core/player/player_engine.dart';
-import 'package:nixietube/core/innertube/stream_resolver.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/artwork_image.dart';
 import 'package:nixietube/ui/widgets/cards.dart';
+import 'package:provider/provider.dart';
+import 'package:skeletonizer/skeletonizer.dart';
 
 import 'mock_dio.dart';
+
+// Fixture measurements and colours. Every frame is painted the same flat
+// green, so a decoded frame is never mistaken for the palette test's red
+// cover or blue still.
+const _greenR = 10;
+const _greenG = 200;
+const _greenB = 30;
+
+/// The 16:9 still the fallback test serves when the square cover 404s.
+const _stillFrameW = 160;
+const _stillFrameH = 90;
+
+/// The 1280x720 frame the decode bound is measured against.
+const _wideFrameW = 1280;
+const _wideFrameH = 720;
+
+/// Its portrait counterpart.
+const _tallFrameW = 720;
+const _tallFrameH = 1280;
+
+/// A square source, larger than any cell it is drawn in.
+const _squareFramePx = 800;
+
+/// A source smaller than the box: it must never be upscaled to it.
+const _tinyFramePx = 30;
+
+/// A deliberately odd JPEG, so the header parse is not just a 4:3 guess.
+const _jpegFrameW = 420;
+const _jpegFrameH = 31;
+
+/// The plain fill of the PNG the dimensions test writes (no colour meaning).
+const _plainFillR = 10;
+const _plainFillG = 20;
+const _plainFillB = 30;
+
+/// The palette fixtures: a red square cover and a blue 16:9 frame of the
+/// same size, so a red palette proves which one was decoded.
+const _paletteCellPx = 100;
+const _coverR = 200;
+const _coverG = 20;
+const _coverB = 20;
+const _stillR = 20;
+const _stillG = 20;
+const _stillB = 200;
+
+/// The decode the 48 dp box asks for: 72 dp of short side (48 x 1.5
+/// headroom), which a 16:9 frame fills at 128 wide.
+const _shortSideDecodePx = 72;
+const _wideDecodePx = 128;
+
+/// The same headroom over the expand grid's 300 dp and 150 dp cells.
+const _expandCellDecodePx = 450;
+const _smallCellDecodePx = 225;
+
+// Pump turns a settling loop waits for, at the pump interval of its test.
+const _fallbackSettleTurns = 20;
+const _tileSettleTurns = 15;
+const _paletteSettleTurns = 20;
+const _decodeSettleTurns = 10;
 
 class _FakeEngine implements PlayerEngine {
   @override
@@ -67,6 +125,7 @@ class _RecordingStore extends ArtworkStore {
   @override
   Future<File?> file(String url) {
     requested.add(url);
+
     return Future.value(files[url]);
   }
 
@@ -85,6 +144,7 @@ class _PaletteStore extends ArtworkStore {
   @override
   Future<img.Image?> image(String url) {
     requested.add(url);
+
     return Future.value(images[url]);
   }
 
@@ -95,6 +155,7 @@ class _PaletteStore extends ArtworkStore {
     requested.add(url);
     final image = images[url];
     if (image == null) return null;
+
     return coverBands(image);
   }
 }
@@ -126,6 +187,7 @@ img.Image _solid(int w, int h, int r, int g, int b) {
       image.setPixelRgb(x, y, r, g, b);
     }
   }
+
   return image;
 }
 
@@ -155,6 +217,7 @@ img.Image _solid(int w, int h, int r, int g, int b) {
     openUrl: (_) async {},
   );
   addTearDown(state.dispose);
+
   return (state: state, tube: tube);
 }
 
@@ -184,7 +247,7 @@ void main() {
       await _pumpTile(
         tester,
         state,
-        const Skeletonizer(enabled: true, child: ArtworkImage(null, size: 48)),
+        const Skeletonizer(child: ArtworkImage(null, size: 48)),
       );
       await tester.pump();
       // One bone for the whole tile — never the flat box with a
@@ -226,7 +289,11 @@ void main() {
       final dir = Directory.systemTemp.createTempSync('nt-tile-miss');
       addTearDown(() => dir.deleteSync(recursive: true));
       final frame = File('${dir.path}/frame.png')
-        ..writeAsBytesSync(img.encodePng(_solid(160, 90, 10, 200, 30)));
+        ..writeAsBytesSync(
+          img.encodePng(
+            _solid(_stillFrameW, _stillFrameH, _greenR, _greenG, _greenB),
+          ),
+        );
       final store = _RecordingStore(
         cacheDirPath: '${dir.path}/art',
         files: {frameUrl: frame},
@@ -241,7 +308,11 @@ void main() {
       await tester.pump();
       // The 404 resolution settles over several microtask turns; drain
       // until the frame fallback lands (bounded).
-      for (var i = 0; i < 20 && find.byType(Image).evaluate().isEmpty; i++) {
+      for (
+        var i = 0;
+        i < _fallbackSettleTurns && find.byType(Image).evaluate().isEmpty;
+        i++
+      ) {
         await tester.pump(const Duration(milliseconds: 50));
       }
       // No square art exists for this video, so the tile shows the 16:9
@@ -281,7 +352,11 @@ void main() {
           onTap: () {},
         ),
       );
-      for (var i = 0; i < 15 && find.byType(Image).evaluate().isEmpty; i++) {
+      for (
+        var i = 0;
+        i < _tileSettleTurns && find.byType(Image).evaluate().isEmpty;
+        i++
+      ) {
         await tester.pump(const Duration(milliseconds: 100));
       }
       expect(store.requested, contains(squareUrl));
@@ -316,7 +391,11 @@ void main() {
         state,
         const ArtworkImage(rawUrl, size: 48, squareCoverKey: vid),
       );
-      for (var i = 0; i < 15 && find.byType(Image).evaluate().isEmpty; i++) {
+      for (
+        var i = 0;
+        i < _tileSettleTurns && find.byType(Image).evaluate().isEmpty;
+        i++
+      ) {
         await tester.pump(const Duration(milliseconds: 100));
       }
       // The tile asked for the square cover — never the raw frame —
@@ -354,7 +433,11 @@ void main() {
         state,
         const ArtworkImage(rawA, size: 48, squareCoverKey: vid),
       );
-      for (var i = 0; i < 15 && find.byType(Image).evaluate().isEmpty; i++) {
+      for (
+        var i = 0;
+        i < _tileSettleTurns && find.byType(Image).evaluate().isEmpty;
+        i++
+      ) {
         await tester.pump(const Duration(milliseconds: 100));
       }
       expect(find.byType(Image), findsOneWidget);
@@ -390,14 +473,27 @@ void main() {
       final art = _PaletteStore(
         cacheDirPath: '${dir.path}/art',
         images: {
-          squareUrl: _solid(100, 100, 200, 20, 20),
-          rawUrl: _solid(100, 100, 20, 20, 200),
+          squareUrl: _solid(
+            _paletteCellPx,
+            _paletteCellPx,
+            _coverR,
+            _coverG,
+            _coverB,
+          ),
+          rawUrl: _solid(
+            _paletteCellPx,
+            _paletteCellPx,
+            _stillR,
+            _stillG,
+            _stillB,
+          ),
         },
       );
       final httpCalls = <String>[];
       final tube = InnerTube(
         dio: mockDio((options) async {
           httpCalls.add(options.uri.toString());
+
           return (404, '');
         }),
         squareCoversPath: '${dir.path}/square-covers.json',
@@ -431,7 +527,11 @@ void main() {
       );
       const filler = Track(videoId: 'v2', title: 'Other', durationSec: 200);
       state.playSongs([track, filler], 0);
-      for (var i = 0; i < 20 && state.coverPalette.isEmpty; i++) {
+      for (
+        var i = 0;
+        i < _paletteSettleTurns && state.coverPalette.isEmpty;
+        i++
+      ) {
         await tester.pump(const Duration(milliseconds: 100));
       }
       expect(state.coverPalette, isNotEmpty);
@@ -464,7 +564,13 @@ void main() {
     addTearDown(store.close);
     const url = 'https://x/v.png';
     final path = store.tileFilePath(url);
-    final image = _solid(1280, 720, 10, 20, 30);
+    final image = _solid(
+      _wideFrameW,
+      _wideFrameH,
+      _plainFillR,
+      _plainFillG,
+      _plainFillB,
+    );
     await File(path).writeAsBytes(img.encodePng(image));
     expect(await store.tileSize(url), (1280, 720));
     expect(await store.tileSize('https://x/missing.png'), isNull);
@@ -477,7 +583,9 @@ void main() {
     addTearDown(store.close);
     const url = 'https://x/v.jpg';
     final path = store.tileFilePath(url);
-    await File(path).writeAsBytes(img.encodeJpg(_solid(420, 31, 1, 2, 3)));
+    await File(path).writeAsBytes(
+      img.encodeJpg(_solid(_jpegFrameW, _jpegFrameH, 1, 2, 3)),
+    );
     expect(await store.tileSize(url), (420, 31));
     // An unknown container yields no guess: the caller decodes it
     // unbounded instead of risking a wrong aspect.
@@ -486,235 +594,288 @@ void main() {
     expect(await store.tileSize('https://x/z.webp'), isNull);
   });
 
-  group('bounded decodes', () {
-    ImageProvider? providerOf(WidgetTester tester) {
-      if (find.byType(Image).evaluate().isEmpty) return null;
-      return tester.widget<Image>(find.byType(Image)).image;
-    }
+  group(
+    'bounded decodes',
+    () {
+      ImageProvider? providerOf(WidgetTester tester) {
+        if (find.byType(Image).evaluate().isEmpty) return null;
 
-    Future<void> settleDecode(WidgetTester tester) async {
-      for (var i = 0; i < 10 && find.byType(Image).evaluate().isEmpty; i++) {
-        await tester.pump(const Duration(milliseconds: 50));
+        return tester.widget<Image>(find.byType(Image)).image;
       }
-    }
 
-    testWidgets('a landscape frame decodes its width so the height reaches the '
-        'box', (tester) async {
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(tester.view.resetDevicePixelRatio);
-      final dir = Directory.systemTemp.createTempSync('nt-tile-bound');
-      addTearDown(() => dir.deleteSync(recursive: true));
-      final f = File('${dir.path}/wide.png')
-        ..writeAsBytesSync(img.encodePng(_solid(1280, 720, 10, 200, 30)));
-      final store = _SizedFileStore(
-        cacheDirPath: '${dir.path}/art',
-        f: f,
-        dims: (1280, 720),
-      );
-      addTearDown(store.close);
-      final env = _harness(art: store);
-      await _pumpTile(
-        tester,
-        env.state,
-        const ArtworkImage('https://bound.invalid/wide.jpg', size: 48),
-      );
-      await settleDecode(tester);
-      expect(find.byType(Image), findsOneWidget);
-      final provider = providerOf(tester);
-      expect(provider, isA<ResizeImage>());
-      // Box short side 48px: the 16:9 frame must decode 48*16/9 wide so
-      // its height covers the box without upscaling.
-      expect((provider as ResizeImage).width, 128);
-      expect(provider.allowUpscaling, isFalse);
-    });
+      ResizeImage resizedProviderOf(WidgetTester tester) {
+        final provider = providerOf(tester);
+        if (provider is! ResizeImage) fail('no resized provider on the tile');
 
-    testWidgets('a portrait frame decodes the box short side wide', (
-      tester,
-    ) async {
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(tester.view.resetDevicePixelRatio);
-      final dir = Directory.systemTemp.createTempSync('nt-tile-bound');
-      addTearDown(() => dir.deleteSync(recursive: true));
-      final f = File('${dir.path}/tall.png')
-        ..writeAsBytesSync(img.encodePng(_solid(720, 1280, 10, 200, 30)));
-      final store = _SizedFileStore(
-        cacheDirPath: '${dir.path}/art',
-        f: f,
-        dims: (720, 1280),
-      );
-      addTearDown(store.close);
-      final env = _harness(art: store);
-      await _pumpTile(
-        tester,
-        env.state,
-        const ArtworkImage('https://bound.invalid/tall.jpg', size: 48),
-      );
-      await settleDecode(tester);
-      expect(find.byType(Image), findsOneWidget);
-      // Portrait: the short side is the width, decoded at the box's
-      // device pixels exactly; the height follows by aspect.
-      final provider = providerOf(tester) as ResizeImage;
-      expect(provider.width, 72);
-      expect(provider.allowUpscaling, isFalse);
-    });
+        return provider;
+      }
 
-    testWidgets('a HiDPI tile decodes at the device-pixel box', (tester) async {
-      tester.view.devicePixelRatio = 2.0;
-      addTearDown(tester.view.resetDevicePixelRatio);
-      final dir = Directory.systemTemp.createTempSync('nt-tile-bound');
-      addTearDown(() => dir.deleteSync(recursive: true));
-      final f = File('${dir.path}/square.png')
-        ..writeAsBytesSync(img.encodePng(_solid(800, 800, 10, 200, 30)));
-      final store = _SizedFileStore(
-        cacheDirPath: '${dir.path}/art',
-        f: f,
-        dims: (800, 800),
-      );
-      addTearDown(store.close);
-      final env = _harness(art: store);
-      await _pumpTile(
-        tester,
-        env.state,
-        const ArtworkImage('https://bound.invalid/square.jpg', size: 48),
-      );
-      await settleDecode(tester);
-      expect(find.byType(Image), findsOneWidget);
-      // The target is logical (48px box × 1.5 headroom); ResizeImage
-      // multiplies it by the 2x device pixel ratio at resolve, so the
-      // decode lands at 144 device pixels on the short side.
-      final provider = providerOf(tester) as ResizeImage;
-      expect(provider.width, 72);
-      expect(provider.useLogicalSize, isTrue);
-    });
+      Future<void> settleDecode(WidgetTester tester) async {
+        for (
+          var i = 0;
+          i < _decodeSettleTurns && find.byType(Image).evaluate().isEmpty;
+          i++
+        ) {
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+      }
 
-    testWidgets('a tiny source never upscales to the box', (tester) async {
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(tester.view.resetDevicePixelRatio);
-      final dir = Directory.systemTemp.createTempSync('nt-tile-bound');
-      addTearDown(() => dir.deleteSync(recursive: true));
-      final f = File('${dir.path}/tiny.png')
-        ..writeAsBytesSync(img.encodePng(_solid(30, 30, 10, 200, 30)));
-      final store = _SizedFileStore(
-        cacheDirPath: '${dir.path}/art',
-        f: f,
-        dims: (30, 30),
+      testWidgets(
+        'a landscape frame decodes its width so the height reaches the '
+        'box',
+        (tester) async {
+          tester.view.devicePixelRatio = 1.0;
+          addTearDown(tester.view.resetDevicePixelRatio);
+          final dir = Directory.systemTemp.createTempSync('nt-tile-bound');
+          addTearDown(() => dir.deleteSync(recursive: true));
+          final f = File('${dir.path}/wide.png')
+            ..writeAsBytesSync(
+              img.encodePng(
+                _solid(_wideFrameW, _wideFrameH, _greenR, _greenG, _greenB),
+              ),
+            );
+          final store = _SizedFileStore(
+            cacheDirPath: '${dir.path}/art',
+            f: f,
+            dims: (1280, 720),
+          );
+          addTearDown(store.close);
+          final env = _harness(art: store);
+          await _pumpTile(
+            tester,
+            env.state,
+            const ArtworkImage('https://bound.invalid/wide.jpg', size: 48),
+          );
+          await settleDecode(tester);
+          expect(find.byType(Image), findsOneWidget);
+          final provider = resizedProviderOf(tester);
+          expect(provider, isA<ResizeImage>());
+          // Box short side 48px: the 16:9 frame must decode 48*16/9 wide so
+          // its height covers the box without upscaling.
+          expect(provider.width, _wideDecodePx);
+          expect(provider.allowUpscaling, isFalse);
+        },
       );
-      addTearDown(store.close);
-      final env = _harness(art: store);
-      await _pumpTile(
-        tester,
-        env.state,
-        const ArtworkImage('https://bound.invalid/tiny.jpg', size: 48),
-      );
-      await settleDecode(tester);
-      expect(find.byType(Image), findsOneWidget);
-      // The 30px source is smaller than the 48px box (72 logical target):
-      // `allowUpscaling: false` makes ResizeImage clamp the decode to the
-      // file's own width, so it upscales only during the fit and never
-      // invents pixels.
-      final provider = providerOf(tester) as ResizeImage;
-      expect(provider.width, 72);
-      expect(provider.useLogicalSize, isTrue);
-      expect(provider.allowUpscaling, isFalse);
-    });
 
-    testWidgets('an expand tile decodes its painted cell, not the size prop', (
-      tester,
-    ) async {
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(tester.view.resetDevicePixelRatio);
-      final dir = Directory.systemTemp.createTempSync('nt-tile-bound');
-      addTearDown(() => dir.deleteSync(recursive: true));
-      final f = File('${dir.path}/sq.png')
-        ..writeAsBytesSync(img.encodePng(_solid(800, 800, 10, 200, 30)));
-      final store = _SizedFileStore(
-        cacheDirPath: '${dir.path}/art',
-        f: f,
-        dims: (800, 800),
-      );
-      addTearDown(store.close);
-      final env = _harness(art: store);
-      // The grid puts expand tiles in cells of their own size; the
-      // decode must match the cell (300), not the fallback prop (48).
-      await _pumpTile(
+      testWidgets('a portrait frame decodes the box short side wide', (
         tester,
-        env.state,
-        SizedBox(
-          width: 300,
-          height: 300,
-          child: ArtworkImage(
-            'https://bound.invalid/cell.jpg',
-            size: 48,
-            expand: true,
+      ) async {
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetDevicePixelRatio);
+        final dir = Directory.systemTemp.createTempSync('nt-tile-bound');
+        addTearDown(() => dir.deleteSync(recursive: true));
+        final f = File('${dir.path}/tall.png')
+          ..writeAsBytesSync(
+            img.encodePng(
+              _solid(_tallFrameW, _tallFrameH, _greenR, _greenG, _greenB),
+            ),
+          );
+        final store = _SizedFileStore(
+          cacheDirPath: '${dir.path}/art',
+          f: f,
+          dims: (720, 1280),
+        );
+        addTearDown(store.close);
+        final env = _harness(art: store);
+        await _pumpTile(
+          tester,
+          env.state,
+          const ArtworkImage('https://bound.invalid/tall.jpg', size: 48),
+        );
+        await settleDecode(tester);
+        expect(find.byType(Image), findsOneWidget);
+        // Portrait: the short side is the width, decoded at the box's
+        // device pixels exactly; the height follows by aspect.
+        final provider = resizedProviderOf(tester);
+        expect(provider.width, _shortSideDecodePx);
+        expect(provider.allowUpscaling, isFalse);
+      });
+
+      testWidgets('a HiDPI tile decodes at the device-pixel box', (
+        tester,
+      ) async {
+        tester.view.devicePixelRatio = 2.0;
+        addTearDown(tester.view.resetDevicePixelRatio);
+        final dir = Directory.systemTemp.createTempSync('nt-tile-bound');
+        addTearDown(() => dir.deleteSync(recursive: true));
+        final f = File('${dir.path}/square.png')
+          ..writeAsBytesSync(
+            img.encodePng(
+              _solid(_squareFramePx, _squareFramePx, _greenR, _greenG, _greenB),
+            ),
+          );
+        final store = _SizedFileStore(
+          cacheDirPath: '${dir.path}/art',
+          f: f,
+          dims: (800, 800),
+        );
+        addTearDown(store.close);
+        final env = _harness(art: store);
+        await _pumpTile(
+          tester,
+          env.state,
+          const ArtworkImage('https://bound.invalid/square.jpg', size: 48),
+        );
+        await settleDecode(tester);
+        expect(find.byType(Image), findsOneWidget);
+        // The target is logical (48px box × 1.5 headroom); ResizeImage
+        // multiplies it by the 2x device pixel ratio at resolve, so the
+        // decode lands at 144 device pixels on the short side.
+        final provider = resizedProviderOf(tester);
+        expect(provider.width, _shortSideDecodePx);
+        expect(provider.useLogicalSize, isTrue);
+      });
+
+      testWidgets('a tiny source never upscales to the box', (tester) async {
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetDevicePixelRatio);
+        final dir = Directory.systemTemp.createTempSync('nt-tile-bound');
+        addTearDown(() => dir.deleteSync(recursive: true));
+        final f = File('${dir.path}/tiny.png')
+          ..writeAsBytesSync(
+            img.encodePng(
+              _solid(_tinyFramePx, _tinyFramePx, _greenR, _greenG, _greenB),
+            ),
+          );
+        final store = _SizedFileStore(
+          cacheDirPath: '${dir.path}/art',
+          f: f,
+          dims: (30, 30),
+        );
+        addTearDown(store.close);
+        final env = _harness(art: store);
+        await _pumpTile(
+          tester,
+          env.state,
+          const ArtworkImage('https://bound.invalid/tiny.jpg', size: 48),
+        );
+        await settleDecode(tester);
+        expect(find.byType(Image), findsOneWidget);
+        // The 30px source is smaller than the 48px box (72 logical target):
+        // `allowUpscaling: false` makes ResizeImage clamp the decode to the
+        // file's own width, so it upscales only during the fit and never
+        // invents pixels.
+        final provider = resizedProviderOf(tester);
+        expect(provider.width, _shortSideDecodePx);
+        expect(provider.useLogicalSize, isTrue);
+        expect(provider.allowUpscaling, isFalse);
+      });
+
+      testWidgets(
+        'an expand tile decodes its painted cell, not the size prop',
+        (
+          tester,
+        ) async {
+          tester.view.devicePixelRatio = 1.0;
+          addTearDown(tester.view.resetDevicePixelRatio);
+          final dir = Directory.systemTemp.createTempSync('nt-tile-bound');
+          addTearDown(() => dir.deleteSync(recursive: true));
+          final f = File('${dir.path}/sq.png')
+            ..writeAsBytesSync(
+              img.encodePng(
+                _solid(
+                  _squareFramePx,
+                  _squareFramePx,
+                  _greenR,
+                  _greenG,
+                  _greenB,
+                ),
+              ),
+            );
+          final store = _SizedFileStore(
+            cacheDirPath: '${dir.path}/art',
+            f: f,
+            dims: (800, 800),
+          );
+          addTearDown(store.close);
+          final env = _harness(art: store);
+          // The grid puts expand tiles in cells of their own size; the
+          // decode must match the cell (300), not the fallback prop (48).
+          await _pumpTile(
+            tester,
+            env.state,
+            const SizedBox(
+              width: 300,
+              height: 300,
+              child: ArtworkImage(
+                'https://bound.invalid/cell.jpg',
+                size: 48,
+                expand: true,
+              ),
+            ),
+          );
+          await settleDecode(tester);
+          expect(find.byType(Image), findsOneWidget);
+          expect(resizedProviderOf(tester).width, _expandCellDecodePx);
+        },
+      );
+
+      testWidgets('a small expand cell decodes small, not the prop size', (
+        tester,
+      ) async {
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetDevicePixelRatio);
+        final dir = Directory.systemTemp.createTempSync('nt-tile-bound');
+        addTearDown(() => dir.deleteSync(recursive: true));
+        final f = File('${dir.path}/sq.png')
+          ..writeAsBytesSync(
+            img.encodePng(
+              _solid(_squareFramePx, _squareFramePx, _greenR, _greenG, _greenB),
+            ),
+          );
+        final store = _SizedFileStore(
+          cacheDirPath: '${dir.path}/art',
+          f: f,
+          dims: (800, 800),
+        );
+        addTearDown(store.close);
+        final env = _harness(art: store);
+        await _pumpTile(
+          tester,
+          env.state,
+          const SizedBox(
+            width: 150,
+            height: 150,
+            child: ArtworkImage(
+              'https://bound.invalid/cell.jpg',
+              size: 200,
+              expand: true,
+            ),
           ),
-        ),
-      );
-      await settleDecode(tester);
-      expect(find.byType(Image), findsOneWidget);
-      expect((providerOf(tester) as ResizeImage).width, 450);
-    });
+        );
+        await settleDecode(tester);
+        expect(find.byType(Image), findsOneWidget);
+        // The size prop overshoots the painted cell here: decoding 200
+        // device pixels for a 150px box would waste memory — and the old
+        // bug in reverse, decode below the box, reads soft.
+        expect(resizedProviderOf(tester).width, _smallCellDecodePx);
+      });
 
-    testWidgets('a small expand cell decodes small, not the prop size', (
-      tester,
-    ) async {
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(tester.view.resetDevicePixelRatio);
-      final dir = Directory.systemTemp.createTempSync('nt-tile-bound');
-      addTearDown(() => dir.deleteSync(recursive: true));
-      final f = File('${dir.path}/sq.png')
-        ..writeAsBytesSync(img.encodePng(_solid(800, 800, 10, 200, 30)));
-      final store = _SizedFileStore(
-        cacheDirPath: '${dir.path}/art',
-        f: f,
-        dims: (800, 800),
-      );
-      addTearDown(store.close);
-      final env = _harness(art: store);
-      await _pumpTile(
+      testWidgets('an unreadable header decodes unbounded, never guesses', (
         tester,
-        env.state,
-        SizedBox(
-          width: 150,
-          height: 150,
-          child: ArtworkImage(
-            'https://bound.invalid/cell.jpg',
-            size: 200,
-            expand: true,
-          ),
-        ),
-      );
-      await settleDecode(tester);
-      expect(find.byType(Image), findsOneWidget);
-      // The size prop overshoots the painted cell here: decoding 200
-      // device pixels for a 150px box would waste memory — and the old
-      // bug in reverse, decode below the box, reads soft.
-      expect((providerOf(tester) as ResizeImage).width, 225);
-    });
-
-    testWidgets('an unreadable header decodes unbounded, never guesses', (
-      tester,
-    ) async {
-      final dir = Directory.systemTemp.createTempSync('nt-tile-bound');
-      addTearDown(() => dir.deleteSync(recursive: true));
-      final f = File('${dir.path}/opaque.bin')
-        ..writeAsBytesSync([1, 2, 3, 4, 5]);
-      final store = _SizedFileStore(
-        cacheDirPath: '${dir.path}/art',
-        f: f,
-        dims: null,
-      );
-      addTearDown(store.close);
-      final env = _harness(art: store);
-      await _pumpTile(
-        tester,
-        env.state,
-        const ArtworkImage('https://bound.invalid/opaque.jpg', size: 48),
-      );
-      await settleDecode(tester);
-      expect(find.byType(Image), findsOneWidget);
-      // No known aspect: fall back to the plain file image rather than
-      // risk a wrong target that lands the short side below the box.
-      expect(providerOf(tester), isA<FileImage>());
-    });
-  });
+      ) async {
+        final dir = Directory.systemTemp.createTempSync('nt-tile-bound');
+        addTearDown(() => dir.deleteSync(recursive: true));
+        final f = File('${dir.path}/opaque.bin')
+          ..writeAsBytesSync([1, 2, 3, 4, 5]);
+        final store = _SizedFileStore(
+          cacheDirPath: '${dir.path}/art',
+          f: f,
+          dims: null,
+        );
+        addTearDown(store.close);
+        final env = _harness(art: store);
+        await _pumpTile(
+          tester,
+          env.state,
+          const ArtworkImage('https://bound.invalid/opaque.jpg', size: 48),
+        );
+        await settleDecode(tester);
+        expect(find.byType(Image), findsOneWidget);
+        // No known aspect: fall back to the plain file image rather than
+        // risk a wrong target that lands the short side below the box.
+        expect(providerOf(tester), isA<FileImage>());
+      });
+    },
+  );
 }

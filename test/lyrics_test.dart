@@ -14,7 +14,26 @@ import 'mock_dio.dart';
 const _entry =
     '{"id":1,"trackName":"Swerve It","artistName":"Bou",'
     '"albumName":"Swerve it","duration":167.0,'
-    '"plainLyrics":"line one\\nline two"}';
+    r'"plainLyrics":"line one\nline two"}';
+
+/// The four lines the LRC fixture below parses to, and the stamps it writes
+/// them at: `[00:12.34]`, `[01:02.5]`, `[02:00]` and `[03:04.5678]`, whose
+/// fraction is kept to milliseconds.
+const _lrcLineCount = 4;
+const _helloMs = 12340;
+const _worldMs = 62500;
+const _noFractionMs = 120000;
+const _msPerMinute = 60000;
+const _trimmedFractionMs = 4567;
+
+/// One 429 from both endpoints, three attempts each: initial plus two
+/// retries.
+const _rateLimitedAttempts = 6;
+
+/// The length of the track each lookup below asks about.
+const _buttonsDurationSec = 194;
+const _nuttahDurationSec = 223;
+const _rampageDurationSec = 210;
 
 void main() {
   setUp(() {
@@ -31,12 +50,12 @@ void main() {
           '[00:12.34]Hello\n[01:02.5]World\n[02:00]No frac\n'
           '[bad] Skip\n[03:04.5678]Trimmed   \n[04:05.00]\n';
       final lines = parseLrc(lrc);
-      expect(lines.length, 4);
-      expect(lines[0].timeMs, 12340);
+      expect(lines.length, _lrcLineCount);
+      expect(lines[0].timeMs, _helloMs);
       expect(lines[0].text, 'Hello');
-      expect(lines[1].timeMs, 62500);
-      expect(lines[2].timeMs, 120000);
-      expect(lines[3].timeMs, 3 * 60000 + 4567);
+      expect(lines[1].timeMs, _worldMs);
+      expect(lines[2].timeMs, _noFractionMs);
+      expect(lines[3].timeMs, 3 * _msPerMinute + _trimmedFractionMs);
       expect(lines[3].text, 'Trimmed');
     });
   });
@@ -54,6 +73,14 @@ void main() {
       expect(normalizeLrc('UK Apache, SHY FX'), 'uk apache shy fx');
       expect(normalizeLrc('Dillon Francis & Knock2'), 'dillon francis knock2');
     });
+
+    test('leaves words that merely contain a marker', () {
+      // "ft" inside "left" and "con" inside "Icon" used to be read as a
+      // feature credit, and the clause then ate the rest of the word.
+      expect(normalizeLrc('You left me hanging.'), 'you left me hanging');
+      expect(normalizeLrc('Left Alone'), 'left alone');
+      expect(normalizeLrc('Icon'), 'icon');
+    });
   });
 
   group('fetchLyricsAndAlbum', () {
@@ -65,6 +92,7 @@ void main() {
         final n = direct ? ++gets : ++searches;
         // The first hit on each endpoint is throttled.
         if (n == 1) return (429, 'rate limited');
+
         return (200, _entry);
       });
       final res = await fetchLyricsAndAlbum(
@@ -90,6 +118,7 @@ void main() {
         if (++calls == 1) {
           throw const SocketException('connection reset');
         }
+
         return (200, _entry);
       });
       final res = await fetchLyricsAndAlbum(
@@ -107,6 +136,7 @@ void main() {
       var count = 0;
       final client = mockDio((options) async {
         count++;
+
         return (429, 'rate limited');
       });
       final res = await fetchLyricsAndAlbum(
@@ -119,13 +149,14 @@ void main() {
       expect(res.lines, isEmpty);
       expect(res.album, isNull);
       // Three attempts per endpoint (initial + two retries).
-      expect(count, 6);
+      expect(count, _rateLimitedAttempts);
     });
 
     test('a 404 is final, never retried', () async {
       var count = 0;
       final client = mockDio((options) async {
         count++;
+
         return (404, 'not found');
       });
       final res = await fetchLyricsAndAlbum(
@@ -152,17 +183,18 @@ void main() {
           '{"id":20564332,'
           '"trackName":"buttons!","artistName":"knock2/dillon francis",'
           '"albumName":"buttons!","duration":194.0,'
-          '"plainLyrics":"push\\nbuttons",'
-          '"syncedLyrics":"[00:01.00]push\\n[00:05.00]buttons"}';
+          r'"plainLyrics":"push\nbuttons",'
+          r'"syncedLyrics":"[00:01.00]push\n[00:05.00]buttons"}';
       final client = mockDio((options) async {
         if (options.uri.path == '/api/get') return (200, plain);
+
         return (200, '[$synced]');
       });
       final res = await fetchLyricsAndAlbum(
         'Knock2',
         'buttons!',
         'buttons!',
-        194,
+        _buttonsDurationSec,
         dio: client,
       );
       expect(res.lines.map((l) => l.text), ['push', 'buttons']);
@@ -180,8 +212,8 @@ void main() {
           '(feat. IRAH)",'
           '"artistName":"UK Apache","albumName":"Original Nuttah 25",'
           '"duration":223.0,'
-          '"plainLyrics":"nuttah\\nsound",'
-          '"syncedLyrics":"[00:01.00]nuttah\\n[00:05.00]sound"}';
+          r'"plainLyrics":"nuttah\nsound",'
+          r'"syncedLyrics":"[00:01.00]nuttah\n[00:05.00]sound"}';
       var searches = 0;
       final client = mockDio((options) async {
         if (options.uri.path == '/api/get') return (404, 'not found');
@@ -193,13 +225,14 @@ void main() {
         )) {
           return (200, '[]');
         }
+
         return (200, '[$nuttah]');
       });
       final res = await fetchLyricsAndAlbum(
         'UK Apache, SHY FX',
         'Original Nuttah 25 [Chase & Status Remix] (feat. IRAH)',
         'Original Nuttah 25',
-        223,
+        _nuttahDurationSec,
         dio: client,
       );
       expect(res.lines.map((l) => l.text), ['nuttah', 'sound']);
@@ -218,8 +251,8 @@ void main() {
           '{"id":20564332,'
           '"trackName":"buttons!","artistName":"knock2/dillon francis",'
           '"albumName":"buttons!","duration":194.0,'
-          '"plainLyrics":"push\\nbuttons",'
-          '"syncedLyrics":"[00:01.00]push\\n[00:05.00]buttons"}';
+          r'"plainLyrics":"push\nbuttons",'
+          r'"syncedLyrics":"[00:01.00]push\n[00:05.00]buttons"}';
       const plain =
           '{"id":17373366,'
           '"trackName":"buttons!","artistName":"Knock2",'
@@ -229,13 +262,14 @@ void main() {
       final client = mockDio((options) async {
         if (options.uri.path == '/api/get') return (404, 'not found');
         searches++;
+
         return (200, '[$slash,$plain]');
       });
       final res = await fetchLyricsAndAlbum(
         'Knock2',
         'buttons!',
         'buttons!',
-        194,
+        _buttonsDurationSec,
         dio: client,
       );
       expect(res.lines.map((l) => l.text), ['push', 'buttons']);
@@ -252,8 +286,8 @@ void main() {
           '{"id":19333603,'
           '"trackName":"rampage","artistName":"venbee",'
           '"albumName":"rampage","duration":210.0,'
-          '"plainLyrics":"rampage\\nagain",'
-          '"syncedLyrics":"[00:01.00]rampage\\n[00:05.00]again"}';
+          r'"plainLyrics":"rampage\nagain",'
+          r'"syncedLyrics":"[00:01.00]rampage\n[00:05.00]again"}';
       final client = mockDio((options) async {
         if (options.uri.path == '/api/get') return (404, 'not found');
         if ((options.uri.queryParameters['track_name'] ?? '').contains(
@@ -261,13 +295,14 @@ void main() {
         )) {
           return (200, '[]');
         }
+
         return (200, '[$rampage]');
       });
       final res = await fetchLyricsAndAlbum(
         'venbee',
         'rampage (extended) (feat. DJ SS)',
         '',
-        210,
+        _rampageDurationSec,
         dio: client,
       );
       expect(res.lines.map((l) => l.text), ['rampage', 'again']);
@@ -282,6 +317,7 @@ void main() {
           '"plainLyrics":"nope"}';
       final client = mockDio((options) async {
         if (options.uri.path == '/api/get') return (404, 'not found');
+
         return (200, '[$wrong]');
       });
       final res = await fetchLyricsAndAlbum(
@@ -437,6 +473,7 @@ void main() {
             }),
           );
         }
+
         return (
           200,
           jsonEncode({

@@ -24,6 +24,12 @@ const _album = BrowseItem(
   thumbnails: [],
 );
 
+/// Pages the pushes of the "not pushed again" test leave on the stack.
+const _expectedDepth = 4;
+
+/// Pushes beyond the cap, so the trim is what decides the depth.
+const _pushesPastCap = 6;
+
 void main() {
   test('starts on home as the only page', () {
     final nav = NavigationState();
@@ -89,7 +95,7 @@ void main() {
     expect(nav.go(Screen.detail, detail: _artist), isTrue);
     expect(nav.go(Screen.detail, detail: _artist), isFalse);
     expect(nav.go(Screen.detail, detail: _album), isTrue);
-    expect(nav.pages.length, 4);
+    expect(nav.pages.length, _expectedDepth);
   });
 
   test('the parent screen skips pushed pages', () {
@@ -103,7 +109,7 @@ void main() {
 
   test('the stack is capped so mounted pages stay bounded', () {
     final nav = NavigationState();
-    for (var i = 0; i < NavigationState.maxDepth + 6; i++) {
+    for (var i = 0; i < NavigationState.maxDepth + _pushesPastCap; i++) {
       nav.go(
         Screen.detail,
         detail: BrowseItem(

@@ -6,12 +6,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-
-import 'fakes.dart';
-
 import 'package:material_ui/material_ui.dart';
-import 'package:provider/provider.dart';
-
 import 'package:nixietube/core/artwork/artwork_store.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/innertube/stream_resolver.dart';
@@ -21,8 +16,11 @@ import 'package:nixietube/core/player/player_state.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/screens/now_playing_screen.dart';
-import 'package:nixietube/ui/widgets/player_bar.dart';
 import 'package:nixietube/ui/theme.dart';
+import 'package:nixietube/ui/widgets/player_bar.dart';
+import 'package:provider/provider.dart';
+
+import 'fakes.dart';
 
 Future<AppState> _boot(WidgetTester tester) async {
   final dir = Directory.systemTemp.createTempSync('nt-sleep-test');
@@ -74,6 +72,7 @@ Future<AppState> _boot(WidgetTester tester) async {
   state.openNow();
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 100));
+
   return state;
 }
 

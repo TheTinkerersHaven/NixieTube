@@ -19,6 +19,7 @@ Map<String, dynamic> _run(String text, {String? videoId, String? browseId}) {
       'browseEndpoint': {'browseId': browseId},
     };
   }
+
   return run;
 }
 
@@ -29,6 +30,31 @@ Map<String, dynamic> _col(List<Map<String, dynamic>> runs) {
     },
   };
 }
+
+/// The durations the row fixtures spell out, in seconds — "3:25", "3:28",
+/// "1:02:11", "4:01" and "3:45" — named for the column each one sits in.
+const _rowDurationSec = 205;
+const _fixedColumnDurationSec = 208;
+const _hourDurationSec = 3731;
+const _panelDurationSec = 241;
+const _playlistRowDurationSec = 225;
+
+/// Length of the synthetic tracks the ranking and recents fixtures build,
+/// in seconds.
+const _fixtureTrackDurationSec = 200;
+
+/// The wide frame and the API square crop the crop-preference fixtures pair
+/// up: 640x360 against 120x120.
+const _wideThumbWidth = 640;
+const _wideThumbHeight = 360;
+const _squareThumbSize = 120;
+
+/// Local tracks the cap test builds, and the cap it merges them under.
+const _localTrackCount = 10;
+const _recentsCap = 5;
+
+/// The like count the round-tripped track carries.
+const _likeCount = 42;
 
 void main() {
   group('parseListItem', () {
@@ -50,14 +76,14 @@ void main() {
           {'url': 'https://x/a.jpg', 'width': 60, 'height': 60},
         ],
       };
-      final t = parseListItem(li)!;
+      final t = parseListItem(li) ?? fail('the row should parse');
       expect(t.videoId, 'VID123');
       expect(t.title, 'Song Title');
       expect(t.artists.map((a) => a.name), ['Artist Name']);
       expect(t.artists.first.browseId, 'UCABC');
-      expect(t.album!.name, 'Album Name');
-      expect(t.album!.browseId, 'MPRE123');
-      expect(t.durationSec, 205);
+      expect(t.album?.name, 'Album Name');
+      expect(t.album?.browseId, 'MPRE123');
+      expect(t.durationSec, _rowDurationSec);
       expect(t.views, '1.2M views');
       expect(t.radioPlaylistId, 'RDAMVMVID123');
       expect(t.artistId, 'UCABC');
@@ -72,9 +98,9 @@ void main() {
           _col([_run('Lone Singer'), _run(' • '), _run('Great Record')]),
         ],
       };
-      final t = parseListItem(li)!;
+      final t = parseListItem(li) ?? fail('the row should parse');
       expect(t.artists.map((a) => a.name), ['Lone Singer']);
-      expect(t.album!.name, 'Great Record');
+      expect(t.album?.name, 'Great Record');
     });
 
     test('rows without a video id are dropped', () {
@@ -100,7 +126,7 @@ void main() {
           },
         ],
       };
-      expect(parseRowDuration(li), 208);
+      expect(parseRowDuration(li), _fixedColumnDurationSec);
     });
 
     test('reads an hour-long duration', () {
@@ -115,7 +141,7 @@ void main() {
           },
         ],
       };
-      expect(parseRowDuration(li), 3731);
+      expect(parseRowDuration(li), _hourDurationSec);
     });
 
     test('rows without a fixed column have no duration', () {
@@ -157,11 +183,11 @@ void main() {
           'runs': [_run('4:01')],
         },
       };
-      final t = parsePanelVideo(item)!;
+      final t = parsePanelVideo(item) ?? fail('the panel video should parse');
       expect(t.videoId, 'PV1');
       expect(t.artists.map((a) => a.name), ['Panel Artist']);
-      expect(t.album!.browseId, 'MPRE999');
-      expect(t.durationSec, 241);
+      expect(t.album?.browseId, 'MPRE999');
+      expect(t.durationSec, _panelDurationSec);
       expect(t.radioPlaylistId, 'RDAMVMPV1');
       expect(t.explicit, isFalse);
     });
@@ -178,9 +204,9 @@ void main() {
           'runs': [_run('Mystery Act'), _run(' • '), _run('Hidden Gem')],
         },
       };
-      final t = parsePanelVideo(item)!;
+      final t = parsePanelVideo(item) ?? fail('the panel video should parse');
       expect(t.artists.map((a) => a.name), ['Mystery Act']);
-      expect(t.album!.name, 'Hidden Gem');
+      expect(t.album?.name, 'Hidden Gem');
     });
   });
 
@@ -242,7 +268,7 @@ void main() {
         ],
         'badges': [badge('MUSIC_EXPLICIT_BADGE')],
       };
-      expect(parseListItem(li)!.explicit, isTrue);
+      expect(parseListItem(li)?.explicit, isTrue);
     });
 
     test('panel rows carry the badge through', () {
@@ -258,7 +284,7 @@ void main() {
         },
         'badges': [badge('MUSIC_EXPLICIT_BADGE')],
       };
-      expect(parsePanelVideo(item)!.explicit, isTrue);
+      expect(parsePanelVideo(item)?.explicit, isTrue);
     });
 
     test('two-row cards carry the badge through', () {
@@ -287,7 +313,8 @@ void main() {
       };
       final parsed = parseShelfItem(el);
       expect(parsed, isA<SongItem>());
-      expect((parsed as SongItem).track.explicit, isTrue);
+      if (parsed is! SongItem) fail('the row should parse as a song');
+      expect(parsed.track.explicit, isTrue);
     });
   });
 
@@ -332,7 +359,7 @@ void main() {
           ],
         },
       };
-      final s = parseShelf(shelf)!;
+      final s = parseShelf(shelf) ?? fail('the shelf should parse');
       expect(s.title, 'Listen again');
       expect(s.items.length, 2);
       final song = s.items[0] as SongItem;
@@ -374,13 +401,13 @@ void main() {
           ],
         },
       };
-      final s = parseShelf(shelf)!;
+      final s = parseShelf(shelf) ?? fail('the shelf should parse');
       final song = s.items.single as SongItem;
       // The artist must be just the artist, not "Real Artist • Real Album".
       expect(song.track.artists.map((a) => a.name), ['Real Artist']);
       expect(song.track.artists.single.browseId, 'UCART');
-      expect(song.track.album!.name, 'Real Album');
-      expect(song.track.album!.browseId, 'MPREALB');
+      expect(song.track.album?.name, 'Real Album');
+      expect(song.track.album?.browseId, 'MPREALB');
     });
 
     test('two-row song falls back to the leading segment when unlinked', () {
@@ -410,7 +437,7 @@ void main() {
           ],
         },
       };
-      final s = parseShelf(shelf)!;
+      final s = parseShelf(shelf) ?? fail('the shelf should parse');
       final song = s.items.single as SongItem;
       expect(song.track.artists.map((a) => a.name), ['Plain Artist']);
     });
@@ -447,7 +474,7 @@ void main() {
           ],
         },
       };
-      final s = parseShelf(shelf)!;
+      final s = parseShelf(shelf) ?? fail('the shelf should parse');
       expect(s.items, hasLength(1));
       expect(s.continuation, 'more-token');
     });
@@ -476,7 +503,10 @@ void main() {
           ],
         },
       };
-      expect(parseShelf(shelf)!.continuation, isNull);
+      expect(
+        (parseShelf(shelf) ?? fail('the shelf should parse')).continuation,
+        isNull,
+      );
     });
   });
 
@@ -544,7 +574,7 @@ void main() {
           },
         };
 
-        final pl = buildPlaylist(res)!;
+        final pl = buildPlaylist(res) ?? fail('the playlist should parse');
         expect(pl.title, 'My Awesome Playlist');
         expect(pl.subtitle, 'Playlist description');
         expect(pl.thumbnails.length, 1);
@@ -589,7 +619,7 @@ void main() {
         },
       };
 
-      final pl = buildPlaylist(res)!;
+      final pl = buildPlaylist(res) ?? fail('the playlist should parse');
       expect(pl.title, 'Track Thumb Playlist');
       expect(pl.thumbnails.length, 1);
       expect(pl.thumbnails.first.url, 'https://img/track1.jpg');
@@ -619,8 +649,8 @@ void main() {
         },
       };
 
-      final pl = buildPlaylist(res)!;
-      expect(pl.tracks.single.durationSec, 225);
+      final pl = buildPlaylist(res) ?? fail('the playlist should parse');
+      expect(pl.tracks.single.durationSec, _playlistRowDurationSec);
     });
   });
 
@@ -768,7 +798,7 @@ void main() {
           videoId: id,
           title: title,
           artists: artist.isEmpty ? const [] : [ArtistRef(artist)],
-          durationSec: 200,
+          durationSec: _fixtureTrackDurationSec,
         ),
       );
     }
@@ -824,14 +854,17 @@ void main() {
           videoId: id,
           title: 'Kid Again',
           artists: [ArtistRef(artist)],
-          durationSec: 200,
+          durationSec: _fixtureTrackDurationSec,
           views: views,
         ),
       );
-      final ranked = rankSearchSongs([
-        withViews('small', 'Tribute Band', '9.999 views'),
-        withViews('big', 'Tribute Band', '1.234.567 views'),
-      ], 'kid again');
+      final ranked = rankSearchSongs(
+        [
+          withViews('small', 'Tribute Band', '9.999 views'),
+          withViews('big', 'Tribute Band', '1.234.567 views'),
+        ],
+        'kid again',
+      );
       expect(ranked.first.track.videoId, 'big');
     });
   });
@@ -899,7 +932,7 @@ void main() {
           artists: artist.isEmpty
               ? const []
               : [ArtistRef(artist, browseId: artistId)],
-          durationSec: 200,
+          durationSec: _fixtureTrackDurationSec,
           playlistId: playlistId,
         ),
       );
@@ -959,7 +992,7 @@ void main() {
         artistKeys: shelfArtistKeys(
           artists: const [],
           tracks: [
-            Track(
+            const Track(
               videoId: 'mine',
               title: 'Mine',
               artists: [ArtistRef('IVYCOMB')],
@@ -998,10 +1031,14 @@ void main() {
       final node = {
         'thumbnail': {
           'musicThumbnailRenderer': {
-            'thumbnail': thumbs([thumb('https://img/wide.jpg', 640, 360)]),
+            'thumbnail': thumbs([
+              thumb('https://img/wide.jpg', _wideThumbWidth, _wideThumbHeight),
+            ]),
           },
           'croppedSquareThumbnailRenderer': {
-            'thumbnail': thumbs([thumb('https://img/sq.jpg', 120, 120)]),
+            'thumbnail': thumbs([
+              thumb('https://img/sq.jpg', _squareThumbSize, _squareThumbSize),
+            ]),
           },
         },
       };
@@ -1016,10 +1053,14 @@ void main() {
       final node = {
         'thumbnail': {
           'musicThumbnailRenderer': {
-            'thumbnail': thumbs([thumb('https://img/wide.jpg', 640, 360)]),
+            'thumbnail': thumbs([
+              thumb('https://img/wide.jpg', _wideThumbWidth, _wideThumbHeight),
+            ]),
           },
           'croppedSquareThumbnailRenderer': {
-            'thumbnail': thumbs([thumb('https://img/sq.jpg', 120, 120)]),
+            'thumbnail': thumbs([
+              thumb('https://img/sq.jpg', _squareThumbSize, _squareThumbSize),
+            ]),
           },
         },
       };
@@ -1064,11 +1105,11 @@ void main() {
 
     test('cap bounds the merged list', () {
       final merged = mergeLocalRecents(
-        [for (var i = 0; i < 10; i++) track('s$i')],
+        [for (var i = 0; i < _localTrackCount; i++) track('s$i')],
         [track('v1')],
-        cap: 5,
+        cap: _recentsCap,
       );
-      expect(merged.map((t) => t.videoId).toList().length, 5);
+      expect(merged.map((t) => t.videoId).toList().length, _recentsCap);
       expect(merged.first.videoId, 'v1');
     });
   });
@@ -1078,16 +1119,16 @@ void main() {
     // plays silently vanish on restart (grid falls back to stale
     // server history).
     test('rich tracks survive json encode/decode', () {
-      final original = Track(
+      const original = Track(
         videoId: 'v1',
         title: 'Ten Toes',
         artists: [
           ArtistRef('Artist One', browseId: 'UCabc'),
           ArtistRef('Unlinked Artist'),
         ],
-        album: const AlbumRef('Album One', browseId: 'MPRE1'),
+        album: AlbumRef('Album One', browseId: 'MPRE1'),
         durationSec: 200,
-        thumbnails: const [
+        thumbnails: [
           Thumbnail('https://img/a.jpg=w540-h540', width: 540, height: 540),
         ],
         playlistId: 'RDEMxyz',
@@ -1113,7 +1154,7 @@ void main() {
       expect(decoded.thumbnails.first.url, 'https://img/a.jpg=w540-h540');
       expect(decoded.playlistId, 'RDEMxyz');
       expect(decoded.rating, RatingStatus.like);
-      expect(decoded.likeCount, 42);
+      expect(decoded.likeCount, _likeCount);
       expect(decoded.explicit, isTrue);
       expect(decoded, original);
     });
@@ -1134,7 +1175,7 @@ void main() {
         if (e is! Map) return null;
         try {
           return Track.fromJson(e.map((k, v) => MapEntry(k.toString(), v)));
-        } catch (_) {
+        } on Object catch (_) {
           return null;
         }
       }

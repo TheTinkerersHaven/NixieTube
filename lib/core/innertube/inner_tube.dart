@@ -6,20 +6,20 @@
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show File;
+import 'dart:io' show File, FileMode;
+import 'dart:isolate';
 
 import 'package:dio/dio.dart';
-
-import '../models/models.dart';
-import '../../sys/atomic_io.dart';
-import '../../sys/http_client.dart';
-import '../../sys/paths.dart';
-import '../../sys/log.dart';
-import 'auth_session.dart';
-import 'json.dart';
-import 'metadata.dart';
-import 'parse.dart';
-import 'track_merge.dart';
+import 'package:nixietube/core/innertube/auth_session.dart';
+import 'package:nixietube/core/innertube/json.dart';
+import 'package:nixietube/core/innertube/metadata.dart';
+import 'package:nixietube/core/innertube/parse.dart';
+import 'package:nixietube/core/innertube/track_merge.dart';
+import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/sys/atomic_io.dart';
+import 'package:nixietube/sys/http_client.dart';
+import 'package:nixietube/sys/log.dart';
+import 'package:nixietube/sys/paths.dart';
 
 const _base = 'https://music.youtube.com/youtubei/v1';
 const _origin = 'https://music.youtube.com';
@@ -29,6 +29,9 @@ const _origin = 'https://music.youtube.com';
 /// from the shared base/tail with the per-category middle segment.
 const _searchFilterBase = 'EgWKAQ';
 const _searchFilterTail = 'AWoMEA4QChADEAQQCRAF';
+
+/// The server-side `params` token of each search filter chip, keyed by
+/// lowercase category.
 const Map<String, String> searchFilterParams = {
   'songs': '${_searchFilterBase}II$_searchFilterTail',
   'videos': '${_searchFilterBase}IQ$_searchFilterTail',
@@ -78,6 +81,8 @@ enum WatchtimeState {
 /// One watchtime beacon: the track it reports and the playback state
 /// it was in.
 class WatchtimeBeacon {
+  /// Names the playback a beacon reports and the span of it the report
+  /// covers.
   const WatchtimeBeacon({
     required this.videoId,
     required this.cpn,
@@ -130,7 +135,10 @@ class _BeaconTail {
   final String? playlistId;
 }
 
+/// The session tokens one track playback's heartbeats have to carry.
 class WatchtimeContext {
+  /// Takes the tokens as the player response minted them, with the track's
+  /// length and, when the response carried one, its ptracking URL.
   const WatchtimeContext({
     required this.ei,
     required this.plid,
@@ -171,13 +179,28 @@ class _CoverLookupUnavailable implements Exception {
 /// [rejected] is a verdict about the cookie; [unreachable] means the check
 /// never reached YouTube, so it says nothing about the session and must
 /// not be presented as an expiry.
-enum LoginCheck { ok, rejected, unreachable }
+enum LoginCheck {
+  /// YouTube accepted the cookie.
+  ok,
+
+  /// YouTube refused the cookie, so the session is over.
+  rejected,
+
+  /// The check never reached YouTube, so the cookie is neither confirmed nor
+  /// spent.
+  unreachable,
+}
 
 /// InnerTube client: anonymous by default, authenticated via [AuthSession].
 /// InnerTube diagnostics.
 const _log = TaggedLog('inner');
 
+/// The YouTube Music API client: one session, and every music endpoint the app
+/// reads behind it.
 class InnerTube {
+  /// Talks to YouTube as `auth`, or anonymously when it is null. `dio` is the
+  /// client a test supplies; `squareCoversPath` names the file the square-cover
+  /// verdicts are remembered in.
   InnerTube({AuthSession? auth, Dio? dio, String? squareCoversPath})
     : _auth = auth ?? const AuthSession.anonymous(),
       _dio =
@@ -196,41 +219,16 @@ class InnerTube {
           ? null
           : File(squareCoversPath);
 
-  /// Current auth session used (with fallbacks) for requests.
-  AuthSession get auth => _auth;
-  set auth(AuthSession value) {
-    if (identical(value, _auth)) return;
-    _auth = value;
-    // A new session gets its own token scrape.
-    _xsrfFailedAt = null;
-    // Coalesced requests are keyed by path and body, which carry no
-    // credential: an answer still in flight under the previous session must
-    // not be handed to a caller asking about the new one (a verify right
-    // after a login would inherit the old cookie's verdict).
-    _requestCache.clear();
-  }
-
-  AuthSession _auth;
-
   /// Optional hook consulted before every request (e.g. a token refresh).
   Future<AuthSession?> Function()? authProvider;
 
-  final Dio _dio;
+  /// The WEB client version used for channel pages, which the music
+  /// client does not answer.
+  static const webClientVersion = '2.20250101.00.00';
 
-  /// Release native resources.
-  void close() {
-    _dio.close();
-    _requestCache.clear();
-    // Settle pending cover retries now: their timers must not outlive
-    // the client, and their late answers belong to nobody.
-    _coverRetryGen++;
-    for (final entry in _coverRetryWaits.entries) {
-      entry.key.cancel();
-      if (!entry.value.isCompleted) entry.value.complete();
-    }
-    _coverRetryWaits.clear();
-    unawaited(flushSquareCovers());
-  }
+  AuthSession _auth;
+
+  final Dio _dio;
 
   /// Album details fetched during track enrichment.
   ///
@@ -247,14 +245,25 @@ class InnerTube {
   final Map<String, String> _squareCovers = {};
   final Map<String, Future<String?>> _squareCoverInflight = {};
   final Set<String> _squareCoverMissing = {};
-
-  /// Missing-cover key: the video plus its known album (empty when
-  /// unknown), so gaining an album id retries a track condemned
-  /// without one.
-  static String _missingKey(String videoId, String? albumId) =>
-      '$videoId|${(albumId != null && albumId.isNotEmpty) ? albumId : ''}';
   File? _squareCoversFile;
-  Timer? _squareCoverSaveTimer;
+
+  /// Newly resolved covers, appended as one JSON line each.
+  ///
+  /// A scroll resolves a cover at a time, and re-encoding the whole map to
+  /// persist two of them cost a full file write every couple of seconds —
+  /// a megabyte an hour of writes to remember a few hundred URLs. The
+  /// snapshot is written when the log needs compacting (and on quit), and
+  /// the log's lines are replayed over it on load.
+  File? _squareCoversLog;
+
+  /// Lines in [_squareCoversLog], so compaction is a counter rather than a
+  /// read of the file.
+  int _squareCoversLogLines = 0;
+
+  /// Compaction point for the append log. Bounds the replay on load and
+  /// keeps the snapshot reasonably fresh.
+  static const _squareCoversLogLimit = 200;
+
   bool _squareCoversLoaded = false;
 
   /// Bound on remembered square covers (one entry per track displayed).
@@ -265,241 +274,12 @@ class InnerTube {
   /// this every tile would re-browse the same page while scrolling.
   final Map<String, AlbumDetail> _coverAlbums = {};
 
-  /// Album page for cover resolution, memoized (failures re-fetch).
-  Future<AlbumDetail?> _albumForCover(String albumId) async {
-    final hit = _coverAlbums[albumId];
-    if (hit != null) return hit;
-    final detail = await album(albumId);
-    if (detail != null) {
-      _trimAlbumCache(_coverAlbums);
-      _coverAlbums[albumId] = detail;
-    }
-    return detail;
-  }
-
-  /// Drops the oldest entries of [cache] past [_albumCacheCap].
-  static void _trimAlbumCache(Map<String, AlbumDetail> cache) {
-    while (cache.length >= _albumCacheCap) {
-      cache.remove(cache.keys.first);
-    }
-  }
-
   /// Cap on concurrent square-cover resolutions: a list can surface many
   /// frame-only tracks at once, and this keeps the burst polite while
   /// still draining fast scrolls (matches the enrich batch width).
   static const _maxSquareCoverInflight = 8;
   int _squareCoverActive = 0;
   Completer<void>? _squareCoverSlot;
-
-  void _loadSquareCovers() {
-    if (_squareCoversLoaded) return;
-    _squareCoversLoaded = true;
-    _squareCoversFile ??= File('${cacheDir().path}/square-covers.json');
-    try {
-      if (_squareCoversFile!.existsSync()) {
-        final data = jsonDecode(_squareCoversFile!.readAsStringSync());
-        if (data is Map) {
-          data.forEach((k, v) {
-            if (k is String && v is String && v.isNotEmpty) {
-              _squareCovers[k] = v;
-            }
-          });
-        }
-      }
-    } catch (_) {}
-  }
-
-  Future<void> _writeSquareCovers() async {
-    final f = _squareCoversFile;
-    if (f == null) return;
-    // Bound the cache: a long-lived profile resolves a cover per track
-    // it ever displayed. Dropping the oldest entries only costs a
-    // re-resolve for a track that comes back.
-    if (_squareCovers.length > _squareCoversCap) {
-      final excess = _squareCovers.length - _squareCoversCap;
-      for (final key in _squareCovers.keys.take(excess).toList()) {
-        _squareCovers.remove(key);
-        _squareCoverMissing.removeWhere((m) => m.startsWith('$key|'));
-      }
-    }
-    try {
-      await writeAtomic(f.path, jsonEncode(_squareCovers));
-    } catch (_) {}
-  }
-
-  /// Debounced disk write so bursts of resolutions coalesce into one save.
-  void _scheduleSquareCoverSave() {
-    _squareCoverSaveTimer ??= Timer(const Duration(seconds: 2), () {
-      _squareCoverSaveTimer = null;
-      unawaited(_writeSquareCovers());
-    });
-  }
-
-  /// Flushes the square-cover cache to disk immediately (used on quit and
-  /// in tests instead of waiting for the debounce).
-  Future<void> flushSquareCovers() async {
-    _squareCoverSaveTimer?.cancel();
-    _squareCoverSaveTimer = null;
-    await _writeSquareCovers();
-  }
-
-  /// Drops every remembered square cover (memory + disk) so they
-  /// re-resolve on the next display. Used by "Clear artwork cache".
-  void clearSquareCovers() {
-    _squareCoverSaveTimer?.cancel();
-    _squareCoverSaveTimer = null;
-    _squareCovers.clear();
-    // The skip list goes with the covers: the action promises a full
-    // re-resolve, and a condemned track would never be looked up again.
-    _squareCoverMissing.clear();
-    // Resolve the path before marking the load done: with a null file the
-    // later writes took their early return and nothing was persisted for
-    // the rest of the session.
-    final file = _squareCoversFile;
-    _squareCoversLoaded = true;
-    try {
-      if (file != null && file.existsSync()) file.deleteSync();
-    } catch (_) {}
-  }
-
-  /// Remembers a resolved square cover for [videoId] (memory + disk).
-  void noteSquareCover(String videoId, String url) {
-    if (videoId.isEmpty || url.isEmpty) return;
-    _loadSquareCovers();
-    if (_squareCovers[videoId] == url) return;
-    _squareCovers[videoId] = url;
-    _scheduleSquareCoverSave();
-  }
-
-  /// Synchronous lookup of a previously-resolved square cover, or null.
-  String? cachedSquareCover(String videoId) {
-    _loadSquareCovers();
-    return _squareCovers[videoId];
-  }
-
-  /// Resolves and caches the square cover for [videoId] (one album
-  /// call on miss when the album id is known, else one `next` call),
-  /// coalescing concurrent lookups and bounding concurrency.
-  /// Tracks with no square cover are remembered per (video, album)
-  /// so a retry with a newly known album id re-attempts, while
-  /// identical repeats never refetch.
-  Future<String?> squareCoverOf(String videoId, {String? albumId}) async {
-    _loadSquareCovers();
-    final cached = _squareCovers[videoId];
-    if (cached != null) return cached;
-    final missingKey = _missingKey(videoId, albumId);
-    if (_squareCoverMissing.contains(missingKey)) return null;
-    final inflight = _squareCoverInflight[videoId];
-    if (inflight != null) return inflight;
-    final future = _resolveSquareCoverBounded(videoId, albumId: albumId);
-    _squareCoverInflight[videoId] = future;
-    try {
-      final url = await future;
-      if (url != null && url.isNotEmpty) {
-        noteSquareCover(videoId, url);
-      } else {
-        _squareCoverMissing.add(missingKey);
-      }
-      return url;
-    } on _CoverLookupUnavailable {
-      // The lookup itself failed, so nothing can be concluded about
-      // this track's art: it is deliberately not remembered as
-      // missing, and the next tile to ask tries again.
-      return null;
-    } finally {
-      unawaited(_squareCoverInflight.remove(videoId));
-    }
-  }
-
-  Future<String?> _resolveSquareCoverBounded(
-    String videoId, {
-    String? albumId,
-  }) async {
-    while (_squareCoverActive >= _maxSquareCoverInflight) {
-      _squareCoverSlot ??= Completer<void>();
-      await _squareCoverSlot!.future;
-    }
-    _squareCoverActive++;
-    try {
-      return await _resolveSquareCover(videoId, albumId: albumId);
-    } finally {
-      _squareCoverActive--;
-      final slot = _squareCoverSlot;
-      _squareCoverSlot = null;
-      slot?.complete();
-    }
-  }
-
-  /// Resolves the square cover for [videoId] from the watch-next
-  /// panel's own row: for songs its last thumbnail is the square
-  /// hi-res art, taken as-is — no ranking, no detour. Taken only
-  /// when square (explicit dimensions or the `=w-h` URL shape):
-  /// music-video rows end in a 16:9 still, which falls through to
-  /// the fetched album art, then to missing. Only the row's own art
-  /// ever counts — the first panel track carrying square art is
-  /// often a *different* song, and stamping that as this video's
-  /// cover would be wrong, not just letterboxed. A lookup that never
-  /// answered (throttled, timed out, error body) throws instead of
-  /// answering, so one hiccup cannot condemn the track for the
-  /// session; only a real panel that carries no square art does.
-  Future<String?> _resolveSquareCover(String videoId, {String? albumId}) async {
-    final res = await _fetchWithRetry(() => _nextResponse(videoId));
-    if (res == null || _isErrorResponse(res)) {
-      throw const _CoverLookupUnavailable();
-    }
-    final url = _ownRowLastThumb(res, videoId);
-    if (url != null) return url;
-    if (albumId != null && albumId.isNotEmpty) {
-      final detail = await _fetchWithRetry(() => _albumForCover(albumId));
-      if (detail != null) {
-        final url = _largestSquareThumb(detail.thumbnails);
-        if (url != null) return url;
-      }
-    }
-    return null;
-  }
-
-  /// Last thumbnail of the watch-next row for [videoId], or null
-  /// unless it is square. Reads the raw response (not the merged
-  /// track thumbs) so the pick is exactly the row's final entry.
-  static String? _ownRowLastThumb(dynamic res, String videoId) {
-    final contents = nav(res, const [
-      'contents',
-      'singleColumnMusicWatchNextResultsRenderer',
-      'tabbedRenderer',
-      'watchNextTabbedResultsRenderer',
-      'tabs',
-      0,
-      'tabRenderer',
-      'content',
-      'musicQueueRenderer',
-      'content',
-      'playlistPanelRenderer',
-      'contents',
-    ]);
-    if (contents is! List) return null;
-    for (final entry in contents) {
-      final row = nav(entry, const ['playlistPanelVideoRenderer']);
-      if (row is! Map) continue;
-      final id = str(
-        nav(row, const ['navigationEndpoint', 'watchEndpoint', 'videoId']),
-      );
-      if (id != videoId) continue;
-      final thumbs = nav(row, const ['thumbnail', 'thumbnails']);
-      if (thumbs is! List || thumbs.isEmpty) return null;
-      final last = thumbs.last;
-      if (last is! Map) return null;
-      final url = str(last['url']);
-      if (url == null || url.isEmpty) return null;
-      final thumb = Thumbnail(
-        url,
-        width: (last['width'] as num?)?.toInt() ?? 0,
-        height: (last['height'] as num?)?.toInt() ?? 0,
-      );
-      return thumb.isSquare ? url : null;
-    }
-    return null;
-  }
 
   /// Pending cover-fetch backoff waits, cancelled on [close] so no
   /// timer outlives the client (widget tests fail on stray timers).
@@ -508,60 +288,6 @@ class InnerTube {
   /// Cover-fetch retry generation, bumped on [close]: a superseded
   /// waiter returns null instead of resolving into a dead client.
   int _coverRetryGen = 0;
-
-  /// Runs [fetch] until it answers (error bodies and empty parses
-  /// count as answers), retrying transport throws with backoff.
-  /// Only timeouts and Dio transport failures retry: parse-level
-  /// throws are deterministic, and retrying them would just burn
-  /// timers (which also keeps widget tests clean — no stray waits).
-  Future<T?> _fetchWithRetry<T>(Future<T?> Function() fetch) async {
-    const delays = [Duration(milliseconds: 300), Duration(milliseconds: 700)];
-    final gen = _coverRetryGen;
-    for (var attempt = 0; ; attempt++) {
-      try {
-        return await fetch();
-      } catch (e) {
-        if (!_isRetryableCoverError(e)) return null;
-        if (attempt >= delays.length) return null;
-        await _coverRetryDelay(delays[attempt]);
-        if (gen != _coverRetryGen) return null;
-      }
-    }
-  }
-
-  /// Transport blips worth another attempt: timeouts and Dio
-  /// connection-level failures. HTTP error statuses never throw
-  /// (validateStatus accepts everything) and parse throws mean the
-  /// body itself is unusable.
-  static bool _isRetryableCoverError(Object e) =>
-      e is TimeoutException || e is DioException;
-
-  /// Cancellable backoff wait; [close] fires all waiters early.
-  Future<void> _coverRetryDelay(Duration delay) {
-    final wait = Completer<void>();
-    late final Timer timer;
-    timer = Timer(delay, () {
-      _coverRetryWaits.remove(timer);
-      if (!wait.isCompleted) wait.complete();
-    });
-    _coverRetryWaits[timer] = wait;
-    return wait.future.then((_) => _coverRetryWaits.remove(timer));
-  }
-
-  static String? _largestSquareThumb(List<Thumbnail> thumbs) {
-    // Last wins ties (including missing dimensions): YouTube orders
-    // thumbnail sizes ascending, so the final square entry is the
-    // biggest — the `thumbnails[-1]` rule for song rows.
-    Thumbnail? best;
-    var bestW = -1;
-    for (final t in thumbs) {
-      if (t.isSquare && t.width >= bestW) {
-        bestW = t.width;
-        best = t;
-      }
-    }
-    return best?.url;
-  }
 
   /// Coalesces in-flight identical requests (path + body) so a burst of
   /// the same call shares one request instead of hitting the network N
@@ -590,71 +316,6 @@ class InnerTube {
   /// a server that keeps handing out tokens.
   static const _maxBrowsePages = 40;
 
-  /// The WEB client version used for channel pages, which the music
-  /// client does not answer.
-  static const webClientVersion = '2.20250101.00.00';
-
-  /// Today's WEB_REMIX client version string (`1.YYYYMMDD.01.00`).
-  static String clientVersion([DateTime? now]) {
-    final today = (now ?? DateTime.now()).toUtc();
-    final y = today.year.toString().padLeft(4, '0');
-    final m = today.month.toString().padLeft(2, '0');
-    final d = today.day.toString().padLeft(2, '0');
-    return '1.$y$m$d.01.00';
-  }
-
-  Map<String, dynamic> _contextBlock() => {
-    'context': {
-      'client': {
-        'clientName': 'WEB_REMIX',
-        'clientVersion': clientVersion(),
-        'hl': 'en',
-      },
-      'user': <String, dynamic>{if (!auth.isAnonymous) 'isSignedIn': true},
-    },
-  };
-
-  Map<String, dynamic> _bodyWith(Map<String, dynamic> extra) => {
-    'context': _context(),
-    ...extra,
-  };
-
-  /// The InnerTube request context shared by every request body.
-  Map<String, dynamic> _context() =>
-      _contextBlock()['context'] as Map<String, dynamic>;
-
-  /// Runs [call] over [items] in batches of at most [concurrency],
-  /// preserving order. Each batch is awaited as a whole, so at most
-  /// [concurrency] calls are in flight.
-  static Future<List<R>> _inBatches<T, R>(
-    List<T> items,
-    int concurrency,
-    Future<R> Function(T item) call,
-  ) async {
-    final size = concurrency < 1 ? 1 : concurrency;
-    final out = <R>[];
-    for (var i = 0; i < items.length; i += size) {
-      final end = (i + size < items.length) ? i + size : items.length;
-      out.addAll(await Future.wait(items.sublist(i, end).map(call)));
-    }
-    return out;
-  }
-
-  /// Trims [ids], drops blanks and duplicates, preserving order.
-  static List<String> _uniqueIds(List<String> ids) {
-    final seen = <String>{};
-    final out = <String>[];
-    for (final raw in ids) {
-      final id = raw.trim();
-      if (id.isEmpty) continue;
-      if (seen.add(id)) out.add(id);
-    }
-    return out;
-  }
-
-  static bool _isErrorResponse(dynamic res) =>
-      res is Map && res.containsKey('error');
-
   /// Endpoints that change something on the account. Everything InnerTube
   /// does is a POST, so the HTTP method says nothing about whether a send
   /// is safe to repeat: these are the ones where it is not, and a re-fire
@@ -679,16 +340,156 @@ class InnerTube {
     'feedback',
   };
 
-  /// Whether sending [path] again cannot duplicate its effect.
-  static bool _replayablePath(String path) => !_writePaths.contains(path);
+  /// YouTube's Charts feed: per-country and worldwide music charts.
+  static const _chartsBrowseId = 'FEmusic_charts';
 
-  /// Creates a unique cache key for request deduplication.
-  /// Uses path and body content to identify identical requests.
-  String _createCacheKey(String path, String bodyString) {
-    // Simple but effective: path + body hash
-    // For consistent hashing across runs, we use the body content directly
-    // since the order and content of the body determines the request identity
-    return '$path:$bodyString';
+  /// Region code the Charts feed gives its worldwide (global) chart.
+  static const _globalChartCode = 'ZZ';
+  int? _likedCount;
+
+  /// When the last session-token scrape failed, so the next heartbeat
+  /// does not start another one straight away.
+  DateTime? _xsrfFailedAt;
+  static const _xsrfRetryAfter = Duration(minutes: 5);
+
+  /// The 2xx band of HTTP statuses: success starts at 200, and the next class
+  /// (redirection) at 300.
+  static const _httpOk = 200;
+  static const _httpRedirect = 300;
+
+  /// Statuses that say the server is at fault rather than the session:
+  /// throttling and an internal error. Neither is evidence a cookie is dead.
+  static const _httpTooManyRequests = 429;
+  static const _httpServerError = 500;
+
+  /// Characters of a response a log line keeps.
+  static const _logClipChars = 200;
+
+  /// Digits the client version pads the year to (`1.YYYYMMDD.01.00`).
+  static const _versionYearDigits = 4;
+
+  /// Current auth session used (with fallbacks) for requests.
+  AuthSession get auth => _auth;
+
+  /// The song count YouTube reports for the liked-music playlist.
+  ///
+  /// The playlist's header counts every entry of the playlist ("524
+  /// songs"), while its shelf only renders the entries it can show —
+  /// so the count and the number of rows differ, exactly as they do
+  /// in YouTube Music itself. Null until a playlist page was read.
+  int? get likedCount => _likedCount;
+  set auth(AuthSession value) {
+    if (identical(value, _auth)) return;
+    _auth = value;
+    // A new session gets its own token scrape.
+    _xsrfFailedAt = null;
+    // Coalesced requests are keyed by path and body, which carry no
+    // credential: an answer still in flight under the previous session must
+    // not be handed to a caller asking about the new one (a verify right
+    // after a login would inherit the old cookie's verdict).
+    _requestCache.clear();
+  }
+
+  /// Release native resources.
+  void close() {
+    _dio.close();
+    _requestCache.clear();
+    // Settle pending cover retries now: their timers must not outlive
+    // the client, and their late answers belong to nobody.
+    _coverRetryGen++;
+    for (final entry in _coverRetryWaits.entries) {
+      entry.key.cancel();
+      if (!entry.value.isCompleted) entry.value.complete();
+    }
+    _coverRetryWaits.clear();
+    unawaited(flushSquareCovers());
+  }
+
+  /// Flushes the square-cover cache to disk immediately (used on quit and
+  /// in tests instead of waiting for the debounce).
+  Future<void> flushSquareCovers() async {
+    await _writeSquareCovers();
+  }
+
+  /// Drops every remembered square cover (memory + disk) so they
+  /// re-resolve on the next display. Used by "Clear artwork cache".
+  void clearSquareCovers() {
+    _squareCovers.clear();
+    // The skip list goes with the covers: the action promises a full
+    // re-resolve, and a condemned track would never be looked up again.
+    _squareCoverMissing.clear();
+    // Resolve the path before marking the load done: with a null file the
+    // later writes took their early return and nothing was persisted for
+    // the rest of the session.
+    final file = _squareCoversFile;
+    final log = _squareCoversLog;
+    _squareCoversLoaded = true;
+    _squareCoversLogLines = 0;
+    try {
+      if (file != null && file.existsSync()) file.deleteSync();
+      if (log != null && log.existsSync()) log.deleteSync();
+    } on Object catch (_) {}
+  }
+
+  /// Remembers a resolved square cover for [videoId] (memory + disk).
+  void noteSquareCover(String videoId, String url) {
+    if (videoId.isEmpty || url.isEmpty) return;
+    _loadSquareCovers();
+    if (_squareCovers[videoId] == url) return;
+    _squareCovers[videoId] = url;
+    _appendSquareCover(videoId, url);
+  }
+
+  /// Synchronous lookup of a previously-resolved square cover, or null.
+  String? cachedSquareCover(String videoId) {
+    _loadSquareCovers();
+
+    return _squareCovers[videoId];
+  }
+
+  /// Resolves and caches the square cover for [videoId] (one album
+  /// call on miss when the album id is known, else one `next` call),
+  /// coalescing concurrent lookups and bounding concurrency.
+  /// Tracks with no square cover are remembered per (video, album)
+  /// so a retry with a newly known album id re-attempts, while
+  /// identical repeats never refetch.
+  Future<String?> squareCoverOf(String videoId, {String? albumId}) async {
+    _loadSquareCovers();
+    final cached = _squareCovers[videoId];
+    if (cached != null) return cached;
+    final missingKey = _missingKey(videoId, albumId);
+    if (_squareCoverMissing.contains(missingKey)) return null;
+    final inflight = _squareCoverInflight[videoId];
+    if (inflight != null) return inflight;
+    final future = _resolveSquareCoverBounded(videoId, albumId: albumId);
+    _squareCoverInflight[videoId] = future;
+    try {
+      final url = await future;
+      if (url != null && url.isNotEmpty) {
+        noteSquareCover(videoId, url);
+      } else {
+        _squareCoverMissing.add(missingKey);
+      }
+
+      return url;
+    } on _CoverLookupUnavailable {
+      // The lookup itself failed, so nothing can be concluded about
+      // this track's art: it is deliberately not remembered as
+      // missing, and the next tile to ask tries again.
+      return null;
+    } finally {
+      unawaited(_squareCoverInflight.remove(videoId));
+    }
+  }
+
+  /// Today's WEB_REMIX client version string (`1.YYYYMMDD.01.00`).
+  static String clientVersion([DateTime? now]) {
+    final today = (now ?? DateTime.now()).toUtc();
+    final y = today.year.toString().padLeft(_versionYearDigits, '0');
+    final m = today.month.toString().padLeft(2, '0');
+    final d = today.day.toString().padLeft(2, '0');
+
+    return '1.$y$m$d.01.00';
   }
 
   /// Posts to an InnerTube endpoint with cookie/Bearer/anonymous auth
@@ -705,7 +506,7 @@ class InnerTube {
     if (inflight != null) return inflight;
 
     late final Future<dynamic> requestFuture;
-    requestFuture = _postWithAuth(path, bodyString);
+    requestFuture = _postWithAuth(path, bodyString, null);
     _requestCache[cacheKey] = requestFuture;
     // Drop the entry when it settles. `.ignore()` marks the derived
     // future's error as handled, so a failed request never surfaces as an
@@ -717,128 +518,34 @@ class InnerTube {
     return requestFuture;
   }
 
-  /// Internal method to handle authenticated requests with auth fallbacks.
-  Future<dynamic> _postWithAuth(String path, String bodyString) async {
-    AuthSession? provided;
-    try {
-      provided = await authProvider?.call();
-    } catch (_) {
-      provided = null;
-    }
-    final session = provided ?? auth;
-    final saved = auth;
-    final token = session.accessToken;
-    final isFeedback = path == 'feedback';
-    final skipBearer =
-        token != null && _bearerBrokenFor == token && !isFeedback;
-    final sessions = <AuthSession>[];
-    void add(AuthSession s) {
-      if (!sessions.contains(s)) sessions.add(s);
-    }
-
-    if (isFeedback) {
-      // feedback: Bearer first (valid), then cookie, then anonymous.
-      if (!skipBearer) add(session);
-      if ((saved.cookie ?? '').isNotEmpty && saved != session) add(saved);
-    } else {
-      // all other paths: cookie first, then Bearer, then anonymous.
-      if ((saved.cookie ?? '').isNotEmpty && saved != session) add(saved);
-      if (!skipBearer) add(session);
-    }
-    if (saved != session) add(saved);
-    add(const AuthSession.anonymous());
-
-    dynamic last;
-    var bearerFailed = false;
-    for (final candidate in sessions) {
-      // Transport blips (timeout, reset) throw; auth verdicts come back as
-      // error bodies. Nothing is re-sent here: the Dio retry interceptor
-      // already re-ran every replayable request, and cover lookups have
-      // their own [_fetchWithRetry] ladder on top, so another attempt in
-      // this loop only multiplies the storm they were tuned to avoid.
-      final response = await _request(path, bodyString, candidate);
-      if (!_isErrorResponse(response)) {
-        if (bearerFailed && token != null) _bearerBrokenFor = token;
-        return response;
-      }
-      if (candidate.accessToken != null && candidate.accessToken == token) {
-        bearerFailed = true;
-      }
-      last = response;
-      // Throttling and 5xx are verdicts about the request, not the
-      // session: re-sending them anonymously (or as the anonymous
-      // session) doubles the load and cannot succeed.
-      if (_looksServerSide(response)) break;
-      if (!_canUseAnonymousFallback(path, bodyString)) break;
-    }
-    return last ?? <String, dynamic>{};
-  }
-
-  /// True when an authed error response may be retried with other sessions.
-  bool _canUseAnonymousFallback(String path, String bodyString) {
-    switch (path) {
-      case 'search':
-      case 'next':
-      case 'feedback':
-        return true;
-      case 'browse':
-        // Public music browse is safe to retry, but a library browse must
-        // remain an honest authentication check (verifyLogin relies on it).
-        return !bodyString.contains('FEmusic_library_landing');
-      default:
-        return false;
-    }
-  }
-
-  /// Executes a single authenticated InnerTube POST. Shape mirrors
-  /// ytmusicapi: no API key, `alt=json`, Firefox UA, always Origin;
-  /// `X-Goog-Request-Time` only for Bearer sessions.
-  Future<dynamic> _request(
+  /// Like [post], but [parse] runs where the body is decoded, so a large
+  /// reply arrives here as models instead of a document this isolate has to
+  /// rebuild map by map. Null when the request ended in an error body.
+  ///
+  /// Deliberately outside [post]'s in-flight cache: that cache holds one
+  /// future per request, and two callers asking for different parses of the
+  /// same body would collide. What uses this is cached a level up (the album
+  /// memo, the shelf state), which is where the duplicates come from.
+  Future<T?> postParsed<T>(
     String path,
-    String bodyString,
-    AuthSession session,
+    Map<String, dynamic> body,
+    T Function(dynamic json) parse,
   ) async {
-    final headers = <String, String>{
-      'Content-Type': 'application/json',
-      'User-Agent': _userAgent,
-      'Origin': _origin,
-      'X-Youtube-Client-Name': '67',
-      'X-Youtube-Client-Version': clientVersion(),
-      'X-Goog-AuthUser': '0',
-      'Referer': 'https://music.youtube.com/',
-    };
-    if (!session.isAnonymous) {
-      headers['X-Youtube-Bootstrap-Logged-In'] = 'true';
-    }
-    if (session.accessToken != null) {
-      headers['Authorization'] = 'Bearer ${session.accessToken}';
-      headers['X-Goog-Request-Time'] =
-          (DateTime.now().millisecondsSinceEpoch ~/ 1000).toString();
-    } else {
-      if (session.cookie != null) headers['Cookie'] = session.cookie!;
-      final sapisid = session.sapisidHash;
-      if (sapisid != null && sapisid.isNotEmpty) {
-        headers['Authorization'] = 'SAPISIDHASH $sapisid';
-      }
-    }
-    final res = await _dio
-        .postUri<String>(
-          Uri.parse('$_base/$path?alt=json'),
-          data: bodyString,
-          options: Options(
-            headers: headers,
-            extra: {retryIdempotentKey: _replayablePath(path)},
-          ),
-        )
-        .timeout(const Duration(seconds: 30));
-    return decodeJsonResponse(res.data ?? '');
+    final value = await _postWithAuth(path, jsonEncode(body), parse);
+
+    return value is T ? value : null;
   }
 
   /// Loads the home feed shelves plus the mood filter chips
   /// (chipCloudRenderer titles), empty when the response has no tabs.
   Future<({List<Shelf> shelves, List<String> moods})> home() async {
-    final res = await post('browse', _bodyWith({'browseId': 'FEmusic_home'}));
-    return (shelves: _browseShelvesFrom(res), moods: parseHomeMoods(res));
+    final feed = await postParsed(
+      'browse',
+      _bodyWith({'browseId': 'FEmusic_home'}),
+      _homeFeed,
+    );
+
+    return feed ?? (shelves: const <Shelf>[], moods: const <String>[]);
   }
 
   /// Loads YouTube's Explore feed. Unlike the personalized home feed,
@@ -847,11 +554,13 @@ class InnerTube {
   /// genres", …) that the home screen pins as fixed sections. Empty
   /// when the response has no tabs.
   Future<List<Shelf>> explore() async {
-    final res = await post(
+    final shelves = await postParsed(
       'browse',
       _bodyWith({'browseId': 'FEmusic_explore'}),
+      _browseShelvesFrom,
     );
-    return _browseShelvesFrom(res);
+
+    return shelves ?? const <Shelf>[];
   }
 
   /// Loads the next page of items for [continuation] (a shelf's load-more
@@ -897,14 +606,9 @@ class InnerTube {
       return (items: const <ShelfItem>[], continuation: null);
     }
     final first = shelves.first;
+
     return (items: first.items, continuation: first.continuation);
   }
-
-  /// YouTube's Charts feed: per-country and worldwide music charts.
-  static const _chartsBrowseId = 'FEmusic_charts';
-
-  /// Region code the Charts feed gives its worldwide (global) chart.
-  static const _globalChartCode = 'ZZ';
 
   /// The home screen's trending sources, read from the Charts feed: the
   /// display name of the user's own country plus the worldwide chart's
@@ -930,8 +634,1698 @@ class InnerTube {
       if (option.code == region) country = option.title;
       if (option.code == _globalChartCode) globalKey = option.key;
     }
+
     return (country: country, tracks: await _globalChartTracks(globalKey));
   }
+
+  /// Searches YouTube Music and normalizes results into stable categories
+  /// ("Songs", "Albums/EP/Singles", "Artists"), plus the best-match
+  /// entity of the top-result card when the response carries one.
+  ///
+  /// [filter] is a server-side category key from [searchFilterParams]
+  /// ("songs", "albums", …) — the same `params` token YouTube Music's own
+  /// filter chips send, so a filtered search is ranked and complete
+  /// server-side instead of being carved out of the "All" response.
+  Future<SearchResults> search(String query, {String? filter}) async {
+    final body = _bodyWith({'query': query});
+    final params = filter == null ? null : searchFilterParams[filter];
+    if (params != null) body['params'] = params;
+    final res = await post('search', body);
+    final tabs = nav(res, const [
+      'contents',
+      'tabbedSearchResultsRenderer',
+      'tabs',
+    ]);
+    if (tabs is! List || tabs.isEmpty) return const SearchResults(sections: {});
+    final sections = nav(tabs.first, const [
+      'tabRenderer',
+      'content',
+      'sectionListRenderer',
+      'contents',
+    ]);
+    if (sections is! List) return const SearchResults(sections: {});
+
+    final collected = _collectSearchShelves(sections);
+    final groups = _groupSearchItems(collected.raw);
+    if (canonicalMetadata(query).isNotEmpty) {
+      await _completeSearchMatches(query, groups);
+    }
+
+    return SearchResults(
+      sections: _searchResultSections(groups),
+      // Filtered searches answer with a plain shelf, no card; the best
+      // match only belongs to the "All" response.
+      bestMatch: filter == null
+          ? _preferAudioVersion(collected.bestMatch, groups)
+          : null,
+    );
+  }
+
+  /// Autocomplete suggestions for [query] via `music/get_search_suggestions`
+  /// — what YouTube Music shows under the search box while typing.
+  Future<List<String>> searchSuggestions(String query) async {
+    final res = await post(
+      'music/get_search_suggestions',
+      _bodyWith({'input': query}),
+    );
+    final contents = nav(res, const ['contents']);
+    if (contents is! List || contents.isEmpty) return const [];
+    final section = nav(contents.first, const [
+      'searchSuggestionsSectionRenderer',
+      'contents',
+    ]);
+    if (section is! List) return const [];
+    final out = <String>[];
+    for (final item in section) {
+      if (item is! Map) continue;
+      final suggestion = nav(item, const [
+        'searchSuggestionRenderer',
+        'suggestion',
+      ]);
+      if (suggestion is String) {
+        if (suggestion.isNotEmpty) out.add(suggestion);
+        continue;
+      }
+      if (suggestion is Map) {
+        final runs = nav(suggestion, const ['runs']);
+        if (runs is List) {
+          final text = runs
+              .whereType<Map<dynamic, dynamic>>()
+              .map((r) => r['text'])
+              .whereType<String>()
+              .join();
+          if (text.isNotEmpty) out.add(text);
+        }
+      }
+    }
+
+    return out;
+  }
+
+  /// Opens an album/release page, backfilling track artists/artwork.
+  Future<AlbumDetail?> album(String browseId) async {
+    return postParsed<AlbumDetail?>(
+      'browse',
+      _bodyWith({'browseId': browseId}),
+      (res) => buildAlbum(res, browseId),
+    );
+  }
+
+  /// Opens an artist page (top songs + classified carousels).
+  Future<ArtistDetail?> artist(String browseId) async {
+    return postParsed<ArtistDetail?>(
+      'browse',
+      _bodyWith({'browseId': browseId}),
+      buildArtist,
+    );
+  }
+
+  /// Opens a playlist page. Raw `PL…` ids answer HTTP 400, so the canonical
+  /// `VL…` form is tried as well, keeping the first non-error response.
+  /// A browsed playlist, with every one of its songs.
+  ///
+  /// The playlist page carries the first rows and the token for the
+  /// next ones, so the rest of the playlist is paged in: a long
+  /// playlist lists all of its songs, not just the first page.
+  Future<PlaylistDetail?> playlist(String browseId, {String? params}) async {
+    final ids = _playlistBrowseIds(browseId);
+    for (final id in ids) {
+      final extra = {'browseId': id};
+      if (params != null && params.isNotEmpty) extra['params'] = params;
+      dynamic res;
+      try {
+        res = await post('browse', _bodyWith(extra));
+      } on Object catch (_) {
+        continue;
+      }
+      if (_isErrorResponse(res)) continue;
+      final detail = buildPlaylist(res);
+      if (detail != null) {
+        final tracks = await _playlistSongs(res, detail.tracks);
+
+        return PlaylistDetail(
+          title: detail.title,
+          subtitle: detail.subtitle,
+          thumbnails: detail.thumbnails,
+          tracks: tracks,
+          author: detail.author,
+          id: browseId.startsWith('VL') ? browseId.substring(2) : browseId,
+          editable: detail.editable,
+        );
+      }
+    }
+
+    return null;
+  }
+
+  /// Resolves just the artwork of a playlist, trying the PL/VL id variants.
+  Future<List<Thumbnail>> playlistArtwork(
+    String browseId, {
+    String? params,
+  }) async {
+    if (browseId.trim().isEmpty) return [];
+    final ids = _playlistBrowseIds(browseId);
+    for (final id in ids) {
+      final extra = {'browseId': id};
+      if (params != null && params.isNotEmpty) extra['params'] = params;
+      dynamic res;
+      try {
+        res = await post('browse', _bodyWith(extra));
+      } on Object catch (_) {
+        continue;
+      }
+      final thumbs = playlistArtworkThumbs(res);
+      if (thumbs.isNotEmpty) return thumbs;
+    }
+
+    return [];
+  }
+
+  /// Returns the up-next queue for a video, optionally within a playlist.
+  Future<List<Track>> upNext(String videoId, {String? playlistId}) async {
+    final res = await _nextResponse(videoId, playlistId: playlistId);
+    if (_isErrorResponse(res)) return [];
+
+    return panelsOf(res);
+  }
+
+  /// Liked songs of the signed-in account.
+  ///
+  /// The list is YouTube's "Liked Music" playlist (`VLLM`) — the
+  /// playlist the YouTube Music sidebar links to as *Liked songs* —
+  /// and nothing else: no library shelf, no other source. Every
+  /// entry of that playlist is listed, whatever it holds: official
+  /// music videos, user uploads and album tracks all count as liked
+  /// songs.
+  ///
+  /// The playlist is read in its "Newest first" order, so the list
+  /// reads newest-like first (and the first page already is the newest
+  /// songs, not an arbitrary slice of the playlist). The rows also
+  /// carry the like timestamp (`playlistItemData.voteSortValue`), which
+  /// orders the list when the sorted order is unavailable.
+  ///
+  /// The count the playlist's header reports ([likedCount]) counts every
+  /// entry of the playlist, while its shelf renders only the ones it
+  /// can show, so the two differ — as they do in YouTube Music itself.
+  Future<List<Track>> likedVideos({int max = 2000}) async {
+    if (auth == const AuthSession.anonymous()) return const [];
+    try {
+      final rows = await _likedRows(limit: max);
+      final seen = <String>{};
+      final dated = <({Track track, int likedAt, int order})>[];
+      final undated = <Track>[];
+      for (final row in rows) {
+        if (!seen.add(row.track.videoId)) continue;
+        final likedAt = row.likedAt;
+        if (likedAt == null) {
+          undated.add(row.track);
+        } else {
+          dated.add((track: row.track, likedAt: likedAt, order: dated.length));
+        }
+      }
+      // Newest like first; songs liked within the same second keep the
+      // order the playlist listed them in.
+      dated.sort((a, b) {
+        final byTime = b.likedAt.compareTo(a.likedAt);
+
+        return byTime != 0 ? byTime : a.order.compareTo(b.order);
+      });
+      final out = <Track>[...dated.map((e) => e.track), ...undated];
+
+      return out.length <= max ? out : out.sublist(0, max);
+    } on Object catch (_) {
+      return const [];
+    }
+  }
+
+  /// Account playlists from the library's "liked playlists" page.
+  ///
+  /// The page lists the account's own playlists (`VL…` browse ids)
+  /// plus the special rows YouTube mixes in (liked music, radio
+  /// mixes, the episode queue). Only real playlists are returned, with
+  /// their `PL…` id so edits and opens address the same playlist.
+  Future<List<AccountPlaylist>> libraryPlaylists() async {
+    if (auth == const AuthSession.anonymous()) return const [];
+    try {
+      final res = await post(
+        'browse',
+        _bodyWith({'browseId': 'FEmusic_liked_playlists'}),
+      );
+      if (_isErrorResponse(res)) return const [];
+      final out = <AccountPlaylist>[];
+      for (final node in findAll(res, 'musicTwoRowItemRenderer')) {
+        final pl = _parseLibraryPlaylistNode(node);
+        if (pl != null) out.add(pl);
+      }
+
+      return out;
+    } on Object catch (_) {
+      return const [];
+    }
+  }
+
+  /// Followed artists (channels the account subscribes to) from the
+  /// library's artist corpus.
+  Future<List<BrowseItem>> libraryArtists({int max = 50}) async {
+    if (auth == const AuthSession.anonymous()) return const [];
+    try {
+      final res = await post(
+        'browse',
+        _bodyWith({'browseId': 'FEmusic_library_corpus_artists'}),
+      );
+      if (_isErrorResponse(res)) return const [];
+      final out = <BrowseItem>[];
+      for (final li in findAll(res, 'musicResponsiveListItemRenderer')) {
+        final item = parseBrowseItem(li);
+        if (item == null) continue;
+        out.add(item);
+        if (out.length >= max) break;
+      }
+
+      return out;
+    } on Object catch (_) {
+      return const [];
+    }
+  }
+
+  /// Tracks of one account playlist, in playlist order.
+  ///
+  /// The playlist page is browsed by its `VL` browse id and the rows
+  /// are parsed like any other list. Only the first page is read:
+  /// a playlist of thousands is not worth a multi-page crawl for the
+  /// library view.
+  Future<List<Track>> playlistTracks(
+    String playlistId, {
+    int max = 5000,
+  }) async {
+    if (playlistId.trim().isEmpty) return const [];
+    try {
+      final out = <Track>[];
+      var page = await postParsed(
+        'browse',
+        _bodyWith({'browseId': 'VL$playlistId'}),
+        _playlistTracksPage,
+      );
+      if (page != null && page.error) return const [];
+      for (var i = 0; i < _maxBrowsePages; i++) {
+        if (page == null) break;
+        out.addAll(page.tracks);
+        if (out.length >= max) return out.take(max).toList();
+        final token = page.continuation;
+        if (token == null) break;
+        page = await postParsed(
+          'browse',
+          _bodyWith({'continuation': token}),
+          _playlistTracksPage,
+        );
+      }
+
+      return out;
+    } on Object catch (_) {
+      return const [];
+    }
+  }
+
+  /// The `setVideoId` of a track inside an account playlist, or null
+  /// when the playlist does not contain it. The id is what the
+  /// playlist-edit endpoint needs to remove the row.
+  Future<String?> playlistItemId(String playlistId, String videoId) async {
+    if (playlistId.trim().isEmpty || videoId.trim().isEmpty) return null;
+    try {
+      var res = await post('browse', _bodyWith({'browseId': 'VL$playlistId'}));
+      if (_isErrorResponse(res)) return null;
+      for (var page = 0; page < _maxBrowsePages; page++) {
+        for (final node in findAll(res, 'playlistEditEndpoint')) {
+          final bid = str(nav(node, const ['playlistId']));
+          if (bid != null && bid != playlistId) continue;
+          final actions = nav(node, const ['actions']);
+          if (actions is! List) continue;
+          for (final a in actions) {
+            if (str(nav(a, const ['action'])) != 'ACTION_REMOVE_VIDEO') {
+              continue;
+            }
+            if (str(nav(a, const ['removedVideoId'])) != videoId) continue;
+
+            return str(nav(a, const ['setVideoId']));
+          }
+        }
+        final token = _continuationToken(res);
+        if (token == null) break;
+        res = await post('browse', _bodyWith({'continuation': token}));
+        if (_isErrorResponse(res)) break;
+      }
+
+      return null;
+    } on Object catch (_) {
+      return null;
+    }
+  }
+
+  /// Creates a playlist and returns its `PL…` id, or null on failure.
+  Future<String?> createPlaylist(String title) async {
+    try {
+      final res = await post(
+        'playlist/create',
+        _bodyWith({'title': title, 'privacyStatus': 'PRIVATE'}),
+      );
+      if (_isErrorResponse(res)) return null;
+      final id = str(nav(res, const ['playlistId']));
+
+      return (id != null && id.isNotEmpty) ? id : null;
+    } on Object catch (_) {
+      return null;
+    }
+  }
+
+  /// Renames a playlist. Returns true when YouTube confirms the edit.
+  Future<bool> renamePlaylist(String playlistId, String title) async {
+    if (playlistId.trim().isEmpty) return false;
+    try {
+      final res = await post('browse/edit_playlist', {
+        ..._bodyWith({}),
+        'playlistId': playlistId,
+        'actions': [
+          {'action': 'ACTION_SET_PLAYLIST_NAME', 'playlistName': title},
+        ],
+      });
+
+      return str(nav(res, const ['status'])) == 'STATUS_SUCCEEDED';
+    } on Object catch (_) {
+      return false;
+    }
+  }
+
+  /// Deletes a playlist. Returns true when YouTube confirms the delete.
+  Future<bool> deletePlaylist(String playlistId) async {
+    if (playlistId.trim().isEmpty) return false;
+    try {
+      final res = await post(
+        'playlist/delete',
+        _bodyWith({'playlistId': playlistId}),
+      );
+
+      return !_isErrorResponse(res);
+    } on Object catch (_) {
+      return false;
+    }
+  }
+
+  /// Adds a track to a playlist.
+  Future<bool> addToPlaylist(String playlistId, String videoId) async {
+    if (playlistId.trim().isEmpty || videoId.trim().isEmpty) return false;
+    try {
+      final res = await post('browse/edit_playlist', {
+        ..._bodyWith({}),
+        'playlistId': playlistId,
+        'actions': [
+          {'action': 'ACTION_ADD_VIDEO', 'addedVideoId': videoId},
+        ],
+      });
+
+      return str(nav(res, const ['status'])) == 'STATUS_SUCCEEDED';
+    } on Object catch (_) {
+      return false;
+    }
+  }
+
+  /// Removes a track from a playlist. [setVideoId] comes from
+  /// [playlistItemId]; without it the row cannot be addressed.
+  Future<bool> removeFromPlaylist(
+    String playlistId,
+    String videoId,
+    String setVideoId,
+  ) async {
+    if (playlistId.trim().isEmpty || setVideoId.trim().isEmpty) return false;
+    try {
+      final res = await post('browse/edit_playlist', {
+        ..._bodyWith({}),
+        'playlistId': playlistId,
+        'actions': [
+          {
+            'setVideoId': setVideoId,
+            'action': 'ACTION_REMOVE_VIDEO',
+            'removedVideoId': videoId,
+          },
+        ],
+      });
+
+      return str(nav(res, const ['status'])) == 'STATUS_SUCCEEDED';
+    } on Object catch (_) {
+      return false;
+    }
+  }
+
+  /// Subscribes to a channel. Returns true when YouTube confirms it.
+  Future<bool> subscribeTo(String channelId) =>
+      _setSubscription('subscription/subscribe', channelId);
+
+  /// Unsubscribes from a channel.
+  Future<bool> unsubscribeFrom(String channelId) =>
+      _setSubscription('subscription/unsubscribe', channelId);
+
+  /// The signed-in channel's own id, read from the account menu's
+  /// "Your channel" entry.
+  Future<String?> ownChannelId() async {
+    try {
+      final res = await post('account/account_menu', _bodyWith({}));
+      if (_isErrorResponse(res)) return null;
+      for (final node in findAll(res, 'compactLinkRenderer')) {
+        final title = runsText(nav(node, const ['title', 'runs']));
+        if (title != 'Your channel') continue;
+        final id = str(
+          nav(node, const ['navigationEndpoint', 'browseEndpoint', 'browseId']),
+        );
+        if (id != null && id.isNotEmpty) return id;
+      }
+
+      return null;
+    } on Object catch (_) {
+      return null;
+    }
+  }
+
+  /// The signed-in account's own channel avatar (square profile pic).
+  Future<String?> accountAvatar() async {
+    try {
+      final res = await post('account/account_menu', _bodyWith({}));
+      if (_isErrorResponse(res)) return null;
+      for (final node in findAll(res, 'accountPhoto')) {
+        final thumbs = nav(node, const ['thumbnails']);
+        if (thumbs is List && thumbs.isNotEmpty) {
+          return str((thumbs.last as Map?)?['url']);
+        }
+      }
+
+      return null;
+    } on Object catch (_) {
+      return null;
+    }
+  }
+
+  /// Square avatar of one channel, read from the channel's own page.
+  ///
+  /// Channel pages only render under the WEB client (the music client
+  /// answers them empty), so this request uses that client context.
+  Future<String?> channelAvatar(String channelId) async {
+    if (channelId.trim().isEmpty) return null;
+    try {
+      final res = await post('browse', {
+        'context': {
+          'client': {
+            'clientName': 'WEB',
+            'clientVersion': webClientVersion,
+            'hl': 'en',
+          },
+          'user': <String, dynamic>{},
+        },
+        'browseId': channelId,
+      });
+      if (_isErrorResponse(res)) return null;
+      for (final node in findAll(res, 'decoratedAvatarViewModel')) {
+        final sources =
+            nav(node, const [
+              'avatar',
+              'avatarViewModel',
+              'image',
+              'sources',
+            ]) ??
+            nav(node, const ['avatarViewModel', 'image', 'sources']);
+        if (sources is! List || sources.isEmpty) continue;
+        var best = '';
+        var bestWidth = -1;
+        for (final s in sources) {
+          final w = intOrNull(nav(s, const ['width'])) ?? 0;
+          if (w > bestWidth) {
+            bestWidth = w;
+            best = str(nav(s, const ['url'])) ?? '';
+          }
+        }
+        if (best.isNotEmpty) return best;
+      }
+
+      return null;
+    } on Object catch (_) {
+      return null;
+    }
+  }
+
+  /// Avatars of several channels, keyed by channel id. Channels whose
+  /// avatar cannot be read are absent from the map.
+  Future<Map<String, String>> channelAvatars(
+    List<String> ids, {
+    int concurrency = 8,
+  }) async {
+    final unique = _uniqueIds(ids);
+    if (unique.isEmpty) return const {};
+    final out = <String, String>{};
+    // One request per artist, so a library page must not fire them all at
+    // once: a signed-in library holds hundreds of them.
+    final results = await _inBatches(unique, concurrency, (id) async {
+      try {
+        return (id, await channelAvatar(id));
+      } on Object catch (_) {
+        return (id, null);
+      }
+    });
+    for (final (id, url) in results) {
+      if (url != null && url.isNotEmpty) out[id] = url;
+    }
+
+    return out;
+  }
+
+  /// Public like count of a video, read from the watch-next response.
+  ///
+  /// The response carries one count per possible like state; the one
+  /// matching the viewer's current state is the real count.
+  Future<int?> videoLikeCount(String videoId) async {
+    if (videoId.trim().isEmpty) return null;
+    try {
+      final res = await post(
+        'next',
+        _bodyWith({'videoId': videoId, 'queueContext': ''}),
+      );
+      if (_isErrorResponse(res)) return null;
+      final entity = findFirst(res, 'likeCountEntity');
+      if (entity is! Map) return null;
+      final status = str(nav(res, const ['likeStatus']));
+      final key = switch (status) {
+        'LIKE' => 'likeCountIfLikedNumber',
+        'DISLIKE' => 'likeCountIfDislikedNumber',
+        _ => 'likeCountIfIndifferentNumber',
+      };
+      final raw =
+          str(nav(entity, [key])) ??
+          str(nav(entity, const ['likeCountIfIndifferentNumber']));
+
+      return int.tryParse(raw ?? '');
+    } on Object catch (_) {
+      return null;
+    }
+  }
+
+  /// Reads the YTM watch-history page (`FEmusic_history`): per-video
+  /// play counts plus the parsed tracks (most recent first) so heavy
+  /// rotation from other sessions can join the quick-picks pool on
+  /// this device. History lists every play, so repeats count like
+  /// the local play-count map does. Empty when signed out or on any
+  /// failure — callers keep existing counts then. One page only
+  /// (a few hundred entries); no continuation chasing.
+  Future<({Map<String, int> counts, List<Track> tracks})> historySnapshot({
+    int maxItems = 500,
+  }) async {
+    if (auth == const AuthSession.anonymous()) {
+      return (counts: <String, int>{}, tracks: const <Track>[]);
+    }
+    try {
+      final res = await post(
+        'browse',
+        _bodyWith({'browseId': 'FEmusic_history'}),
+      );
+      if (_isErrorResponse(res)) {
+        return (counts: <String, int>{}, tracks: <Track>[]);
+      }
+
+      return (
+        counts: parseHistoryCounts(res, maxItems: maxItems),
+        tracks: parseHistoryTracks(res, maxItems: maxItems),
+      );
+    } on Object catch (_) {
+      return (counts: <String, int>{}, tracks: <Track>[]);
+    }
+  }
+
+  /// Resolves full metadata (artists/album/artwork/like-state) for one
+  /// track without playing it: one watch-next call carries the canonical
+  /// panel data plus the like state, then the album page fills kind/year.
+  Future<Track> enrichTrack(Track track) async {
+    var result = track;
+    dynamic res;
+    try {
+      res = await _nextResponse(track.videoId);
+    } on Object catch (_) {
+      res = null;
+    }
+    final panels = res == null
+        ? const <Track>[]
+        : panelsOf(res).where((p) => p.videoId == track.videoId).toList();
+    final panel = panels.isEmpty ? null : panels.first;
+
+    if (result.rating == RatingStatus.unknown) {
+      final fetched = _fetchedRating(res, panel);
+      if (fetched != RatingStatus.unknown) {
+        result = result.copyWith(rating: fetched);
+      }
+    }
+    if (panel != null) {
+      result = _applyPanel(result, panel);
+      // Remember the resolved square cover so lists can show it too.
+      final sqCover = _largestSquareThumb(result.thumbnails);
+      if (sqCover != null) noteSquareCover(result.videoId, sqCover);
+    }
+
+    return _fillAlbumDetails(result);
+  }
+
+  /// Enriches many tracks concurrently while preserving order; failures
+  /// keep the input.
+  Future<List<Track>> enrichTracks(
+    List<Track> tracks, {
+    int concurrency = 8,
+  }) async {
+    if (tracks.isEmpty) return tracks;
+    final results = await _inBatches(tracks, concurrency, (t) async {
+      try {
+        return MapEntry(t.videoId, await enrichTrack(t));
+      } on Object catch (_) {
+        return MapEntry(t.videoId, t);
+      }
+    });
+    final enriched = {for (final e in results) e.key: e.value};
+
+    return tracks.map((t) => enriched[t.videoId] ?? t).toList();
+  }
+
+  /// One watch-next read for [videoId]: its like state plus the lengths of
+  /// every queue row the response carries.
+  ///
+  /// The signed-in queue pass already makes this call per row to read like
+  /// states, and those responses carry the queue's `lengthText` values
+  /// (always for the row itself, and for album/playlist/radio plays for
+  /// the whole context) — so queue durations cost no extra request.
+  ///
+  /// Returns null when the request itself failed; a result with an unknown
+  /// rating and no entry for [videoId] means the response carried no
+  /// length for that row.
+  Future<({RatingStatus rating, Map<String, int> durations})?> watchInfo(
+    String videoId,
+  ) async {
+    if (videoId.trim().isEmpty) return null;
+    dynamic res;
+    try {
+      res = await post(
+        'next',
+        _bodyWith({'videoId': videoId, 'queueContext': ''}),
+      );
+    } on Object catch (_) {
+      return null;
+    }
+    if (res == null || _isErrorResponse(res)) return null;
+    final durations = <String, int>{};
+    var rating = RatingStatus.unknown;
+    for (final panel in findAll(res, 'playlistPanelVideoRenderer')) {
+      final t = parsePanelVideo(panel);
+      if (t == null) continue;
+      if (t.durationSec > 0) durations[t.videoId] = t.durationSec;
+      if (t.videoId == videoId) rating = t.rating;
+    }
+    final overlay = _overlayLikeStatus(res);
+    if (overlay != null && overlay.trim().isNotEmpty) {
+      rating = RatingStatus.fromValue(overlay);
+    }
+
+    return (rating: rating, durations: durations);
+  }
+
+  /// Batch [watchInfo] reads with bounded concurrency, keyed by the
+  /// requested id. Failed reads are absent from the map, so callers keep
+  /// their current state instead of caching a gap.
+  Future<Map<String, ({RatingStatus rating, Map<String, int> durations})>>
+  watchInfos(List<String> videoIds, {int concurrency = 8}) async {
+    final ids = _uniqueIds(videoIds);
+    final out = <String, ({RatingStatus rating, Map<String, int> durations})>{};
+    if (ids.isEmpty) return out;
+    final values = await _inBatches(
+      ids,
+      concurrency,
+      (id) async => MapEntry(id, await watchInfo(id)),
+    );
+    for (final e in values) {
+      final info = e.value;
+      if (info != null) out[e.key] = info;
+    }
+
+    return out;
+  }
+
+  /// Reads the like state of a video from the player overlay or queue panel.
+  Future<RatingStatus> rating(String videoId) async =>
+      (await watchInfo(videoId))?.rating ?? RatingStatus.unknown;
+
+  /// Reads like states for many videos concurrently, skipping unknown ones.
+  Future<Map<String, RatingStatus>> ratings(
+    List<String> videoIds, {
+    int concurrency = 8,
+  }) async {
+    final ids = _uniqueIds(videoIds);
+    if (ids.isEmpty) return {};
+    final out = <String, RatingStatus>{};
+    final values = await _inBatches(
+      ids,
+      concurrency,
+      (id) async => MapEntry(id, await rating(id)),
+    );
+    for (final e in values) {
+      if (e.value != RatingStatus.unknown) out[e.key] = e.value;
+    }
+
+    return out;
+  }
+
+  /// Sets the like state of a video. Dislikes work here.
+  Future<bool> rate(String videoId, RatingStatus rating) async {
+    if (videoId.trim().isEmpty || rating == RatingStatus.unknown) {
+      return false;
+    }
+    final endpoint = switch (rating) {
+      RatingStatus.like => 'like/like',
+      RatingStatus.dislike => 'like/dislike',
+      RatingStatus.indifferent => 'like/removelike',
+      RatingStatus.unknown => null,
+    };
+    if (endpoint == null) return false;
+    try {
+      final res = await post(endpoint, {
+        'context': _context(),
+        'target': {'videoId': videoId},
+      });
+
+      return !_isErrorResponse(res);
+    } on Object catch (_) {
+      return false;
+    }
+  }
+
+  /// Reports a player event to YouTube's feedback pipeline.
+  Future<bool> feedback(
+    String videoId,
+    String type,
+    int currentTimeMs, {
+    String cpn = '',
+  }) async {
+    if (videoId.trim().isEmpty) return false;
+    try {
+      final event = {
+        'videoId': videoId,
+        'currentTime': currentTimeMs,
+        'type': type,
+        if (cpn.isNotEmpty) 'cpn': cpn,
+      };
+      final res = await post('feedback', {
+        'context': _context(),
+        'actions': [
+          {'action': 'playerEvent', 'playerEvent': event},
+        ],
+      });
+
+      return !_isErrorResponse(res);
+    } on Object catch (_) {
+      return false;
+    }
+  }
+
+  /// Play count for [videoId] from the player endpoint's `videoDetails`.
+  /// Queue and playlist rows carry no views string, and search "1.2M plays"
+  /// is a display string — the raw count lives only in `videoDetails`.
+  /// Returns 0 on failure or when the field is missing.
+  Future<int> viewCount(String videoId) async {
+    if (videoId.trim().isEmpty) return 0;
+    try {
+      final res = await post('player', {
+        'context': _context(),
+        'videoId': videoId,
+        'racyCheckOk': true,
+        'contentCheckOk': true,
+      });
+      if (_isErrorResponse(res)) return 0;
+      final vc = str(nav(res, const ['videoDetails', 'viewCount']));
+
+      return int.tryParse(vc ?? '') ?? 0;
+    } on Object catch (_) {
+      return 0;
+    }
+  }
+
+  /// Fetches fresh watchtime session tokens for [videoId] via the player
+  /// endpoint. Needs `racyCheckOk`/`contentCheckOk` or the endpoint
+  /// answers 400.
+  Future<WatchtimeContext?> watchtimeContext(String videoId) async {
+    if (videoId.trim().isEmpty) return null;
+    try {
+      final res = await post('player', {
+        'context': _context(),
+        'videoId': videoId,
+        'playbackContext': {
+          'contentPlaybackContext': {'html5Preference': 'HTML5_PREF_WANTS'},
+        },
+        'racyCheckOk': true,
+        'contentCheckOk': true,
+      });
+      if (_isErrorResponse(res)) return null;
+      final base =
+          str(
+            nav(res, const [
+              'playbackTracking',
+              'videostatsWatchtimeUrl',
+              'baseUrl',
+            ]),
+          ) ??
+          '';
+      final query = <String, String>{};
+      final queryString = base.contains('?')
+          ? base.split('?').sublist(1).join('?')
+          : '';
+      for (final part in queryString.split('&')) {
+        final i = part.indexOf('=');
+        if (i < 0) continue;
+        query[part.substring(0, i)] = part.substring(i + 1);
+      }
+      final ei = query['ei'] ?? '';
+      final plid = query['plid'] ?? '';
+      if (ei.isEmpty || plid.isEmpty) return null;
+      final lenStr = str(nav(res, const ['videoDetails', 'lengthSeconds']));
+      final len =
+          double.tryParse(lenStr ?? '') ??
+          double.tryParse(query['len'] ?? '') ??
+          0.0;
+
+      return WatchtimeContext(
+        ei: ei,
+        plid: plid,
+        of: query['of'] ?? '',
+        vm: query['vm'] ?? '',
+        lenSec: len,
+        ptrackingUrl: str(
+          nav(res, const ['playbackTracking', 'ptrackingUrl', 'baseUrl']),
+        ),
+      );
+    } on Object catch (_) {
+      return null;
+    }
+  }
+
+  /// Reports playback to YouTube's watchtime endpoints so
+  /// history/recaps record the listen.
+  ///
+  /// Mirrors the real YTM web client (captured 2026-09-27): for new tracks
+  /// (`startSec == 0.0`) fires the `ptracking` pixel, then a
+  /// `stats/playback` POST to create the watch record, then
+  /// `stats/watchtime` POST heartbeats; every stats POST carries
+  /// `{"session_token": <XSRF_TOKEN>}` as a JSON body plus the
+  /// player-minted `ei`/`plid`/`of`/`vm` session params. A `feedback` POST
+  /// with a playerEvent is also sent, it returns structured JSON, giving
+  /// a real success/failure signal, since the beacons answer HTTP 204
+  /// (blind ack) for all well-formed requests.
+  ///
+  /// End-to-end verified: this sequence lands in `FEmusic_history` within
+  /// ~2 minutes; the previous hand-built URLs (form-encoded token, no
+  /// session params) never did.
+  /// Sends the watchtime beacon sequence for [beacon]: the opening
+  /// `stats/playback` record for new tracks, the `stats/watchtime`
+  /// heartbeat, and the structured `feedback` playerEvent. Returns true
+  /// when at least one beacon accepted the request.
+  Future<bool> reportWatchtime(WatchtimeBeacon beacon) async {
+    final videoId = beacon.videoId;
+    final cpn = beacon.cpn;
+    final startSec = beacon.startSec;
+    final currentSec = beacon.currentSec;
+    final state = beacon.state.wireName;
+    if (videoId.trim().isEmpty || cpn.trim().isEmpty) return false;
+    final referer = 'https://music.youtube.com/watch?v=$videoId';
+    final token = await _resolveXsrfToken();
+    // Per-playback session tokens: fetched once per cpn, reused for the
+    // track's heartbeats. A later heartbeat retries the fetch when the
+    // first attempt failed transiently.
+    final ctx = await _resolveWatchtimeContext(videoId, cpn);
+    final (:lactMs, :rtn, :rti) = _beaconTiming(cpn);
+
+    var beaconOk = false;
+    if (state == 'playing' && startSec == 0.0) {
+      // stats/playback creates the watch record that stats/watchtime
+      // then updates. Fires only for new tracks so we don't spam
+      // playback-record creation on every heartbeat.
+      if (ctx != null) {
+        final ptracking = ctx.ptrackingUrl;
+        if (ptracking != null && ptracking.isNotEmpty) {
+          try {
+            await getBeacon(ptracking, referer);
+          } on Object catch (_) {}
+        }
+        try {
+          await postBeacon(_playbackUrl(ctx, beacon, lactMs), referer, token);
+        } on Object catch (_) {}
+        try {
+          final code = await postBeacon(
+            _watchtimeUrl(ctx, beacon, lactMs, rtn, rti),
+            referer,
+            token,
+          );
+          beaconOk = code >= _httpOk && code < _httpRedirect;
+        } on Object catch (_) {}
+      }
+    } else if (ctx != null) {
+      try {
+        final code = await postBeacon(
+          _watchtimeUrl(ctx, beacon, lactMs, rtn, rti),
+          referer,
+          token,
+        );
+        beaconOk = code >= _httpOk && code < _httpRedirect;
+      } on Object catch (_) {}
+    }
+
+    // The stats/watchtime beacon returns 204 (blind ack) for all
+    // well-formed requests, so always also fire a feedback playerEvent:
+    // the InnerTube POST returns a structured response, giving us a
+    // real success/failure signal.
+    final eventType = state == 'playing' && startSec == 0.0
+        ? 'playerPlay'
+        : state == 'paused'
+        ? 'playerPause'
+        : 'progressHeartbeat';
+    var fb = false;
+    try {
+      fb = await feedback(
+        videoId,
+        eventType,
+        (currentSec * 1000).toInt(),
+        cpn: cpn,
+      );
+    } on Object catch (_) {}
+
+    return beaconOk || fb;
+  }
+
+  /// Authenticated beacons for stats/* endpoints. The YTM web client sends
+  /// stats/playback and stats/watchtime as POST with JSON
+  /// `{"session_token": <value>}` in the body, that, together with the
+  /// player-minted ei/plid/of/vm session params, is what causes plays to
+  /// be recorded in listening history.
+  ///
+  /// stats/* beacons return 204 as a *blind ack* for ALL well-formed
+  /// requests, even anonymous ones. The server does not tell us whether
+  /// the watch record was actually created. We MUST try every available
+  /// auth candidate, not short-circuit on the first 204.
+  Future<int> postBeacon(
+    String url,
+    String referer,
+    String? sessionToken,
+  ) async {
+    AuthSession? provided;
+    try {
+      provided = await authProvider?.call();
+    } on Object catch (_) {
+      provided = null;
+    }
+    final session = provided ?? auth;
+    final cookieAuth = auth;
+    final bearerAuth = session;
+
+    final candidates = <AuthSession>[];
+    // 1. Cookie + SAPISIDHASH (primary: web-client auth pattern).
+    if ((cookieAuth.cookie ?? '').isNotEmpty) {
+      candidates.add(cookieAuth);
+    }
+    // 2. Combined: Cookie + Bearer (no SAPISIDHASH, let server choose).
+    if (!identical(cookieAuth, bearerAuth) &&
+        (cookieAuth.cookie ?? '').isNotEmpty &&
+        (bearerAuth.accessToken ?? '').isNotEmpty) {
+      candidates.add(
+        AuthSession(
+          cookie: cookieAuth.cookie,
+          accessToken: bearerAuth.accessToken,
+        ),
+      );
+    }
+    // 3. Bearer only (fallback for token-only sessions).
+    if (!identical(cookieAuth, bearerAuth) &&
+        (bearerAuth.cookie ?? '').isEmpty &&
+        (bearerAuth.accessToken ?? '').isNotEmpty) {
+      candidates.add(bearerAuth);
+    }
+
+    var lastStatus = -1;
+    for (final candidate in candidates) {
+      try {
+        final int status;
+        if (sessionToken != null && sessionToken.isNotEmpty) {
+          final safeToken = sessionToken
+              .replaceAll(r'\', r'\\')
+              .replaceAll('"', r'\"');
+          final headers = _beaconHeaders(referer, candidate, json: true);
+          final res = await _dio
+              .postUri<String>(
+                Uri.parse(url),
+                data: '{"session_token":"$safeToken"}',
+                options: Options(headers: headers),
+              )
+              .timeout(const Duration(seconds: 30));
+          status = res.statusCode ?? -1;
+        } else {
+          status = await _getBeaconStatus(url, referer, candidate);
+        }
+        if (status >= _httpOk && status < _httpRedirect) lastStatus = status;
+        // DO NOT return on first 204, it's a blind ack. Try ALL
+        // candidates so a valid cookie session is always exercised even
+        // when Bearer succeeds first.
+      } on Object catch (_) {}
+    }
+
+    return lastStatus;
+  }
+
+  /// Authenticated GET pixel (ptracking). Best-effort: ignores status.
+  Future<void> getBeacon(String url, String referer) async {
+    AuthSession? provided;
+    try {
+      provided = await authProvider?.call();
+    } on Object catch (_) {
+      provided = null;
+    }
+    final session = provided ?? auth;
+    final candidates = <AuthSession>[];
+    for (final candidate in [auth, session]) {
+      if ((candidate.cookie ?? '').isEmpty &&
+          (candidate.accessToken ?? '').isEmpty) {
+        continue;
+      }
+      if (candidates.any(
+        (c) =>
+            c.cookie == candidate.cookie &&
+            c.sapisidHash == candidate.sapisidHash &&
+            c.accessToken == candidate.accessToken,
+      )) {
+        continue;
+      }
+      candidates.add(candidate);
+    }
+    for (final candidate in candidates) {
+      try {
+        final headers = _beaconHeaders(referer, candidate);
+        await _dio
+            .getUri<String>(Uri.parse(url), options: Options(headers: headers))
+            .timeout(const Duration(seconds: 30));
+      } on Object catch (_) {}
+    }
+  }
+
+  /// Fetches the `XSRF-TOKEN` session token from the YTM page HTML so stats
+  /// beacons record listening history.
+  Future<String?> fetchSessionToken() async {
+    final cookie = auth.cookie;
+    if (cookie == null) return null;
+    try {
+      final res = await _dio
+          .getUri<String>(
+            Uri.parse(_origin),
+            options: Options(
+              headers: {
+                'User-Agent': _userAgent,
+                'Cookie': cookie,
+                'Accept-Language': 'en-US,en;q=0.5',
+              },
+            ),
+          )
+          .timeout(const Duration(seconds: 30));
+      final m = RegExp(r'''["']XSRF_TOKEN["'\s]*:\s*["']([^"']+)["']''')
+          .firstMatch(res.data ?? '');
+      final token = m?.group(1);
+      if (token == null || token.trim().isEmpty) return null;
+
+      return token;
+    } on Object catch (_) {
+      return null;
+    }
+  }
+
+  /// Checks whether the saved session can actually read the library
+  /// (stronger than account_menu, which is finicky about auth shape).
+  /// Logs diagnostics.
+  ///
+  /// The verdict separates a rejected cookie from a check that never got
+  /// an answer: one timeout used to read as an expired session, which
+  /// showed the "session expired" banner to a signed-in user and threw
+  /// away a valid cookie they had just pasted.
+  Future<LoginCheck> verifyLogin() async {
+    final dynamic res;
+    try {
+      res = await post(
+        'browse',
+        _bodyWith({'browseId': 'FEmusic_library_landing'}),
+      );
+    } on Object catch (e) {
+      _log.d('library: unreachable ${_clip(e.toString(), _logClipChars)}');
+
+      return LoginCheck.unreachable;
+    }
+    if (_isErrorResponse(res)) {
+      final text = _clip(res.toString(), _logClipChars);
+      _log.d('library: top-level error: $text');
+
+      // A throttled or failing server says nothing about the cookie.
+      return _looksServerSide(res)
+          ? LoginCheck.unreachable
+          : LoginCheck.rejected;
+    }
+    final blocks =
+        findAll(res, 'musicShelfRenderer').length +
+        findAll(res, 'musicCarouselShelfRenderer').length +
+        findAll(res, 'gridRenderer').length;
+    _log.d('library: content blocks=$blocks');
+    if (blocks > 0) return LoginCheck.ok;
+
+    // An answer with no shelves is not a refusal: a brand-new account with
+    // nothing saved renders exactly this, and so does a page whose shape
+    // YouTube reshaped. A dead cookie comes back as an error body (above)
+    // or as a sign-in page with its own cards, so nothing here is proof.
+    return LoginCheck.unreachable;
+  }
+
+  /// Returns the signed-in account name, or null when anonymous/failing.
+  Future<String?> accountName() async {
+    if (auth == const AuthSession.anonymous()) return null;
+    try {
+      final res = await post('account/account_menu', _contextBlock());
+      for (final node in findAll(res, 'accountName')) {
+        final text = runsText(nav(node, const ['runs']));
+        if (text.trim().isNotEmpty) return text;
+      }
+      for (final node in findAll(res, 'accountName')) {
+        final text = str(nav(node, const ['simpleText']));
+        if (text != null && text.trim().isNotEmpty) return text;
+      }
+
+      return null;
+    } on Object catch (_) {
+      return null;
+    }
+  }
+
+  /// Missing-cover key: the video plus its known album (empty when
+  /// unknown), so gaining an album id retries a track condemned
+  /// without one.
+  static String _missingKey(String videoId, String? albumId) =>
+      '$videoId|${(albumId != null && albumId.isNotEmpty) ? albumId : ''}';
+
+  /// Album page for cover resolution, memoized (failures re-fetch).
+  Future<AlbumDetail?> _albumForCover(String albumId) async {
+    final hit = _coverAlbums[albumId];
+    if (hit != null) return hit;
+    final detail = await album(albumId);
+    if (detail != null) {
+      _trimAlbumCache(_coverAlbums);
+      _coverAlbums[albumId] = detail;
+    }
+
+    return detail;
+  }
+
+  /// Drops the oldest entries of [cache] past [_albumCacheCap].
+  static void _trimAlbumCache(Map<String, AlbumDetail> cache) {
+    while (cache.length >= _albumCacheCap) {
+      cache.remove(cache.keys.first);
+    }
+  }
+
+  void _loadSquareCovers() {
+    if (_squareCoversLoaded) return;
+    _squareCoversLoaded = true;
+    final snapshot = _squareCoversFile ??= File(
+      '${cacheDir().path}/square-covers.json',
+    );
+    final log = _squareCoversLog ??= File('${snapshot.path}.log');
+    try {
+      if (snapshot.existsSync()) {
+        final data = jsonDecode(snapshot.readAsStringSync());
+        if (data is Map) {
+          data.forEach((k, v) {
+            if (k is String && v is String && v.isNotEmpty) {
+              _squareCovers[k] = v;
+            }
+          });
+        }
+      }
+    } on Object catch (_) {}
+    // The log is newer than the snapshot it sits beside, so it wins — a line
+    // whose key is already in the snapshot (a crash between the snapshot
+    // write and the truncate) simply names the same URL again.
+    try {
+      if (log.existsSync()) {
+        for (final line in log.readAsLinesSync()) {
+          final entry = _coverLogEntry(line);
+          if (entry == null) continue;
+          _squareCovers[entry.$1] = entry.$2;
+          _squareCoversLogLines++;
+        }
+      }
+    } on Object catch (_) {}
+  }
+
+  /// One `[videoId, url]` line of the cover log, or null for a torn one.
+  static (String, String)? _coverLogEntry(String line) {
+    if (line.isEmpty) return null;
+    try {
+      final data = jsonDecode(line);
+      if (data is List && data.length == 2) {
+        final key = data[0];
+        final url = data[1];
+        if (key is String &&
+            url is String &&
+            key.isNotEmpty &&
+            url.isNotEmpty) {
+          return (key, url);
+        }
+      }
+    } on Object catch (_) {}
+
+    return null;
+  }
+
+  /// Appends one resolved cover instead of rewriting the cache.
+  void _appendSquareCover(String videoId, String url) {
+    final log = _squareCoversLog;
+    if (log == null) return;
+    try {
+      log.writeAsStringSync(
+        '${jsonEncode([videoId, url])}\n',
+        mode: FileMode.append,
+      );
+      _squareCoversLogLines++;
+    } on Object catch (_) {}
+    if (_squareCoversLogLines > _squareCoversLogLimit) {
+      unawaited(flushSquareCovers());
+    }
+  }
+
+  /// Writes the whole cache and empties the log: compaction, not a save.
+  Future<void> _writeSquareCovers() async {
+    final f = _squareCoversFile;
+    if (f == null) return;
+    // Bound the cache: a long-lived profile resolves a cover per track
+    // it ever displayed. Dropping the oldest entries only costs a
+    // re-resolve for a track that comes back.
+    if (_squareCovers.length > _squareCoversCap) {
+      final excess = _squareCovers.length - _squareCoversCap;
+      for (final key in _squareCovers.keys.take(excess).toList()) {
+        _squareCovers.remove(key);
+        _squareCoverMissing.removeWhere((m) => m.startsWith('$key|'));
+      }
+    }
+    try {
+      await writeAtomic(f.path, jsonEncode(_squareCovers));
+      // Only once the snapshot holds every line: a crash in between leaves
+      // lines that replay to the same URLs.
+      final log = _squareCoversLog;
+      if (log != null && log.existsSync()) await log.writeAsString('');
+      _squareCoversLogLines = 0;
+    } on Object catch (_) {}
+  }
+
+  Future<String?> _resolveSquareCoverBounded(
+    String videoId, {
+    String? albumId,
+  }) async {
+    while (_squareCoverActive >= _maxSquareCoverInflight) {
+      final slot = _squareCoverSlot ??= Completer<void>();
+      await slot.future;
+    }
+    _squareCoverActive++;
+    try {
+      return await _resolveSquareCover(videoId, albumId: albumId);
+    } finally {
+      _squareCoverActive--;
+      final slot = _squareCoverSlot;
+      _squareCoverSlot = null;
+      slot?.complete();
+    }
+  }
+
+  /// Resolves the square cover for [videoId] from the watch-next
+  /// panel's own row: for songs its last thumbnail is the square
+  /// hi-res art, taken as-is — no ranking, no detour. Taken only
+  /// when square (explicit dimensions or the `=w-h` URL shape):
+  /// music-video rows end in a 16:9 still, which falls through to
+  /// the fetched album art, then to missing. Only the row's own art
+  /// ever counts — the first panel track carrying square art is
+  /// often a *different* song, and stamping that as this video's
+  /// cover would be wrong, not just letterboxed. A lookup that never
+  /// answered (throttled, timed out, error body) throws instead of
+  /// answering, so one hiccup cannot condemn the track for the
+  /// session; only a real panel that carries no square art does.
+  Future<String?> _resolveSquareCover(String videoId, {String? albumId}) async {
+    final res = await _fetchWithRetry(() => _nextResponse(videoId));
+    if (res == null || _isErrorResponse(res)) {
+      throw const _CoverLookupUnavailable();
+    }
+    final url = _ownRowLastThumb(res, videoId);
+    if (url != null) return url;
+    if (albumId != null && albumId.isNotEmpty) {
+      final detail = await _fetchWithRetry(() => _albumForCover(albumId));
+      if (detail != null) {
+        final url = _largestSquareThumb(detail.thumbnails);
+        if (url != null) return url;
+      }
+    }
+
+    return null;
+  }
+
+  /// Last thumbnail of the watch-next row for [videoId], or null
+  /// unless it is square. Reads the raw response (not the merged
+  /// track thumbs) so the pick is exactly the row's final entry.
+  static String? _ownRowLastThumb(dynamic res, String videoId) {
+    final contents = nav(res, const [
+      'contents',
+      'singleColumnMusicWatchNextResultsRenderer',
+      'tabbedRenderer',
+      'watchNextTabbedResultsRenderer',
+      'tabs',
+      0,
+      'tabRenderer',
+      'content',
+      'musicQueueRenderer',
+      'content',
+      'playlistPanelRenderer',
+      'contents',
+    ]);
+    if (contents is! List) return null;
+    for (final entry in contents) {
+      final row = nav(entry, const ['playlistPanelVideoRenderer']);
+      if (row is! Map) continue;
+      final id = str(
+        nav(row, const ['navigationEndpoint', 'watchEndpoint', 'videoId']),
+      );
+      if (id != videoId) continue;
+      final thumbs = nav(row, const ['thumbnail', 'thumbnails']);
+      if (thumbs is! List || thumbs.isEmpty) return null;
+      final last = thumbs.last;
+      if (last is! Map) return null;
+      final url = str(last['url']);
+      if (url == null || url.isEmpty) return null;
+      final thumb = Thumbnail(
+        url,
+        width: (last['width'] as num?)?.toInt() ?? 0,
+        height: (last['height'] as num?)?.toInt() ?? 0,
+      );
+
+      return thumb.isSquare ? url : null;
+    }
+
+    return null;
+  }
+
+  /// Runs [fetch] until it answers (error bodies and empty parses
+  /// count as answers), retrying transport throws with backoff.
+  /// Only timeouts and Dio transport failures retry: parse-level
+  /// throws are deterministic, and retrying them would just burn
+  /// timers (which also keeps widget tests clean — no stray waits).
+  Future<T?> _fetchWithRetry<T>(Future<T?> Function() fetch) async {
+    const delays = [Duration(milliseconds: 300), Duration(milliseconds: 700)];
+    final gen = _coverRetryGen;
+    for (var attempt = 0; ; attempt++) {
+      try {
+        return await fetch();
+      } on Object catch (e) {
+        if (!_isRetryableCoverError(e)) return null;
+        if (attempt >= delays.length) return null;
+        await _coverRetryDelay(delays[attempt]);
+        if (gen != _coverRetryGen) return null;
+      }
+    }
+  }
+
+  /// Transport blips worth another attempt: timeouts and Dio
+  /// connection-level failures. HTTP error statuses never throw
+  /// (validateStatus accepts everything) and parse throws mean the
+  /// body itself is unusable.
+  static bool _isRetryableCoverError(Object e) =>
+      e is TimeoutException || e is DioException;
+
+  /// Cancellable backoff wait; [close] fires all waiters early.
+  Future<void> _coverRetryDelay(Duration delay) {
+    final wait = Completer<void>();
+    late final Timer timer;
+    timer = Timer(delay, () {
+      _coverRetryWaits.remove(timer);
+      if (!wait.isCompleted) wait.complete();
+    });
+    _coverRetryWaits[timer] = wait;
+
+    return wait.future.then((_) => _coverRetryWaits.remove(timer));
+  }
+
+  static String? _largestSquareThumb(List<Thumbnail> thumbs) {
+    // Last wins ties (including missing dimensions): YouTube orders
+    // thumbnail sizes ascending, so the final square entry is the
+    // biggest — the `thumbnails[-1]` rule for song rows.
+    Thumbnail? best;
+    var bestW = -1;
+    for (final t in thumbs) {
+      if (t.isSquare && t.width >= bestW) {
+        bestW = t.width;
+        best = t;
+      }
+    }
+
+    return best?.url;
+  }
+
+  Map<String, dynamic> _contextBlock() => {
+    'context': {
+      'client': {
+        'clientName': 'WEB_REMIX',
+        'clientVersion': clientVersion(),
+        'hl': 'en',
+      },
+      'user': <String, dynamic>{if (!auth.isAnonymous) 'isSignedIn': true},
+    },
+  };
+
+  Map<String, dynamic> _bodyWith(Map<String, dynamic> extra) => {
+    'context': _context(),
+    ...extra,
+  };
+
+  /// The InnerTube request context shared by every request body.
+  Map<String, dynamic> _context() =>
+      _contextBlock()['context'] as Map<String, dynamic>;
+
+  /// Runs [call] over [items] in batches of at most [concurrency],
+  /// preserving order. Each batch is awaited as a whole, so at most
+  /// [concurrency] calls are in flight.
+  static Future<List<R>> _inBatches<T, R>(
+    List<T> items,
+    int concurrency,
+    Future<R> Function(T item) call,
+  ) async {
+    final size = concurrency < 1 ? 1 : concurrency;
+    final out = <R>[];
+    for (var i = 0; i < items.length; i += size) {
+      final end = (i + size < items.length) ? i + size : items.length;
+      out.addAll(await Future.wait(items.sublist(i, end).map(call)));
+    }
+
+    return out;
+  }
+
+  /// Trims [ids], drops blanks and duplicates, preserving order.
+  static List<String> _uniqueIds(List<String> ids) {
+    final seen = <String>{};
+    final out = <String>[];
+    for (final raw in ids) {
+      final id = raw.trim();
+      if (id.isEmpty) continue;
+      if (seen.add(id)) out.add(id);
+    }
+
+    return out;
+  }
+
+  static bool _isErrorResponse(dynamic res) =>
+      res is Map && res.containsKey('error');
+
+  /// Whether sending [path] again cannot duplicate its effect.
+  static bool _replayablePath(String path) => !_writePaths.contains(path);
+
+  /// Creates a unique cache key for request deduplication.
+  /// Uses path and body content to identify identical requests.
+  String _createCacheKey(String path, String bodyString) {
+    // Simple but effective: path + body hash
+    // For consistent hashing across runs, we use the body content directly
+    // since the order and content of the body determines the request identity
+    return '$path:$bodyString';
+  }
+
+  /// Decodes [body] and judges it where the parse runs.
+  ///
+  /// The auth loop needs two verdicts about a body before it can pick which
+  /// session answers: whether it is an error, and whether the error is the
+  /// server's rather than the session's. Computing them beside the parse is
+  /// what lets a multi-megabyte browse reply stay off this isolate — the
+  /// decode was never the stall, the decoded document coming back was.
+  static Future<({bool error, bool serverSide, Object? value})> _judgeBody(
+    String body,
+    Object? Function(dynamic json)? parse,
+  ) {
+    if (body.length < isolateJsonThreshold) {
+      return Future.value(_judgeDecoded(body, parse));
+    }
+
+    return Isolate.run(() => _judgeDecoded(body, parse));
+  }
+
+  static ({bool error, bool serverSide, Object? value}) _judgeDecoded(
+    String body,
+    Object? Function(dynamic json)? parse,
+  ) {
+    final dynamic json;
+    try {
+      json = jsonDecode(body);
+    } on Object catch (_) {
+      return (error: true, serverSide: false, value: null);
+    }
+    final error = _isErrorResponse(json);
+
+    return (
+      error: error,
+      serverSide: error && _looksServerSide(json),
+      // A parsed caller is handed nothing for an error body: there are no
+      // models in it, and the loop is about to ask another session.
+      value: error && parse != null
+          ? null
+          : (parse == null ? json : parse(json)),
+    );
+  }
+
+  /// Internal method to handle authenticated requests with auth fallbacks.
+  Future<Object?> _postWithAuth(
+    String path,
+    String bodyString,
+    Object? Function(dynamic json)? parse,
+  ) async {
+    AuthSession? provided;
+    try {
+      provided = await authProvider?.call();
+    } on Object catch (_) {
+      provided = null;
+    }
+    final session = provided ?? auth;
+    final saved = auth;
+    final token = session.accessToken;
+    final isFeedback = path == 'feedback';
+    final skipBearer =
+        token != null && _bearerBrokenFor == token && !isFeedback;
+    final sessions = <AuthSession>[];
+    void add(AuthSession s) {
+      if (!sessions.contains(s)) sessions.add(s);
+    }
+
+    if (isFeedback) {
+      // feedback: Bearer first (valid), then cookie, then anonymous.
+      if (!skipBearer) add(session);
+      if ((saved.cookie ?? '').isNotEmpty && saved != session) add(saved);
+    } else {
+      // all other paths: cookie first, then Bearer, then anonymous.
+      if ((saved.cookie ?? '').isNotEmpty && saved != session) add(saved);
+      if (!skipBearer) add(session);
+    }
+    if (saved != session) add(saved);
+    add(const AuthSession.anonymous());
+
+    Object? last;
+    var bearerFailed = false;
+    for (final candidate in sessions) {
+      // Transport blips (timeout, reset) throw; auth verdicts come back as
+      // error bodies. Nothing is re-sent here: the Dio retry interceptor
+      // already re-ran every replayable request, and cover lookups have
+      // their own [_fetchWithRetry] ladder on top, so another attempt in
+      // this loop only multiplies the storm they were tuned to avoid.
+      final body = await _request(path, bodyString, candidate);
+      final judged = await _judgeBody(body, parse);
+      if (!judged.error) {
+        if (bearerFailed && token != null) _bearerBrokenFor = token;
+
+        return judged.value;
+      }
+      if (candidate.accessToken != null && candidate.accessToken == token) {
+        bearerFailed = true;
+      }
+      last = judged.value;
+      // Throttling and 5xx are verdicts about the request, not the
+      // session: re-sending them anonymously (or as the anonymous
+      // session) doubles the load and cannot succeed.
+      if (judged.serverSide) break;
+      if (!_canUseAnonymousFallback(path, bodyString)) break;
+    }
+
+    return last ?? <String, dynamic>{};
+  }
+
+  /// True when an authed error response may be retried with other sessions.
+  bool _canUseAnonymousFallback(String path, String bodyString) {
+    switch (path) {
+      case 'search':
+      case 'next':
+      case 'feedback':
+        return true;
+      case 'browse':
+        // Public music browse is safe to retry, but a library browse must
+        // remain an honest authentication check (verifyLogin relies on it).
+        return !bodyString.contains('FEmusic_library_landing');
+      default:
+        return false;
+    }
+  }
+
+  /// Executes a single authenticated InnerTube POST. Shape mirrors
+  /// ytmusicapi: no API key, `alt=json`, Firefox UA, always Origin;
+  /// `X-Goog-Request-Time` only for Bearer sessions.
+  Future<String> _request(
+    String path,
+    String bodyString,
+    AuthSession session,
+  ) async {
+    final headers = <String, String>{
+      'Content-Type': 'application/json',
+      'User-Agent': _userAgent,
+      'Origin': _origin,
+      'X-Youtube-Client-Name': '67',
+      'X-Youtube-Client-Version': clientVersion(),
+      'X-Goog-AuthUser': '0',
+      'Referer': 'https://music.youtube.com/',
+    };
+    if (!session.isAnonymous) {
+      headers['X-Youtube-Bootstrap-Logged-In'] = 'true';
+    }
+    if (session.accessToken != null) {
+      headers['Authorization'] = 'Bearer ${session.accessToken}';
+      headers['X-Goog-Request-Time'] =
+          (DateTime.now().millisecondsSinceEpoch ~/ 1000).toString();
+    } else {
+      final cookie = session.cookie;
+      if (cookie != null) headers['Cookie'] = cookie;
+      final sapisid = session.sapisidHash;
+      if (sapisid != null && sapisid.isNotEmpty) {
+        headers['Authorization'] = 'SAPISIDHASH $sapisid';
+      }
+    }
+    final res = await _dio
+        .postUri<String>(
+          Uri.parse('$_base/$path?alt=json'),
+          data: bodyString,
+          options: Options(
+            headers: headers,
+            extra: {retryIdempotentKey: _replayablePath(path)},
+          ),
+        )
+        .timeout(const Duration(seconds: 30));
+
+    return res.data ?? '';
+  }
+
+  /// The home feed as the screen wants it: shelves plus mood chips.
+  static ({List<Shelf> shelves, List<String> moods}) _homeFeed(dynamic res) =>
+      (shelves: _browseShelvesFrom(res), moods: parseHomeMoods(res));
 
   /// Selectable chart regions in a Charts response: each option's region
   /// code, display name and the key to submit when switching to it.
@@ -970,6 +2364,7 @@ class InnerTube {
       if (title.isEmpty || code == null) continue;
       out.add((code: code, title: title, key: key));
     }
+
     return out;
   }
 
@@ -983,11 +2378,12 @@ class InnerTube {
         base64.decode(Uri.decodeComponent(key)),
         allowMalformed: true,
       );
-      final tail = text.replaceAll(RegExp(r'[^A-Za-z0-9]'), '');
+      final tail = text.replaceAll(RegExp('[^A-Za-z0-9]'), '');
       if (tail.length < 2) return null;
       final code = tail.substring(tail.length - 2).toUpperCase();
+
       return RegExp(r'^[A-Z]{2}$').hasMatch(code) ? code : null;
-    } catch (_) {
+    } on Object catch (_) {
       return null;
     }
   }
@@ -1018,6 +2414,7 @@ class InnerTube {
       }
     }
     if (candidates.isEmpty) return const [];
+
     return (await playlist(candidates.first.browseId))?.tracks ?? const [];
   }
 
@@ -1042,49 +2439,8 @@ class InnerTube {
       final shelf = parseShelf(el);
       if (shelf != null) out.add(shelf);
     }
+
     return out;
-  }
-
-  /// Searches YouTube Music and normalizes results into stable categories
-  /// ("Songs", "Albums/EP/Singles", "Artists"), plus the best-match
-  /// entity of the top-result card when the response carries one.
-  ///
-  /// [filter] is a server-side category key from [searchFilterParams]
-  /// ("songs", "albums", …) — the same `params` token YouTube Music's own
-  /// filter chips send, so a filtered search is ranked and complete
-  /// server-side instead of being carved out of the "All" response.
-  Future<SearchResults> search(String query, {String? filter}) async {
-    final body = _bodyWith({'query': query});
-    final params = filter == null ? null : searchFilterParams[filter];
-    if (params != null) body['params'] = params;
-    final res = await post('search', body);
-    final tabs = nav(res, const [
-      'contents',
-      'tabbedSearchResultsRenderer',
-      'tabs',
-    ]);
-    if (tabs is! List || tabs.isEmpty) return const SearchResults(sections: {});
-    final sections = nav(tabs.first, const [
-      'tabRenderer',
-      'content',
-      'sectionListRenderer',
-      'contents',
-    ]);
-    if (sections is! List) return const SearchResults(sections: {});
-
-    final collected = _collectSearchShelves(sections);
-    final groups = _groupSearchItems(collected.raw);
-    if (canonicalMetadata(query).isNotEmpty) {
-      await _completeSearchMatches(query, groups);
-    }
-    return SearchResults(
-      sections: _searchResultSections(groups),
-      // Filtered searches answer with a plain shelf, no card; the best
-      // match only belongs to the "All" response.
-      bestMatch: filter == null
-          ? _preferAudioVersion(collected.bestMatch, groups)
-          : null,
-    );
   }
 
   /// When the best-match card links to a music video rather than the
@@ -1102,53 +2458,15 @@ class InnerTube {
     for (final audio in groups.songs.values) {
       if (canonicalMetadata(audio.track.title) != canon) continue;
       final t = audio.track;
+
       return SongItem(
         t.thumbnails.isEmpty && track.thumbnails.isNotEmpty
             ? t.copyWith(thumbnails: track.thumbnails)
             : t,
       );
     }
-    return best;
-  }
 
-  /// Autocomplete suggestions for [query] via `music/get_search_suggestions`
-  /// — what YouTube Music shows under the search box while typing.
-  Future<List<String>> searchSuggestions(String query) async {
-    final res = await post(
-      'music/get_search_suggestions',
-      _bodyWith({'input': query}),
-    );
-    final contents = nav(res, const ['contents']);
-    if (contents is! List || contents.isEmpty) return const [];
-    final section = nav(contents.first, const [
-      'searchSuggestionsSectionRenderer',
-      'contents',
-    ]);
-    if (section is! List) return const [];
-    final out = <String>[];
-    for (final item in section) {
-      if (item is! Map) continue;
-      final suggestion = nav(item, const [
-        'searchSuggestionRenderer',
-        'suggestion',
-      ]);
-      if (suggestion is String) {
-        if (suggestion.isNotEmpty) out.add(suggestion);
-        continue;
-      }
-      if (suggestion is Map) {
-        final runs = nav(suggestion, const ['runs']);
-        if (runs is List) {
-          final text = runs
-              .whereType<Map>()
-              .map((r) => r['text'])
-              .whereType<String>()
-              .join();
-          if (text.isNotEmpty) out.add(text);
-        }
-      }
-    }
-    return out;
+    return best;
   }
 
   /// Collects the raw shelves of a search response, and the best-match
@@ -1178,24 +2496,26 @@ class InnerTube {
     if (directSongs.isNotEmpty) {
       raw.putIfAbsent('Songs', () => []).addAll(directSongs);
     }
+
     return (raw: raw, bestMatch: bestMatch);
   }
 
   /// The renderers of one search section, unwrapping the item section.
-  List<Map> _searchCandidates(Map section) {
-    final candidates = <Map>[section];
+  List<Map<dynamic, dynamic>> _searchCandidates(Map<dynamic, dynamic> section) {
+    final candidates = <Map<dynamic, dynamic>>[section];
     final inner = nav(section, const ['itemSectionRenderer', 'contents']);
     if (inner is List) {
       for (final item in inner) {
         if (item is Map) candidates.add(item);
       }
     }
+
     return candidates;
   }
 
   /// Parses one loose search row into a song or a browse item.
   void _collectSearchRow(
-    Map candidate,
+    Map<dynamic, dynamic> candidate,
     Map<String, List<ShelfItem>> raw,
     List<SongItem> directSongs,
   ) {
@@ -1204,6 +2524,7 @@ class InnerTube {
     final song = parseListItem(renderer);
     if (song != null) {
       directSongs.add(SongItem(song));
+
       return;
     }
     final browse = parseBrowseItem(renderer);
@@ -1230,6 +2551,7 @@ class InnerTube {
         }
       }
     }
+
     return _SearchGroups(songs: songs, releases: releases, artists: artists);
   }
 
@@ -1278,7 +2600,7 @@ class InnerTube {
       try {
         final detail = await album(release.browseId);
         if (detail != null) added.addAll(detail.tracks);
-      } catch (_) {}
+      } on Object catch (_) {}
     }
     final fresh = added
         .where(
@@ -1317,6 +2639,7 @@ class InnerTube {
         return false;
       }
       final artistWords = song.track.artists.expand((a) => _wordSet(a.name));
+
       return artistWords.any(queryTokens.contains);
     }
 
@@ -1324,6 +2647,7 @@ class InnerTube {
     final targets = groups.artists.values
         .where((artist) {
           final nameWords = _wordSet(artist.title);
+
           return nameWords.isNotEmpty && nameWords.every(queryTokens.contains);
         })
         .take(1);
@@ -1350,6 +2674,7 @@ class InnerTube {
   ) async {
     bool titleMatches(Track track) {
       final titleWords = _wordSet(track.title);
+
       return titleWords.isNotEmpty &&
           titleWords.every(queryTokens.contains) &&
           !groups.songs.containsKey(track.videoId);
@@ -1358,22 +2683,24 @@ class InnerTube {
     ArtistDetail? detail;
     try {
       detail = await artist(target.browseId);
-    } catch (_) {}
+    } on Object catch (_) {}
     if (detail == null) return const [];
 
     var hits = detail.topSongs.where(titleMatches).toList();
     // Top songs only skim the catalog: older cuts (e.g. a "Kid Again"
     // buried past the latest singles) surface through the artist's full
     // songs playlist instead.
-    if (hits.isEmpty && detail.songsPlaylistId != null) {
+    final songsPlaylistId = detail.songsPlaylistId;
+    if (hits.isEmpty && songsPlaylistId != null) {
       try {
         final full = await playlist(
-          detail.songsPlaylistId!,
+          songsPlaylistId,
           params: detail.songsPlaylistParams,
         );
         hits = (full?.tracks ?? []).where(titleMatches).toList();
-      } catch (_) {}
+      } on Object catch (_) {}
     }
+
     return hits;
   }
 
@@ -1419,21 +2746,8 @@ class InnerTube {
     if (groups.artists.isNotEmpty) {
       out['Artists'] = groups.artists.values.toList();
     }
+
     return out;
-  }
-
-  /// Opens an album/release page, backfilling track artists/artwork.
-  Future<AlbumDetail?> album(String browseId) async {
-    final res = await post('browse', _bodyWith({'browseId': browseId}));
-    if (_isErrorResponse(res)) return null;
-    return buildAlbum(res, browseId);
-  }
-
-  /// Opens an artist page (top songs + classified carousels).
-  Future<ArtistDetail?> artist(String browseId) async {
-    final res = await post('browse', _bodyWith({'browseId': browseId}));
-    if (_isErrorResponse(res)) return null;
-    return buildArtist(res);
   }
 
   /// The browse ids a playlist page may answer to, cheapest first: the
@@ -1441,42 +2755,6 @@ class InnerTube {
   /// carried (a `PL…` id on its own answers HTTP 400).
   static List<String> _playlistBrowseIds(String browseId) =>
       browseId.startsWith('VL') ? [browseId] : ['VL$browseId', browseId];
-
-  /// Opens a playlist page. Raw `PL…` ids answer HTTP 400, so the canonical
-  /// `VL…` form is tried as well, keeping the first non-error response.
-  /// A browsed playlist, with every one of its songs.
-  ///
-  /// The playlist page carries the first rows and the token for the
-  /// next ones, so the rest of the playlist is paged in: a long
-  /// playlist lists all of its songs, not just the first page.
-  Future<PlaylistDetail?> playlist(String browseId, {String? params}) async {
-    final ids = _playlistBrowseIds(browseId);
-    for (final id in ids) {
-      final extra = {'browseId': id};
-      if (params != null && params.isNotEmpty) extra['params'] = params;
-      dynamic res;
-      try {
-        res = await post('browse', _bodyWith(extra));
-      } catch (_) {
-        continue;
-      }
-      if (_isErrorResponse(res)) continue;
-      final detail = buildPlaylist(res);
-      if (detail != null) {
-        final tracks = await _playlistSongs(res, detail.tracks);
-        return PlaylistDetail(
-          title: detail.title,
-          subtitle: detail.subtitle,
-          thumbnails: detail.thumbnails,
-          tracks: tracks,
-          author: detail.author,
-          id: browseId.startsWith('VL') ? browseId.substring(2) : browseId,
-          editable: detail.editable,
-        );
-      }
-    }
-    return null;
-  }
 
   /// The songs of a playlist: the page's own rows plus every page its
   /// continuation leads to.
@@ -1487,7 +2765,7 @@ class InnerTube {
       dynamic res;
       try {
         res = await post('browse', _bodyWith({'continuation': token}));
-      } catch (_) {
+      } on Object catch (_) {
         break;
       }
       if (_isErrorResponse(res)) break;
@@ -1504,6 +2782,7 @@ class InnerTube {
       }
       token = _tokenInRows(items);
     }
+
     return out;
   }
 
@@ -1525,12 +2804,13 @@ class InnerTube {
     }
     final items = _appendedItems(res);
     if (items != null) return _tokenInRows(items);
+
     return null;
   }
 
   /// The rows a continued page appends: the row list and its trailing
   /// continuation row in one place.
-  List<dynamic>? _appendedItems(dynamic res) {
+  static List<dynamic>? _appendedItems(dynamic res) {
     final actions = nav(res, const ['onResponseReceivedActions']);
     if (actions is List) {
       for (final action in actions) {
@@ -1541,99 +2821,16 @@ class InnerTube {
         if (items is List && items.isNotEmpty) return items;
       }
     }
-    return null;
-  }
 
-  /// Resolves just the artwork of a playlist, trying the PL/VL id variants.
-  Future<List<Thumbnail>> playlistArtwork(
-    String browseId, {
-    String? params,
-  }) async {
-    if (browseId.trim().isEmpty) return [];
-    final ids = _playlistBrowseIds(browseId);
-    for (final id in ids) {
-      final extra = {'browseId': id};
-      if (params != null && params.isNotEmpty) extra['params'] = params;
-      dynamic res;
-      try {
-        res = await post('browse', _bodyWith(extra));
-      } catch (_) {
-        continue;
-      }
-      final thumbs = playlistArtworkThumbs(res);
-      if (thumbs.isNotEmpty) return thumbs;
-    }
-    return [];
+    return null;
   }
 
   Future<dynamic> _nextResponse(String videoId, {String? playlistId}) {
     final extra = {'videoId': videoId, 'queueContext': ''};
     if (playlistId != null) extra['playlistId'] = playlistId;
+
     return post('next', _bodyWith(extra));
   }
-
-  /// Returns the up-next queue for a video, optionally within a playlist.
-  Future<List<Track>> upNext(String videoId, {String? playlistId}) async {
-    final res = await _nextResponse(videoId, playlistId: playlistId);
-    if (_isErrorResponse(res)) return [];
-    return panelsOf(res);
-  }
-
-  /// Liked songs of the signed-in account.
-  ///
-  /// The list is YouTube's "Liked Music" playlist (`VLLM`) — the
-  /// playlist the YouTube Music sidebar links to as *Liked songs* —
-  /// and nothing else: no library shelf, no other source. Every
-  /// entry of that playlist is listed, whatever it holds: official
-  /// music videos, user uploads and album tracks all count as liked
-  /// songs.
-  ///
-  /// The playlist is read in its "Newest first" order, so the list
-  /// reads newest-like first (and the first page already is the newest
-  /// songs, not an arbitrary slice of the playlist). The rows also
-  /// carry the like timestamp (`playlistItemData.voteSortValue`), which
-  /// orders the list when the sorted order is unavailable.
-  ///
-  /// The count the playlist's header reports ([likedCount]) counts every
-  /// entry of the playlist, while its shelf renders only the ones it
-  /// can show, so the two differ — as they do in YouTube Music itself.
-  Future<List<Track>> likedVideos({int max = 2000}) async {
-    if (auth == const AuthSession.anonymous()) return const [];
-    try {
-      final rows = await _likedRows(limit: max);
-      final seen = <String>{};
-      final dated = <({Track track, int likedAt, int order})>[];
-      final undated = <Track>[];
-      for (final row in rows) {
-        if (!seen.add(row.track.videoId)) continue;
-        final likedAt = row.likedAt;
-        if (likedAt == null) {
-          undated.add(row.track);
-        } else {
-          dated.add((track: row.track, likedAt: likedAt, order: dated.length));
-        }
-      }
-      // Newest like first; songs liked within the same second keep the
-      // order the playlist listed them in.
-      dated.sort((a, b) {
-        final byTime = b.likedAt.compareTo(a.likedAt);
-        return byTime != 0 ? byTime : a.order.compareTo(b.order);
-      });
-      final out = <Track>[...dated.map((e) => e.track), ...undated];
-      return out.length <= max ? out : out.sublist(0, max);
-    } catch (_) {
-      return const [];
-    }
-  }
-
-  /// The song count YouTube reports for the liked-music playlist.
-  ///
-  /// The playlist's header counts every entry of the playlist ("524
-  /// songs"), while its shelf only renders the entries it can show —
-  /// so the count and the number of rows differ, exactly as they do
-  /// in YouTube Music itself. Null until a playlist page was read.
-  int? get likedCount => _likedCount;
-  int? _likedCount;
 
   /// Pages the liked-music playlist, pairing every row with the like
   /// timestamp it carries (null when the row exposes none).
@@ -1667,6 +2864,7 @@ class InnerTube {
         '${out.length} (pages: $sizes)',
       );
     }
+
     return out;
   }
 
@@ -1685,7 +2883,8 @@ class InnerTube {
                 .join(' ');
             final m = RegExp(r'(\d+)\s+songs?\b').firstMatch(text);
             if (m != null) {
-              found = int.tryParse(m.group(1)!);
+              found = int.tryParse(m.group(1) ?? '');
+
               return;
             }
           }
@@ -1700,6 +2899,7 @@ class InnerTube {
     }
 
     walk(page);
+
     return found;
   }
 
@@ -1756,6 +2956,7 @@ class InnerTube {
       res = await request();
       if (_isErrorResponse(res)) break;
     }
+
     return sizes;
   }
 
@@ -1777,6 +2978,7 @@ class InnerTube {
         likedAt: likedAt is num ? likedAt.toInt() : null,
       ));
     }
+
     return out;
   }
 
@@ -1832,6 +3034,7 @@ class InnerTube {
                 }
                 if (lower.contains('playlist')) {
                   playlistRows = contents;
+
                   return;
                 }
                 musicRows ??= contents;
@@ -1851,6 +3054,7 @@ class InnerTube {
     walk(res);
     final rows = playlistRows ?? musicRows;
     if (rows == null) return null;
+
     return (rows: rows, token: _tokenInRows(rows) ?? shelfToken);
   }
 
@@ -1885,6 +3089,7 @@ class InnerTube {
       );
       if (token != null && token.isNotEmpty) return token;
     }
+
     return null;
   }
 
@@ -1893,8 +3098,9 @@ class InnerTube {
   static bool _entityKeyNames(String key, String marker) {
     try {
       final decoded = base64.decode(Uri.decodeComponent(key));
+
       return String.fromCharCodes(decoded).contains(marker);
-    } catch (_) {
+    } on Object catch (_) {
       return false;
     }
   }
@@ -1907,7 +3113,7 @@ class InnerTube {
   /// the like), not more rows of this one. Only a token that continues
   /// the row list may be followed, so a short playlist stops at its own
   /// last track instead of bleeding into the rest of the page.
-  String? _continuationToken(dynamic res) {
+  static String? _continuationToken(dynamic res) {
     // A continued page arrives as appended items, the row list and its
     // trailing continuation row in one place.
     final actions = nav(res, const ['onResponseReceivedActions']);
@@ -1939,6 +3145,7 @@ class InnerTube {
               final token = _tokenInRows(contents);
               if (token != null) {
                 found = token;
+
                 return;
               }
             }
@@ -1953,6 +3160,7 @@ class InnerTube {
                 ]);
                 if (next is String && next.isNotEmpty) {
                   found = next;
+
                   return;
                 }
               }
@@ -1969,12 +3177,13 @@ class InnerTube {
     }
 
     walk(res);
+
     return found;
   }
 
   /// The continuation token carried by a row list: the trailing
   /// `continuationItemRenderer` row, or a `nextContinuationData` block.
-  String? _tokenInRows(List<Object?> rows) {
+  static String? _tokenInRows(List<Object?> rows) {
     for (final row in rows) {
       final token = nav(row, const [
         'continuationItemRenderer',
@@ -1989,32 +3198,8 @@ class InnerTube {
       final next = nav(row, const ['nextContinuationData', 'continuation']);
       if (next is String && next.isNotEmpty) return next;
     }
-    return null;
-  }
 
-  /// Account playlists from the library's "liked playlists" page.
-  ///
-  /// The page lists the account's own playlists (`VL…` browse ids)
-  /// plus the special rows YouTube mixes in (liked music, radio
-  /// mixes, the episode queue). Only real playlists are returned, with
-  /// their `PL…` id so edits and opens address the same playlist.
-  Future<List<AccountPlaylist>> libraryPlaylists() async {
-    if (auth == const AuthSession.anonymous()) return const [];
-    try {
-      final res = await post(
-        'browse',
-        _bodyWith({'browseId': 'FEmusic_liked_playlists'}),
-      );
-      if (_isErrorResponse(res)) return const [];
-      final out = <AccountPlaylist>[];
-      for (final node in findAll(res, 'musicTwoRowItemRenderer')) {
-        final pl = _parseLibraryPlaylistNode(node);
-        if (pl != null) out.add(pl);
-      }
-      return out;
-    } catch (_) {
-      return const [];
-    }
+    return null;
   }
 
   /// Parses one account playlist row into an [AccountPlaylist], or null
@@ -2035,7 +3220,7 @@ class InnerTube {
     var count = 0;
     final subtitle = runsText(nav(node, const ['subtitle', 'runs']));
     final m = RegExp(r'(\d+)\s+(?:track|song)s?').firstMatch(subtitle);
-    if (m != null) count = int.tryParse(m.group(1)!) ?? 0;
+    if (m != null) count = int.tryParse(m.group(1) ?? '') ?? 0;
     String? art;
     final thumbs = nav(node, const [
       'thumbnailRenderer',
@@ -2048,6 +3233,7 @@ class InnerTube {
     }
     // The owner is the first subtitle run linking to the owner's channel.
     final owner = _ownerOfSubtitleRuns(nav(node, const ['subtitle', 'runs']));
+
     return AccountPlaylist(
       id: id,
       title: title,
@@ -2067,6 +3253,7 @@ class InnerTube {
       if (owner.$1.isNotEmpty) return owner;
     }
     final first = runs.first;
+
     return _ownerOfOneRun(first);
   }
 
@@ -2087,196 +3274,36 @@ class InnerTube {
           nav(r, const ['navigationEndpoint', 'browseEndpoint', 'browseId']),
         ) ??
         '';
+
     return (text, id);
   }
 
-  /// Followed artists (channels the account subscribes to) from the
-  /// library's artist corpus.
-  Future<List<BrowseItem>> libraryArtists({int max = 50}) async {
-    if (auth == const AuthSession.anonymous()) return const [];
-    try {
-      final res = await post(
-        'browse',
-        _bodyWith({'browseId': 'FEmusic_library_corpus_artists'}),
-      );
-      if (_isErrorResponse(res)) return const [];
-      final out = <BrowseItem>[];
-      for (final li in findAll(res, 'musicResponsiveListItemRenderer')) {
-        final item = parseBrowseItem(li);
-        if (item == null) continue;
-        out.add(item);
-        if (out.length >= max) break;
-      }
-      return out;
-    } catch (_) {
-      return const [];
-    }
-  }
-
-  /// Tracks of one account playlist, in playlist order.
+  /// One page of a playlist's rows: its tracks, the token for the page
+  /// after it, and whether the body was an error rather than a page.
   ///
-  /// The playlist page is browsed by its `VL` browse id and the rows
-  /// are parsed like any other list. Only the first page is read:
-  /// a playlist of thousands is not worth a multi-page crawl for the
-  /// library view.
-  Future<List<Track>> playlistTracks(
-    String playlistId, {
-    int max = 5000,
-  }) async {
-    if (playlistId.trim().isEmpty) return const [];
-    try {
-      final out = <Track>[];
-      var res = await post('browse', _bodyWith({'browseId': 'VL$playlistId'}));
-      if (_isErrorResponse(res)) return const [];
-      for (var page = 0; page < _maxBrowsePages; page++) {
-        for (final li in findAll(res, 'musicResponsiveListItemRenderer')) {
-          final t = parseListItem(li);
-          if (t == null) continue;
-          // Playlist rows keep the running time in the fixed columns.
-          final duration = parseRowDuration(li);
-          out.add(duration > 0 ? t.copyWith(durationSec: duration) : t);
-          if (out.length >= max) return out;
-        }
-        final token = _continuationToken(res);
-        if (token == null) break;
-        res = await post('browse', _bodyWith({'continuation': token}));
-        if (_isErrorResponse(res)) break;
-      }
-      return out;
-    } catch (_) {
-      return const [];
+  /// A 5000-track playlist page is the largest reply the app reads, and this
+  /// is what runs on the worker for it: the rows are models by the time they
+  /// reach the isolate that draws.
+  static ({List<Track> tracks, String? continuation, bool error})
+  _playlistTracksPage(dynamic res) {
+    if (_isErrorResponse(res)) {
+      return (tracks: const <Track>[], continuation: null, error: true);
     }
-  }
-
-  /// The `setVideoId` of a track inside an account playlist, or null
-  /// when the playlist does not contain it. The id is what the
-  /// playlist-edit endpoint needs to remove the row.
-  Future<String?> playlistItemId(String playlistId, String videoId) async {
-    if (playlistId.trim().isEmpty || videoId.trim().isEmpty) return null;
-    try {
-      var res = await post('browse', _bodyWith({'browseId': 'VL$playlistId'}));
-      if (_isErrorResponse(res)) return null;
-      for (var page = 0; page < _maxBrowsePages; page++) {
-        for (final node in findAll(res, 'playlistEditEndpoint')) {
-          final bid = str(nav(node, const ['playlistId']));
-          if (bid != null && bid != playlistId) continue;
-          final actions = nav(node, const ['actions']);
-          if (actions is! List) continue;
-          for (final a in actions) {
-            if (str(nav(a, const ['action'])) != 'ACTION_REMOVE_VIDEO') {
-              continue;
-            }
-            if (str(nav(a, const ['removedVideoId'])) != videoId) continue;
-            return str(nav(a, const ['setVideoId']));
-          }
-        }
-        final token = _continuationToken(res);
-        if (token == null) break;
-        res = await post('browse', _bodyWith({'continuation': token}));
-        if (_isErrorResponse(res)) break;
-      }
-      return null;
-    } catch (_) {
-      return null;
+    final tracks = <Track>[];
+    for (final li in findAll(res, 'musicResponsiveListItemRenderer')) {
+      final t = parseListItem(li);
+      if (t == null) continue;
+      // Playlist rows keep the running time in the fixed columns.
+      final duration = parseRowDuration(li);
+      tracks.add(duration > 0 ? t.copyWith(durationSec: duration) : t);
     }
+
+    return (
+      tracks: tracks,
+      continuation: _continuationToken(res),
+      error: false,
+    );
   }
-
-  /// Creates a playlist and returns its `PL…` id, or null on failure.
-  Future<String?> createPlaylist(String title) async {
-    try {
-      final res = await post(
-        'playlist/create',
-        _bodyWith({'title': title, 'privacyStatus': 'PRIVATE'}),
-      );
-      if (_isErrorResponse(res)) return null;
-      final id = str(nav(res, const ['playlistId']));
-      return (id != null && id.isNotEmpty) ? id : null;
-    } catch (_) {
-      return null;
-    }
-  }
-
-  /// Renames a playlist. Returns true when YouTube confirms the edit.
-  Future<bool> renamePlaylist(String playlistId, String title) async {
-    if (playlistId.trim().isEmpty) return false;
-    try {
-      final res = await post('browse/edit_playlist', {
-        ..._bodyWith({}),
-        'playlistId': playlistId,
-        'actions': [
-          {'action': 'ACTION_SET_PLAYLIST_NAME', 'playlistName': title},
-        ],
-      });
-      return str(nav(res, const ['status'])) == 'STATUS_SUCCEEDED';
-    } catch (_) {
-      return false;
-    }
-  }
-
-  /// Deletes a playlist. Returns true when YouTube confirms the delete.
-  Future<bool> deletePlaylist(String playlistId) async {
-    if (playlistId.trim().isEmpty) return false;
-    try {
-      final res = await post(
-        'playlist/delete',
-        _bodyWith({'playlistId': playlistId}),
-      );
-      return !_isErrorResponse(res);
-    } catch (_) {
-      return false;
-    }
-  }
-
-  /// Adds a track to a playlist.
-  Future<bool> addToPlaylist(String playlistId, String videoId) async {
-    if (playlistId.trim().isEmpty || videoId.trim().isEmpty) return false;
-    try {
-      final res = await post('browse/edit_playlist', {
-        ..._bodyWith({}),
-        'playlistId': playlistId,
-        'actions': [
-          {'action': 'ACTION_ADD_VIDEO', 'addedVideoId': videoId},
-        ],
-      });
-      return str(nav(res, const ['status'])) == 'STATUS_SUCCEEDED';
-    } catch (_) {
-      return false;
-    }
-  }
-
-  /// Removes a track from a playlist. [setVideoId] comes from
-  /// [playlistItemId]; without it the row cannot be addressed.
-  Future<bool> removeFromPlaylist(
-    String playlistId,
-    String videoId,
-    String setVideoId,
-  ) async {
-    if (playlistId.trim().isEmpty || setVideoId.trim().isEmpty) return false;
-    try {
-      final res = await post('browse/edit_playlist', {
-        ..._bodyWith({}),
-        'playlistId': playlistId,
-        'actions': [
-          {
-            'setVideoId': setVideoId,
-            'action': 'ACTION_REMOVE_VIDEO',
-            'removedVideoId': videoId,
-          },
-        ],
-      });
-      return str(nav(res, const ['status'])) == 'STATUS_SUCCEEDED';
-    } catch (_) {
-      return false;
-    }
-  }
-
-  /// Subscribes to a channel. Returns true when YouTube confirms it.
-  Future<bool> subscribeTo(String channelId) =>
-      _setSubscription('subscription/subscribe', channelId);
-
-  /// Unsubscribes from a channel.
-  Future<bool> unsubscribeFrom(String channelId) =>
-      _setSubscription('subscription/unsubscribe', channelId);
 
   /// Posts a subscription change for [channelId]; false when the id is
   /// blank, YouTube reports an error, or the call fails.
@@ -2289,207 +3316,11 @@ class InnerTube {
           'channelIds': [channelId],
         }),
       );
+
       return !_isErrorResponse(res);
-    } catch (_) {
+    } on Object catch (_) {
       return false;
     }
-  }
-
-  /// The signed-in channel's own id, read from the account menu's
-  /// "Your channel" entry.
-  Future<String?> ownChannelId() async {
-    try {
-      final res = await post('account/account_menu', _bodyWith({}));
-      if (_isErrorResponse(res)) return null;
-      for (final node in findAll(res, 'compactLinkRenderer')) {
-        final title = runsText(nav(node, const ['title', 'runs']));
-        if (title != 'Your channel') continue;
-        final id = str(
-          nav(node, const ['navigationEndpoint', 'browseEndpoint', 'browseId']),
-        );
-        if (id != null && id.isNotEmpty) return id;
-      }
-      return null;
-    } catch (_) {
-      return null;
-    }
-  }
-
-  /// The signed-in account's own channel avatar (square profile pic).
-  Future<String?> accountAvatar() async {
-    try {
-      final res = await post('account/account_menu', _bodyWith({}));
-      if (_isErrorResponse(res)) return null;
-      for (final node in findAll(res, 'accountPhoto')) {
-        final thumbs = nav(node, const ['thumbnails']);
-        if (thumbs is List && thumbs.isNotEmpty) {
-          return str((thumbs.last as Map?)?['url']);
-        }
-      }
-      return null;
-    } catch (_) {
-      return null;
-    }
-  }
-
-  /// Square avatar of one channel, read from the channel's own page.
-  ///
-  /// Channel pages only render under the WEB client (the music client
-  /// answers them empty), so this request uses that client context.
-  Future<String?> channelAvatar(String channelId) async {
-    if (channelId.trim().isEmpty) return null;
-    try {
-      final res = await post('browse', {
-        'context': {
-          'client': {
-            'clientName': 'WEB',
-            'clientVersion': webClientVersion,
-            'hl': 'en',
-          },
-          'user': <String, dynamic>{},
-        },
-        'browseId': channelId,
-      });
-      if (_isErrorResponse(res)) return null;
-      for (final node in findAll(res, 'decoratedAvatarViewModel')) {
-        final sources =
-            nav(node, const [
-              'avatar',
-              'avatarViewModel',
-              'image',
-              'sources',
-            ]) ??
-            nav(node, const ['avatarViewModel', 'image', 'sources']);
-        if (sources is! List || sources.isEmpty) continue;
-        var best = '';
-        var bestWidth = -1;
-        for (final s in sources) {
-          final w = intOrNull(nav(s, const ['width'])) ?? 0;
-          if (w > bestWidth) {
-            bestWidth = w;
-            best = str(nav(s, const ['url'])) ?? '';
-          }
-        }
-        if (best.isNotEmpty) return best;
-      }
-      return null;
-    } catch (_) {
-      return null;
-    }
-  }
-
-  /// Avatars of several channels, keyed by channel id. Channels whose
-  /// avatar cannot be read are absent from the map.
-  Future<Map<String, String>> channelAvatars(
-    List<String> ids, {
-    int concurrency = 8,
-  }) async {
-    final unique = _uniqueIds(ids);
-    if (unique.isEmpty) return const {};
-    final out = <String, String>{};
-    // One request per artist, so a library page must not fire them all at
-    // once: a signed-in library holds hundreds of them.
-    final results = await _inBatches(unique, concurrency, (id) async {
-      try {
-        return (id, await channelAvatar(id));
-      } catch (_) {
-        return (id, null);
-      }
-    });
-    for (final (id, url) in results) {
-      if (url != null && url.isNotEmpty) out[id] = url;
-    }
-    return out;
-  }
-
-  /// Public like count of a video, read from the watch-next response.
-  ///
-  /// The response carries one count per possible like state; the one
-  /// matching the viewer's current state is the real count.
-  Future<int?> videoLikeCount(String videoId) async {
-    if (videoId.trim().isEmpty) return null;
-    try {
-      final res = await post(
-        'next',
-        _bodyWith({'videoId': videoId, 'queueContext': ''}),
-      );
-      if (_isErrorResponse(res)) return null;
-      final entity = findFirst(res, 'likeCountEntity');
-      if (entity is! Map) return null;
-      final status = str(nav(res, const ['likeStatus']));
-      final key = switch (status) {
-        'LIKE' => 'likeCountIfLikedNumber',
-        'DISLIKE' => 'likeCountIfDislikedNumber',
-        _ => 'likeCountIfIndifferentNumber',
-      };
-      final raw =
-          str(nav(entity, [key])) ??
-          str(nav(entity, const ['likeCountIfIndifferentNumber']));
-      return int.tryParse(raw ?? '');
-    } catch (_) {
-      return null;
-    }
-  }
-
-  /// Reads the YTM watch-history page (`FEmusic_history`): per-video
-  /// play counts plus the parsed tracks (most recent first) so heavy
-  /// rotation from other sessions can join the quick-picks pool on
-  /// this device. History lists every play, so repeats count like
-  /// the local play-count map does. Empty when signed out or on any
-  /// failure — callers keep existing counts then. One page only
-  /// (a few hundred entries); no continuation chasing.
-  Future<({Map<String, int> counts, List<Track> tracks})> historySnapshot({
-    int maxItems = 500,
-  }) async {
-    if (auth == const AuthSession.anonymous()) {
-      return (counts: <String, int>{}, tracks: const <Track>[]);
-    }
-    try {
-      final res = await post(
-        'browse',
-        _bodyWith({'browseId': 'FEmusic_history'}),
-      );
-      if (_isErrorResponse(res)) {
-        return (counts: <String, int>{}, tracks: <Track>[]);
-      }
-      return (
-        counts: parseHistoryCounts(res, maxItems: maxItems),
-        tracks: parseHistoryTracks(res, maxItems: maxItems),
-      );
-    } catch (_) {
-      return (counts: <String, int>{}, tracks: <Track>[]);
-    }
-  }
-
-  /// Resolves full metadata (artists/album/artwork/like-state) for one
-  /// track without playing it: one watch-next call carries the canonical
-  /// panel data plus the like state, then the album page fills kind/year.
-  Future<Track> enrichTrack(Track track) async {
-    var result = track;
-    dynamic res;
-    try {
-      res = await _nextResponse(track.videoId);
-    } catch (_) {
-      res = null;
-    }
-    final panels = res == null
-        ? const <Track>[]
-        : panelsOf(res).where((p) => p.videoId == track.videoId).toList();
-    final panel = panels.isEmpty ? null : panels.first;
-
-    if (result.rating == RatingStatus.unknown) {
-      final fetched = _fetchedRating(res, panel);
-      if (fetched != RatingStatus.unknown) {
-        result = result.copyWith(rating: fetched);
-      }
-    }
-    if (panel != null) {
-      result = _applyPanel(result, panel);
-      // Remember the resolved square cover so lists can show it too.
-      final sqCover = _largestSquareThumb(result.thumbnails);
-      if (sqCover != null) noteSquareCover(result.videoId, sqCover);
-    }
-    return _fillAlbumDetails(result);
   }
 
   /// The `likeStatus` a watch-next/player response's overlay carries, or
@@ -2513,6 +3344,7 @@ class InnerTube {
         ? RatingStatus.unknown
         : RatingStatus.fromValue(overlay);
     if (overlayRating != RatingStatus.unknown) return overlayRating;
+
     return panel?.rating ?? RatingStatus.unknown;
   }
 
@@ -2534,6 +3366,7 @@ class InnerTube {
     if (detail == null) return track;
     _trimAlbumCache(_albumDetailsCache);
     _albumDetailsCache[refId] = detail;
+
     return track.copyWith(
       album: AlbumRef(
         detail.title.isEmpty ? ref.name : detail.title,
@@ -2542,326 +3375,6 @@ class InnerTube {
         year: detail.year.isNotEmpty ? detail.year : ref.year,
       ),
     );
-  }
-
-  /// Enriches many tracks concurrently while preserving order; failures
-  /// keep the input.
-  Future<List<Track>> enrichTracks(
-    List<Track> tracks, {
-    int concurrency = 8,
-  }) async {
-    if (tracks.isEmpty) return tracks;
-    final results = await _inBatches(tracks, concurrency, (t) async {
-      try {
-        return MapEntry(t.videoId, await enrichTrack(t));
-      } catch (_) {
-        return MapEntry(t.videoId, t);
-      }
-    });
-    final enriched = {for (final e in results) e.key: e.value};
-    return tracks.map((t) => enriched[t.videoId] ?? t).toList();
-  }
-
-  /// One watch-next read for [videoId]: its like state plus the lengths of
-  /// every queue row the response carries.
-  ///
-  /// The signed-in queue pass already makes this call per row to read like
-  /// states, and those responses carry the queue's `lengthText` values
-  /// (always for the row itself, and for album/playlist/radio plays for
-  /// the whole context) — so queue durations cost no extra request.
-  ///
-  /// Returns null when the request itself failed; a result with an unknown
-  /// rating and no entry for [videoId] means the response carried no
-  /// length for that row.
-  Future<({RatingStatus rating, Map<String, int> durations})?> watchInfo(
-    String videoId,
-  ) async {
-    if (videoId.trim().isEmpty) return null;
-    dynamic res;
-    try {
-      res = await post(
-        'next',
-        _bodyWith({'videoId': videoId, 'queueContext': ''}),
-      );
-    } catch (_) {
-      return null;
-    }
-    if (res == null || _isErrorResponse(res)) return null;
-    final durations = <String, int>{};
-    var rating = RatingStatus.unknown;
-    for (final panel in findAll(res, 'playlistPanelVideoRenderer')) {
-      final t = parsePanelVideo(panel);
-      if (t == null) continue;
-      if (t.durationSec > 0) durations[t.videoId] = t.durationSec;
-      if (t.videoId == videoId) rating = t.rating;
-    }
-    final overlay = _overlayLikeStatus(res);
-    if (overlay != null && overlay.trim().isNotEmpty) {
-      rating = RatingStatus.fromValue(overlay);
-    }
-    return (rating: rating, durations: durations);
-  }
-
-  /// Batch [watchInfo] reads with bounded concurrency, keyed by the
-  /// requested id. Failed reads are absent from the map, so callers keep
-  /// their current state instead of caching a gap.
-  Future<Map<String, ({RatingStatus rating, Map<String, int> durations})>>
-  watchInfos(List<String> videoIds, {int concurrency = 8}) async {
-    final ids = _uniqueIds(videoIds);
-    final out = <String, ({RatingStatus rating, Map<String, int> durations})>{};
-    if (ids.isEmpty) return out;
-    final values = await _inBatches(
-      ids,
-      concurrency,
-      (id) async => MapEntry(id, await watchInfo(id)),
-    );
-    for (final e in values) {
-      final info = e.value;
-      if (info != null) out[e.key] = info;
-    }
-    return out;
-  }
-
-  /// Reads the like state of a video from the player overlay or queue panel.
-  Future<RatingStatus> rating(String videoId) async =>
-      (await watchInfo(videoId))?.rating ?? RatingStatus.unknown;
-
-  /// Reads like states for many videos concurrently, skipping unknown ones.
-  Future<Map<String, RatingStatus>> ratings(
-    List<String> videoIds, {
-    int concurrency = 8,
-  }) async {
-    final ids = _uniqueIds(videoIds);
-    if (ids.isEmpty) return {};
-    final out = <String, RatingStatus>{};
-    final values = await _inBatches(
-      ids,
-      concurrency,
-      (id) async => MapEntry(id, await rating(id)),
-    );
-    for (final e in values) {
-      if (e.value != RatingStatus.unknown) out[e.key] = e.value;
-    }
-    return out;
-  }
-
-  /// Sets the like state of a video. Dislikes work here.
-  Future<bool> rate(String videoId, RatingStatus rating) async {
-    if (videoId.trim().isEmpty || rating == RatingStatus.unknown) {
-      return false;
-    }
-    final endpoint = switch (rating) {
-      RatingStatus.like => 'like/like',
-      RatingStatus.dislike => 'like/dislike',
-      RatingStatus.indifferent => 'like/removelike',
-      RatingStatus.unknown => null,
-    };
-    if (endpoint == null) return false;
-    try {
-      final res = await post(endpoint, {
-        'context': _context(),
-        'target': {'videoId': videoId},
-      });
-      return !_isErrorResponse(res);
-    } catch (_) {
-      return false;
-    }
-  }
-
-  /// Reports a player event to YouTube's feedback pipeline.
-  Future<bool> feedback(
-    String videoId,
-    String type,
-    int currentTimeMs, {
-    String cpn = '',
-  }) async {
-    if (videoId.trim().isEmpty) return false;
-    try {
-      final event = {
-        'videoId': videoId,
-        'currentTime': currentTimeMs,
-        'type': type,
-        if (cpn.isNotEmpty) 'cpn': cpn,
-      };
-      final res = await post('feedback', {
-        'context': _context(),
-        'actions': [
-          {'action': 'playerEvent', 'playerEvent': event},
-        ],
-      });
-      return !_isErrorResponse(res);
-    } catch (_) {
-      return false;
-    }
-  }
-
-  /// Play count for [videoId] from the player endpoint's `videoDetails`.
-  /// Queue and playlist rows carry no views string, and search "1.2M plays"
-  /// is a display string — the raw count lives only in `videoDetails`.
-  /// Returns 0 on failure or when the field is missing.
-  Future<int> viewCount(String videoId) async {
-    if (videoId.trim().isEmpty) return 0;
-    try {
-      final res = await post('player', {
-        'context': _context(),
-        'videoId': videoId,
-        'racyCheckOk': true,
-        'contentCheckOk': true,
-      });
-      if (_isErrorResponse(res)) return 0;
-      final vc = str(nav(res, const ['videoDetails', 'viewCount']));
-      return int.tryParse(vc ?? '') ?? 0;
-    } catch (_) {
-      return 0;
-    }
-  }
-
-  /// Fetches fresh watchtime session tokens for [videoId] via the player
-  /// endpoint. Needs `racyCheckOk`/`contentCheckOk` or the endpoint
-  /// answers 400.
-  Future<WatchtimeContext?> watchtimeContext(String videoId) async {
-    if (videoId.trim().isEmpty) return null;
-    try {
-      final res = await post('player', {
-        'context': _context(),
-        'videoId': videoId,
-        'playbackContext': {
-          'contentPlaybackContext': {'html5Preference': 'HTML5_PREF_WANTS'},
-        },
-        'racyCheckOk': true,
-        'contentCheckOk': true,
-      });
-      if (_isErrorResponse(res)) return null;
-      final base =
-          str(
-            nav(res, const [
-              'playbackTracking',
-              'videostatsWatchtimeUrl',
-              'baseUrl',
-            ]),
-          ) ??
-          '';
-      final query = <String, String>{};
-      final queryString = base.contains('?')
-          ? base.split('?').sublist(1).join('?')
-          : '';
-      for (final part in queryString.split('&')) {
-        final i = part.indexOf('=');
-        if (i < 0) continue;
-        query[part.substring(0, i)] = part.substring(i + 1);
-      }
-      final ei = query['ei'] ?? '';
-      final plid = query['plid'] ?? '';
-      if (ei.isEmpty || plid.isEmpty) return null;
-      final lenStr = str(nav(res, const ['videoDetails', 'lengthSeconds']));
-      final len =
-          double.tryParse(lenStr ?? '') ??
-          double.tryParse(query['len'] ?? '') ??
-          0.0;
-      return WatchtimeContext(
-        ei: ei,
-        plid: plid,
-        of: query['of'] ?? '',
-        vm: query['vm'] ?? '',
-        lenSec: len,
-        ptrackingUrl: str(
-          nav(res, const ['playbackTracking', 'ptrackingUrl', 'baseUrl']),
-        ),
-      );
-    } catch (_) {
-      return null;
-    }
-  }
-
-  /// Reports playback to YouTube's watchtime endpoints so
-  /// history/recaps record the listen.
-  ///
-  /// Mirrors the real YTM web client (captured 2026-09-27): for new tracks
-  /// (`startSec == 0.0`) fires the `ptracking` pixel, then a
-  /// `stats/playback` POST to create the watch record, then
-  /// `stats/watchtime` POST heartbeats; every stats POST carries
-  /// `{"session_token": <XSRF_TOKEN>}` as a JSON body plus the
-  /// player-minted `ei`/`plid`/`of`/`vm` session params. A `feedback` POST
-  /// with a playerEvent is also sent, it returns structured JSON, giving
-  /// a real success/failure signal, since the beacons answer HTTP 204
-  /// (blind ack) for all well-formed requests.
-  ///
-  /// End-to-end verified: this sequence lands in `FEmusic_history` within
-  /// ~2 minutes; the previous hand-built URLs (form-encoded token, no
-  /// session params) never did.
-  /// Sends the watchtime beacon sequence for [beacon]: the opening
-  /// `stats/playback` record for new tracks, the `stats/watchtime`
-  /// heartbeat, and the structured `feedback` playerEvent. Returns true
-  /// when at least one beacon accepted the request.
-  Future<bool> reportWatchtime(WatchtimeBeacon beacon) async {
-    final videoId = beacon.videoId;
-    final cpn = beacon.cpn;
-    final startSec = beacon.startSec;
-    final currentSec = beacon.currentSec;
-    final state = beacon.state.wireName;
-    if (videoId.trim().isEmpty || cpn.trim().isEmpty) return false;
-    final referer = 'https://music.youtube.com/watch?v=$videoId';
-    final token = await _resolveXsrfToken();
-    // Per-playback session tokens: fetched once per cpn, reused for the
-    // track's heartbeats. A later heartbeat retries the fetch when the
-    // first attempt failed transiently.
-    final ctx = await _resolveWatchtimeContext(videoId, cpn);
-    final (:lactMs, :rtn, :rti) = _beaconTiming(cpn);
-
-    var beaconOk = false;
-    if (state == 'playing' && startSec == 0.0) {
-      // stats/playback creates the watch record that stats/watchtime
-      // then updates. Fires only for new tracks so we don't spam
-      // playback-record creation on every heartbeat.
-      if (ctx != null) {
-        final ptracking = ctx.ptrackingUrl;
-        if (ptracking != null && ptracking.isNotEmpty) {
-          try {
-            await getBeacon(ptracking, referer);
-          } catch (_) {}
-        }
-        try {
-          await postBeacon(_playbackUrl(ctx, beacon, lactMs), referer, token);
-        } catch (_) {}
-        try {
-          final code = await postBeacon(
-            _watchtimeUrl(ctx, beacon, lactMs, rtn, rti),
-            referer,
-            token,
-          );
-          beaconOk = code >= 200 && code < 300;
-        } catch (_) {}
-      }
-    } else if (ctx != null) {
-      try {
-        final code = await postBeacon(
-          _watchtimeUrl(ctx, beacon, lactMs, rtn, rti),
-          referer,
-          token,
-        );
-        beaconOk = code >= 200 && code < 300;
-      } catch (_) {}
-    }
-
-    // The stats/watchtime beacon returns 204 (blind ack) for all
-    // well-formed requests, so always also fire a feedback playerEvent:
-    // the InnerTube POST returns a structured response, giving us a
-    // real success/failure signal.
-    final eventType = state == 'playing' && startSec == 0.0
-        ? 'playerPlay'
-        : state == 'paused'
-        ? 'playerPause'
-        : 'progressHeartbeat';
-    var fb = false;
-    try {
-      fb = await feedback(
-        videoId,
-        eventType,
-        (currentSec * 1000).toInt(),
-        cpn: cpn,
-      );
-    } catch (_) {}
-    return beaconOk || fb;
   }
 
   /// The XSRF token that makes beacons record history: cached session
@@ -2881,11 +3394,12 @@ class InnerTube {
     }
     try {
       token = await fetchSessionToken();
-    } catch (_) {
+    } on Object catch (_) {
       token = null;
     }
     if (token == null || token.isEmpty) {
       _xsrfFailedAt = DateTime.now();
+
       return null;
     }
     _xsrfFailedAt = null;
@@ -2896,13 +3410,9 @@ class InnerTube {
       accessToken: s.accessToken,
       sessionToken: token,
     );
+
     return token;
   }
-
-  /// When the last session-token scrape failed, so the next heartbeat
-  /// does not start another one straight away.
-  DateTime? _xsrfFailedAt;
-  static const _xsrfRetryAfter = Duration(minutes: 5);
 
   /// Per-playback session tokens: fetched once per cpn, reused for the
   /// track's heartbeats. A later heartbeat retries the fetch when the
@@ -2915,7 +3425,7 @@ class InnerTube {
     if (ctx == null) {
       try {
         ctx = await watchtimeContext(videoId);
-      } catch (_) {
+      } on Object catch (_) {
         ctx = null;
       }
       if (ctx != null) {
@@ -2932,6 +3442,7 @@ class InnerTube {
         _watchtimeContexts[cpn] = ctx;
       }
     }
+
     return ctx;
   }
 
@@ -2947,6 +3458,7 @@ class InnerTube {
         (_watchtimeLastRtn[cpn] ?? _watchtimeInitialRtn) + _watchtimeRtnStep;
     final rti = rtn - _watchtimeRtnStep;
     _watchtimeLastRtn[cpn] = rtn;
+
     return (lactMs: lactMs, rtn: rtn, rti: rti);
   }
 
@@ -2979,8 +3491,9 @@ class InnerTube {
       ..write('&len=${_fmtSec(len)}');
     _appendBeaconTail(
       out,
-      (_BeaconTail(ctx: ctx, videoId: videoId, playlistId: playlistId)),
+      _BeaconTail(ctx: ctx, videoId: videoId, playlistId: playlistId),
     );
+
     return out.toString();
   }
 
@@ -3018,10 +3531,11 @@ class InnerTube {
       ..write('&muted=0&vis=10');
     _appendBeaconTail(
       out,
-      (_BeaconTail(ctx: ctx, videoId: videoId, playlistId: playlistId)),
+      _BeaconTail(ctx: ctx, videoId: videoId, playlistId: playlistId),
     );
     // final=1 on pause signals end-of-session so YT finalises the watch record.
     if (beacon.state == WatchtimeState.paused) out.write('&final=1');
+
     return out.toString();
   }
 
@@ -3031,11 +3545,12 @@ class InnerTube {
     out.write('&docid=${tail.videoId}');
     out.write('&ei=${tail.ctx.ei}');
     out.write('&plid=${tail.ctx.plid}');
-    if (tail.playlistId != null && tail.playlistId!.isNotEmpty) {
+    final playlistId = tail.playlistId;
+    if (playlistId != null && playlistId.isNotEmpty) {
       out.write(
-        '&referrer=${Uri.encodeComponent('https://music.youtube.com/playlist?list=${tail.playlistId}')}',
+        '&referrer=${Uri.encodeComponent('https://music.youtube.com/playlist?list=$playlistId')}',
       );
-      out.write('&list=${tail.playlistId}');
+      out.write('&list=$playlistId');
     } else {
       out.write(
         '&referrer=${Uri.encodeComponent('https://music.youtube.com/watch?v=${tail.videoId}')}',
@@ -3043,83 +3558,6 @@ class InnerTube {
     }
     out.write('&of=${tail.ctx.of}');
     out.write('&vm=${tail.ctx.vm}');
-  }
-
-  /// Authenticated beacons for stats/* endpoints. The YTM web client sends
-  /// stats/playback and stats/watchtime as POST with JSON
-  /// `{"session_token": <value>}` in the body, that, together with the
-  /// player-minted ei/plid/of/vm session params, is what causes plays to
-  /// be recorded in listening history.
-  ///
-  /// stats/* beacons return 204 as a *blind ack* for ALL well-formed
-  /// requests, even anonymous ones. The server does not tell us whether
-  /// the watch record was actually created. We MUST try every available
-  /// auth candidate, not short-circuit on the first 204.
-  Future<int> postBeacon(
-    String url,
-    String referer,
-    String? sessionToken,
-  ) async {
-    AuthSession? provided;
-    try {
-      provided = await authProvider?.call();
-    } catch (_) {
-      provided = null;
-    }
-    final session = provided ?? auth;
-    final cookieAuth = auth;
-    final bearerAuth = session;
-
-    final candidates = <AuthSession>[];
-    // 1. Cookie + SAPISIDHASH (primary: web-client auth pattern).
-    if ((cookieAuth.cookie ?? '').isNotEmpty) {
-      candidates.add(cookieAuth);
-    }
-    // 2. Combined: Cookie + Bearer (no SAPISIDHASH, let server choose).
-    if (!identical(cookieAuth, bearerAuth) &&
-        (cookieAuth.cookie ?? '').isNotEmpty &&
-        (bearerAuth.accessToken ?? '').isNotEmpty) {
-      candidates.add(
-        AuthSession(
-          cookie: cookieAuth.cookie,
-          accessToken: bearerAuth.accessToken,
-        ),
-      );
-    }
-    // 3. Bearer only (fallback for token-only sessions).
-    if (!identical(cookieAuth, bearerAuth) &&
-        (bearerAuth.cookie ?? '').isEmpty &&
-        (bearerAuth.accessToken ?? '').isNotEmpty) {
-      candidates.add(bearerAuth);
-    }
-
-    var lastStatus = -1;
-    for (final candidate in candidates) {
-      try {
-        final int status;
-        if (sessionToken != null && sessionToken.isNotEmpty) {
-          final safeToken = sessionToken
-              .replaceAll('\\', '\\\\')
-              .replaceAll('"', '\\"');
-          final headers = _beaconHeaders(referer, candidate, json: true);
-          final res = await _dio
-              .postUri<String>(
-                Uri.parse(url),
-                data: '{"session_token":"$safeToken"}',
-                options: Options(headers: headers),
-              )
-              .timeout(const Duration(seconds: 30));
-          status = res.statusCode ?? -1;
-        } else {
-          status = await _getBeaconStatus(url, referer, candidate);
-        }
-        if (status >= 200 && status < 300) lastStatus = status;
-        // DO NOT return on first 204, it's a blind ack. Try ALL
-        // candidates so a valid cookie session is always exercised even
-        // when Bearer succeeds first.
-      } catch (_) {}
-    }
-    return lastStatus;
   }
 
   /// Fallback GET beacon with SAPISIDHASH/Bearer header (204s but may not
@@ -3133,6 +3571,7 @@ class InnerTube {
     final res = await _dio
         .getUri<String>(Uri.parse(url), options: Options(headers: headers))
         .timeout(const Duration(seconds: 30));
+
     return res.statusCode ?? -1;
   }
 
@@ -3158,110 +3597,8 @@ class InnerTube {
     } else if (bearer != null && bearer.isNotEmpty) {
       headers['Authorization'] = 'Bearer $bearer';
     }
+
     return headers;
-  }
-
-  /// Authenticated GET pixel (ptracking). Best-effort: ignores status.
-  Future<void> getBeacon(String url, String referer) async {
-    AuthSession? provided;
-    try {
-      provided = await authProvider?.call();
-    } catch (_) {
-      provided = null;
-    }
-    final session = provided ?? auth;
-    final candidates = <AuthSession>[];
-    for (final candidate in [auth, session]) {
-      if ((candidate.cookie ?? '').isEmpty &&
-          (candidate.accessToken ?? '').isEmpty) {
-        continue;
-      }
-      if (candidates.any(
-        (c) =>
-            c.cookie == candidate.cookie &&
-            c.sapisidHash == candidate.sapisidHash &&
-            c.accessToken == candidate.accessToken,
-      )) {
-        continue;
-      }
-      candidates.add(candidate);
-    }
-    for (final candidate in candidates) {
-      try {
-        final headers = _beaconHeaders(referer, candidate);
-        await _dio
-            .getUri<String>(Uri.parse(url), options: Options(headers: headers))
-            .timeout(const Duration(seconds: 30));
-      } catch (_) {}
-    }
-  }
-
-  /// Fetches the `XSRF-TOKEN` session token from the YTM page HTML so stats
-  /// beacons record listening history.
-  Future<String?> fetchSessionToken() async {
-    final cookie = auth.cookie;
-    if (cookie == null) return null;
-    try {
-      final res = await _dio
-          .getUri<String>(
-            Uri.parse(_origin),
-            options: Options(
-              headers: {
-                'User-Agent': _userAgent,
-                'Cookie': cookie,
-                'Accept-Language': 'en-US,en;q=0.5',
-              },
-            ),
-          )
-          .timeout(const Duration(seconds: 30));
-      final m = RegExp(r'''["']XSRF_TOKEN["'\s]*:\s*["']([^"']+)["']''')
-          .firstMatch(res.data ?? '');
-      final token = m?.group(1);
-      if (token == null || token.trim().isEmpty) return null;
-      return token;
-    } catch (_) {
-      return null;
-    }
-  }
-
-  /// Checks whether the saved session can actually read the library
-  /// (stronger than account_menu, which is finicky about auth shape).
-  /// Logs diagnostics.
-  ///
-  /// The verdict separates a rejected cookie from a check that never got
-  /// an answer: one timeout used to read as an expired session, which
-  /// showed the "session expired" banner to a signed-in user and threw
-  /// away a valid cookie they had just pasted.
-  Future<LoginCheck> verifyLogin() async {
-    final dynamic res;
-    try {
-      res = await post(
-        'browse',
-        _bodyWith({'browseId': 'FEmusic_library_landing'}),
-      );
-    } catch (e) {
-      _log.d('library: unreachable ${_clip(e.toString(), 200)}');
-      return LoginCheck.unreachable;
-    }
-    if (_isErrorResponse(res)) {
-      final text = _clip(res.toString(), 200);
-      _log.d('library: top-level error: $text');
-      // A throttled or failing server says nothing about the cookie.
-      return _looksServerSide(res)
-          ? LoginCheck.unreachable
-          : LoginCheck.rejected;
-    }
-    final blocks =
-        findAll(res, 'musicShelfRenderer').length +
-        findAll(res, 'musicCarouselShelfRenderer').length +
-        findAll(res, 'gridRenderer').length;
-    _log.d('library: content blocks=$blocks');
-    if (blocks > 0) return LoginCheck.ok;
-    // An answer with no shelves is not a refusal: a brand-new account with
-    // nothing saved renders exactly this, and so does a page whose shape
-    // YouTube reshaped. A dead cookie comes back as an error body (above)
-    // or as a sign-in page with its own cards, so nothing here is proof.
-    return LoginCheck.unreachable;
   }
 
   /// Whether an error body is the server's problem rather than the
@@ -3270,37 +3607,21 @@ class InnerTube {
   static bool _looksServerSide(dynamic res) {
     final error = res is Map ? res['error'] : null;
     final code = error is Map ? error['code'] : null;
-    if (code is int) return code == 429 || code >= 500;
+    if (code is int) {
+      return code == _httpTooManyRequests || code >= _httpServerError;
+    }
     final status = error is Map ? error['status'] : null;
     if (status is String) {
       return status.contains('RESOURCE_EXHAUSTED') ||
           status.contains('INTERNAL') ||
           status.contains('UNAVAILABLE');
     }
+
     return false;
   }
 
   /// First [n] characters of [s], for debug logging.
   static String _clip(String s, int n) => s.length <= n ? s : s.substring(0, n);
-
-  /// Returns the signed-in account name, or null when anonymous/failing.
-  Future<String?> accountName() async {
-    if (auth == const AuthSession.anonymous()) return null;
-    try {
-      final res = await post('account/account_menu', _contextBlock());
-      for (final node in findAll(res, 'accountName')) {
-        final text = runsText(nav(node, const ['runs']));
-        if (text.trim().isNotEmpty) return text;
-      }
-      for (final node in findAll(res, 'accountName')) {
-        final text = str(nav(node, const ['simpleText']));
-        if (text != null && text.trim().isNotEmpty) return text;
-      }
-      return null;
-    } catch (_) {
-      return null;
-    }
-  }
 }
 
 /// The grouped result categories of a search, before they are turned
@@ -3309,6 +3630,8 @@ class InnerTube {
 /// the "best match" entity from the top-result card shelf, when the
 /// response carries one (unfiltered searches only).
 class SearchResults {
+  /// Takes the parsed categories, and the top-result entity when the response
+  /// carried one.
   const SearchResults({required this.sections, this.bestMatch});
 
   /// Result sections keyed by category ("Songs", "Albums/EP/Singles", …).
@@ -3350,6 +3673,7 @@ class _SearchGroups {
     final names = dominantArtistNames;
     if (names.isEmpty) return false;
     final subtitle = ' ${canonicalMetadata(release.subtitle)} ';
+
     return names.any((name) => subtitle.contains(' $name '));
   }
 }

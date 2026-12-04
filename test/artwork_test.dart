@@ -12,6 +12,87 @@ import 'package:image/image.dart' as img;
 import 'package:nixietube/core/artwork/artwork_store.dart';
 import 'package:nixietube/sys/http_client.dart';
 
+// Fixture measurements, each named for what it measures and grouped by the
+// group that uses it.
+
+/// The 200x100 white frame the whole-image decode tests seed and read back.
+const _wideFrameWidthPx = 200;
+const _whiteChannel = 255;
+
+/// The 100x100 square tile: a red face with dim green and blue.
+const _squareRedChannel = 200;
+const _squareDimChannel = 30;
+const _squareCentrePx = 50;
+
+/// The 90x90 band-sampling fixture: a 5x5 grid behind a 12 px frame.
+const _bandImagePx = 90;
+const _bandHalfPx = 45;
+const _bandThirdPx = 30;
+const _bandCount = 25;
+const _bandBrightChannel = 200;
+const _bandDimChannel = 20;
+const _brightThreshold = 150;
+const _frameInsetPx = 12;
+const _frameInnerEdgePx = 78;
+const _frameBorderChannel = 250;
+const _coreRedChannel = 140;
+
+/// The width the URL upgrades are asked to reach.
+const _largeArtWidthPx = 1920;
+
+/// The 64x64 PNG the fake servers serve.
+const _pngTilePx = 64;
+const _pngTileRed = 10;
+const _pngTileGreen = 200;
+const _pngTileBlue = 30;
+
+/// The 120x120 framed cover and its 10 px black border.
+const _framedSidePx = 120;
+const _framedRedChannel = 200;
+const _framedDimChannel = 30;
+const _framedLastPx = 119;
+const _framedBorderFarPx = 9;
+const _framedBorderNearPx = 110;
+const _framedBlackRedMax = 20;
+const _framedRedMin = 180;
+
+/// The decode-pool burst: six jobs, each a distinct solid colour.
+const _poolJobCount = 6;
+const _poolBasePx = 64;
+const _poolRedStep = 30;
+const _poolGreenChannel = 20;
+const _poolBlueChannel = 10;
+
+/// The seeded raw bytes the clearCache test removes.
+const _clearedRawWidthPx = 80;
+const _clearedRawHeightPx = 40;
+
+/// The retry ladder: five benched failures, three attempts each.
+const _failuresBeforeBenching = 5;
+const _requestsBeforeBenching = 15;
+
+/// The 160x90 banner PNG and its eight-slot memo.
+const _bannerWidthPx = 160;
+const _bannerHeightPx = 90;
+const _bannerMemoSlots = 8;
+
+/// The 120x80 JPEG stored under its format's own name.
+const _storedJpegWidthPx = 120;
+const _storedJpegHeightPx = 80;
+const _storedJpegRedChannel = 200;
+const _storedJpegDimChannel = 30;
+
+/// The 60x60 JPEG whose legacy `.img4` name is replaced.
+const _legacyRedChannel = 10;
+const _legacyGreenChannel = 20;
+const _legacyBlueChannel = 200;
+
+/// The 8x8 files the prune tests age out.
+const _pruneFilePx = 8;
+
+/// The shift that makes the 1 GiB ceiling the prune tests run under.
+const _oneGibibyteShift = 30;
+
 img.Image _solid(int w, int h, int r, int g, int b) {
   final image = img.Image(width: w, height: h);
   for (var y = 0; y < h; y++) {
@@ -19,6 +100,7 @@ img.Image _solid(int w, int h, int r, int g, int b) {
       image.setPixelRgb(x, y, r, g, b);
     }
   }
+
   return image;
 }
 
@@ -34,11 +116,20 @@ void main() {
       addTearDown(store.close);
       const url = 'https://artwork.invalid/cover.jpg';
       final hex = _shaForTest(url);
-      await File('${dir.path}/$hex.img4')
-          .writeAsBytes(img.encodeJpg(_solid(200, 100, 255, 255, 255)));
+      await File('${dir.path}/$hex.img4').writeAsBytes(
+        img.encodeJpg(
+          _solid(
+            _wideFrameWidthPx,
+            100,
+            _whiteChannel,
+            _whiteChannel,
+            _whiteChannel,
+          ),
+        ),
+      );
       final image = await store.image(url);
-      expect(image, isNotNull);
-      expect(image!.width, 200);
+      if (image == null) fail('store.image returned null');
+      expect(image.width, _wideFrameWidthPx);
       expect(image.height, 100);
     });
 
@@ -49,13 +140,25 @@ void main() {
       addTearDown(store.close);
       const url = 'https://artwork.invalid/square.jpg';
       final hex = _shaForTest(url);
-      await File('${dir.path}/$hex.img4')
-          .writeAsBytes(img.encodeJpg(_solid(100, 100, 200, 30, 30)));
+      await File('${dir.path}/$hex.img4').writeAsBytes(
+        img.encodeJpg(
+          _solid(
+            100,
+            100,
+            _squareRedChannel,
+            _squareDimChannel,
+            _squareDimChannel,
+          ),
+        ),
+      );
       final image = await store.image(url);
-      expect(image, isNotNull);
-      expect(image!.width, 100);
+      if (image == null) fail('store.image returned null');
+      expect(image.width, 100);
       expect(image.height, 100);
-      expect(image.getPixel(50, 50).r, 200);
+      expect(
+        image.getPixel(_squareCentrePx, _squareCentrePx).r,
+        _squareRedChannel,
+      );
     });
   });
 
@@ -63,25 +166,26 @@ void main() {
     test('averages a 5x5 grid row-major', () {
       // Left column red, center green, right blue; rows split top/bottom
       // brightness so every cell is distinguishable.
-      final raw = img.Image(width: 90, height: 90);
-      for (var y = 0; y < 90; y++) {
-        for (var x = 0; x < 90; x++) {
-          final bright = y < 45 ? 200 : 60;
-          if (x < 30) {
-            raw.setPixelRgb(x, y, bright, 20, 20);
+      final raw = img.Image(width: _bandImagePx, height: _bandImagePx);
+      for (var y = 0; y < _bandImagePx; y++) {
+        for (var x = 0; x < _bandImagePx; x++) {
+          final bright = y < _bandHalfPx ? _bandBrightChannel : 60;
+          if (x < _bandThirdPx) {
+            raw.setPixelRgb(x, y, bright, _bandDimChannel, _bandDimChannel);
           } else if (x < 60) {
-            raw.setPixelRgb(x, y, 20, bright, 20);
+            raw.setPixelRgb(x, y, _bandDimChannel, bright, _bandDimChannel);
           } else {
-            raw.setPixelRgb(x, y, 20, 20, bright);
+            raw.setPixelRgb(x, y, _bandDimChannel, _bandDimChannel, bright);
           }
         }
       }
-      final bands = coverBands(raw)!;
-      expect(bands.length, 25);
+      final bands = coverBands(raw);
+      if (bands == null) fail('coverBands returned null');
+      expect(bands.length, _bandCount);
       // Top-left red, top-center green, top-right blue.
-      expect(bands[0].$1, greaterThan(150));
-      expect(bands[2].$2, greaterThan(150));
-      expect(bands[4].$3, greaterThan(150));
+      expect(bands[0].$1, greaterThan(_brightThreshold));
+      expect(bands[2].$2, greaterThan(_brightThreshold));
+      expect(bands[4].$3, greaterThan(_brightThreshold));
       // Bottom row is the dim variant of the same columns.
       expect(bands[20].$1, lessThan(100));
       expect(bands[22].$2, lessThan(100));
@@ -93,19 +197,36 @@ void main() {
     test('ignores edge pixels when sampling the grid', () {
       // Solid mid-red core with a bright white frame: the bands must
       // read the artwork, not the border.
-      final raw = img.Image(width: 90, height: 90);
-      for (var y = 0; y < 90; y++) {
-        for (var x = 0; x < 90; x++) {
-          final border = x < 12 || y < 12 || x >= 78 || y >= 78;
+      final raw = img.Image(width: _bandImagePx, height: _bandImagePx);
+      for (var y = 0; y < _bandImagePx; y++) {
+        for (var x = 0; x < _bandImagePx; x++) {
+          final border =
+              x < _frameInsetPx ||
+              y < _frameInsetPx ||
+              x >= _frameInnerEdgePx ||
+              y >= _frameInnerEdgePx;
           if (border) {
-            raw.setPixelRgb(x, y, 250, 250, 250);
+            raw.setPixelRgb(
+              x,
+              y,
+              _frameBorderChannel,
+              _frameBorderChannel,
+              _frameBorderChannel,
+            );
           } else {
-            raw.setPixelRgb(x, y, 140, 20, 20);
+            raw.setPixelRgb(
+              x,
+              y,
+              _coreRedChannel,
+              _bandDimChannel,
+              _bandDimChannel,
+            );
           }
         }
       }
-      final bands = coverBands(raw)!;
-      expect(bands.length, 25);
+      final bands = coverBands(raw);
+      if (bands == null) fail('coverBands returned null');
+      expect(bands.length, _bandCount);
       for (final band in bands) {
         // Red core dominates; the white frame stays inside
         // the sampling inset and never leaks in.
@@ -132,8 +253,14 @@ void main() {
       );
       expect(upgradeArt('https://x/y=w600-h300'), 'https://x/y=w1080-h540');
       expect(upgradeArt('https://x/plain.jpg'), 'https://x/plain.jpg');
-      expect(upscaleArtworkUrl('https://x/y=w60', 1920), 'https://x/y=w1920');
-      expect(upscaleArtworkUrl('https://x/y=w2000', 1920), 'https://x/y=w2000');
+      expect(
+        upscaleArtworkUrl('https://x/y=w60', _largeArtWidthPx),
+        'https://x/y=w1920',
+      );
+      expect(
+        upscaleArtworkUrl('https://x/y=w2000', _largeArtWidthPx),
+        'https://x/y=w2000',
+      );
     });
   });
 
@@ -167,7 +294,15 @@ void main() {
     test('text error bodies never pass as art', () async {
       final dir = await Directory.systemTemp.createTemp('nt-art-ctype');
       addTearDown(() => dir.deleteSync(recursive: true));
-      final good = img.encodePng(_solid(64, 64, 10, 200, 30));
+      final good = img.encodePng(
+        _solid(
+          _pngTilePx,
+          _pngTilePx,
+          _pngTileRed,
+          _pngTileGreen,
+          _pngTileBlue,
+        ),
+      );
       final server = await HttpServer.bind('127.0.0.1', 0);
       server.listen((request) {
         if (request.uri.path.endsWith('/missing.jpg')) {
@@ -197,7 +332,7 @@ void main() {
         'http://127.0.0.1:${server.port}/good.png',
       );
       expect(image, isNotNull);
-      expect(image!.width, 64);
+      expect(image?.width, _pngTilePx);
     });
   });
 
@@ -205,7 +340,13 @@ void main() {
     test('seeded raw bytes decode whole with a stable tile render', () async {
       final dir = await Directory.systemTemp.createTemp('nt-artwork-test');
       addTearDown(() => dir.delete(recursive: true));
-      final raw = _solid(200, 100, 255, 255, 255);
+      final raw = _solid(
+        _wideFrameWidthPx,
+        100,
+        _whiteChannel,
+        _whiteChannel,
+        _whiteChannel,
+      );
       final jpeg = img.encodeJpg(raw);
       // Seed under the URL hash like a previous download would.
       final store = ArtworkStore(cacheDirPath: dir.path);
@@ -214,21 +355,21 @@ void main() {
       final hex = _shaForTest(url);
       await File('${dir.path}/$hex.img4').writeAsBytes(jpeg);
       final image = await store.image(url);
-      expect(image, isNotNull);
-      expect(image!.width, 200);
+      if (image == null) fail('store.image returned null');
+      expect(image.width, _wideFrameWidthPx);
       expect(image.height, 100);
       // Second call is served from memory.
       final again = await store.image(url);
-      expect(again!.width, 200);
+      expect(again?.width, _wideFrameWidthPx);
       // Stable tile render on demand (full frame, new generation).
       final file = await store.file(url);
-      expect(file, isNotNull);
-      expect(file!.existsSync(), isTrue);
+      if (file == null) fail('store.file returned null');
+      expect(file.existsSync(), isTrue);
       expect(file.path.endsWith('.img4'), isTrue);
       // cachedFile resolves the same on-disk render.
       final cached = await store.cachedFile(url);
       expect(cached, isNotNull);
-      expect(cached!.path, file.path);
+      expect(cached?.path, file.path);
     });
 
     test('a cover with its own black border is kept whole', () async {
@@ -238,7 +379,13 @@ void main() {
       addTearDown(() => dir.delete(recursive: true));
       final store = ArtworkStore(cacheDirPath: dir.path);
       addTearDown(store.close);
-      final framed = _solid(120, 120, 200, 30, 30);
+      final framed = _solid(
+        _framedSidePx,
+        _framedSidePx,
+        _framedRedChannel,
+        _framedDimChannel,
+        _framedDimChannel,
+      );
       void black(int x1, int y1, int x2, int y2) => img.fillRect(
         framed,
         x1: x1,
@@ -247,26 +394,32 @@ void main() {
         y2: y2,
         color: img.ColorRgb8(0, 0, 0),
       );
-      black(0, 0, 119, 9);
-      black(0, 110, 119, 119);
-      black(0, 0, 9, 119);
-      black(110, 0, 119, 119);
+      black(0, 0, _framedLastPx, _framedBorderFarPx);
+      black(0, _framedBorderNearPx, _framedLastPx, _framedLastPx);
+      black(0, 0, _framedBorderFarPx, _framedLastPx);
+      black(_framedBorderNearPx, 0, _framedLastPx, _framedLastPx);
       const url = 'https://artwork.invalid/framed.jpg';
       final hex = _shaForTest(url);
       await File('${dir.path}/$hex.img4').writeAsBytes(img.encodePng(framed));
       final image = await store.image(url);
-      expect(image, isNotNull);
-      expect(image!.width, 120);
-      expect(image.height, 120);
+      if (image == null) fail('store.image returned null');
+      expect(image.width, _framedSidePx);
+      expect(image.height, _framedSidePx);
       // The rendered tile keeps the whole frame: border included.
       final file = await store.file(url);
-      expect(file, isNotNull);
-      final rendered = img.decodePng(file!.readAsBytesSync());
-      expect(rendered, isNotNull);
-      expect(rendered!.width, 120);
-      expect(rendered.height, 120);
-      expect(rendered.getPixel(0, 0).r.toInt(), lessThan(20));
-      expect(rendered.getPixel(60, 60).r.toInt(), greaterThan(180));
+      if (file == null) fail('store.file returned no rendered tile');
+      final rendered = img.decodePng(file.readAsBytesSync());
+      if (rendered == null) fail('rendered tile did not decode');
+      expect(rendered.width, _framedSidePx);
+      expect(rendered.height, _framedSidePx);
+      expect(
+        rendered.getPixel(0, 0).r.toInt(),
+        lessThan(_framedBlackRedMax),
+      );
+      expect(
+        rendered.getPixel(60, 60).r.toInt(),
+        greaterThan(_framedRedMin),
+      );
     });
 
     test('worker pool serves more decodes than its size', () async {
@@ -277,21 +430,32 @@ void main() {
       addTearDown(() => dir.delete(recursive: true));
       final store = ArtworkStore(cacheDirPath: dir.path);
       addTearDown(store.close);
-      final urls = [for (var i = 0; i < 6; i++) 'https://pool.invalid/$i.jpg'];
+      final urls = [
+        for (var i = 0; i < _poolJobCount; i++) 'https://pool.invalid/$i.jpg',
+      ];
       for (var i = 0; i < urls.length; i++) {
         // Distinct solid color per URL; PNG keeps it lossless.
-        final raw = _solid(64 + i, 64 + i, 30 * (i + 1), 20, 10);
+        final raw = _solid(
+          _poolBasePx + i,
+          _poolBasePx + i,
+          _poolRedStep * (i + 1),
+          _poolGreenChannel,
+          _poolBlueChannel,
+        );
         final hex = _shaForTest(urls[i]);
         await File('${dir.path}/$hex.img4').writeAsBytes(img.encodePng(raw));
       }
       final squares = await Future.wait([for (final u in urls) store.image(u)]);
       for (var i = 0; i < squares.length; i++) {
         expect(squares[i], isNotNull, reason: 'square decode $i');
-        expect(squares[i]!.width, 64 + i);
+        expect(squares[i]?.width, _poolBasePx + i);
         // The returned cover belongs to THIS url.
         expect(
-          squares[i]!.getPixel(0, 0).r.toInt(),
-          inInclusiveRange(30 * (i + 1) - 3, 30 * (i + 1) + 3),
+          squares[i]?.getPixel(0, 0).r.toInt(),
+          inInclusiveRange(
+            _poolRedStep * (i + 1) - 3,
+            _poolRedStep * (i + 1) + 3,
+          ),
           reason: 'decode $i content',
         );
       }
@@ -308,8 +472,17 @@ void main() {
       addTearDown(store.close);
       const url = 'https://artwork.invalid/clear.jpg';
       final hex = _shaForTest(url);
-      await File('${dir.path}/$hex.img4')
-          .writeAsBytes(img.encodePng(_solid(80, 40, 10, 200, 30)));
+      await File('${dir.path}/$hex.img4').writeAsBytes(
+        img.encodePng(
+          _solid(
+            _clearedRawWidthPx,
+            _clearedRawHeightPx,
+            _pngTileRed,
+            _pngTileGreen,
+            _pngTileBlue,
+          ),
+        ),
+      );
       // Renders the on-disk tile file from the seeded raw bytes.
       final file = await store.file(url);
       expect(file, isNotNull);
@@ -325,7 +498,15 @@ void main() {
       addTearDown(() => dir.delete(recursive: true));
       var requests = 0;
       var serveGood = false;
-      final good = img.encodePng(_solid(64, 64, 10, 200, 30));
+      final good = img.encodePng(
+        _solid(
+          _pngTilePx,
+          _pngTilePx,
+          _pngTileRed,
+          _pngTileGreen,
+          _pngTileBlue,
+        ),
+      );
       final server = await HttpServer.bind('127.0.0.1', 0);
       server.listen((request) {
         requests++;
@@ -357,11 +538,11 @@ void main() {
       // One call spends its whole retry budget on the 503s before
       // counting as a failure, and a url is benched only after five
       // such failures: a flaky backend is given every chance.
-      for (var i = 0; i < 5; i++) {
+      for (var i = 0; i < _failuresBeforeBenching; i++) {
         expect(await store.image(url), isNull);
       }
       final afterSkips = requests;
-      expect(afterSkips, 15);
+      expect(afterSkips, _requestsBeforeBenching);
       // Still skipped: no further requests.
       expect(await store.image(url), isNull);
       expect(requests, afterSkips);
@@ -377,7 +558,15 @@ void main() {
       final dir = await Directory.systemTemp.createTemp('nt-art-banner');
       addTearDown(() => dir.delete(recursive: true));
       var requests = 0;
-      final good = img.encodePng(_solid(64, 64, 10, 200, 30));
+      final good = img.encodePng(
+        _solid(
+          _pngTilePx,
+          _pngTilePx,
+          _pngTileRed,
+          _pngTileGreen,
+          _pngTileBlue,
+        ),
+      );
       final server = await HttpServer.bind('127.0.0.1', 0);
       server.listen((request) {
         requests++;
@@ -412,6 +601,7 @@ void main() {
         unawaited(request.response.close());
       });
       addTearDown(() => server.close(force: true));
+
       return server;
     }
 
@@ -427,7 +617,15 @@ void main() {
     });
 
     test('remounts reuse the finished bytes', () async {
-      final png = img.encodePng(_solid(160, 90, 10, 200, 30));
+      final png = img.encodePng(
+        _solid(
+          _bannerWidthPx,
+          _bannerHeightPx,
+          _pngTileRed,
+          _pngTileGreen,
+          _pngTileBlue,
+        ),
+      );
       final server = await servePng(png);
       final dir = await Directory.systemTemp.createTemp('nt-art-banner');
       addTearDown(() => dir.delete(recursive: true));
@@ -442,14 +640,22 @@ void main() {
     });
 
     test('the memo holds the newest entries', () async {
-      final png = img.encodePng(_solid(160, 90, 10, 200, 30));
+      final png = img.encodePng(
+        _solid(
+          _bannerWidthPx,
+          _bannerHeightPx,
+          _pngTileRed,
+          _pngTileGreen,
+          _pngTileBlue,
+        ),
+      );
       final server = await servePng(png);
       final dir = await Directory.systemTemp.createTemp('nt-art-banner');
       addTearDown(() => dir.delete(recursive: true));
       final store = ArtworkStore(cacheDirPath: dir.path);
       addTearDown(store.close);
       final first = store.bannerPng('http://127.0.0.1:${server.port}/0.png');
-      for (var i = 1; i <= 8; i++) {
+      for (var i = 1; i <= _bannerMemoSlots; i++) {
         await store.bannerPng('http://127.0.0.1:${server.port}/$i.png');
       }
       // Nine entries in an eight-slot memo: the first was evicted.
@@ -473,13 +679,22 @@ void main() {
         unawaited(request.response.close());
       });
       addTearDown(() => server.close(force: true));
+
       return server;
     }
 
     test('a downloaded JPEG is stored as .jpg', () async {
       final dir = await Directory.systemTemp.createTemp('nt-art-naming');
       addTearDown(() => dir.delete(recursive: true));
-      final bytes = img.encodeJpg(_solid(120, 80, 200, 30, 30));
+      final bytes = img.encodeJpg(
+        _solid(
+          _storedJpegWidthPx,
+          _storedJpegHeightPx,
+          _storedJpegRedChannel,
+          _storedJpegDimChannel,
+          _storedJpegDimChannel,
+        ),
+      );
       final server = await serve(bytes);
       final store = ArtworkStore(cacheDirPath: dir.path);
       addTearDown(store.close);
@@ -496,7 +711,15 @@ void main() {
     test('a downloaded PNG is stored as .png', () async {
       final dir = await Directory.systemTemp.createTemp('nt-art-naming');
       addTearDown(() => dir.delete(recursive: true));
-      final bytes = img.encodePng(_solid(64, 64, 10, 200, 30));
+      final bytes = img.encodePng(
+        _solid(
+          _pngTilePx,
+          _pngTilePx,
+          _pngTileRed,
+          _pngTileGreen,
+          _pngTileBlue,
+        ),
+      );
       final server = await serve(bytes);
       final store = ArtworkStore(cacheDirPath: dir.path);
       addTearDown(store.close);
@@ -506,13 +729,21 @@ void main() {
       expect(File('${dir.path}/$hex.png').existsSync(), isTrue);
       expect(File('${dir.path}/$hex.img4').existsSync(), isFalse);
       // Re-reading works through the new name.
-      expect((await store.image(url))!.width, 64);
+      expect((await store.image(url))?.width, _pngTilePx);
     });
 
     test('a stored source file reports its format too', () async {
       final dir = await Directory.systemTemp.createTemp('nt-art-naming');
       addTearDown(() => dir.delete(recursive: true));
-      final bytes = img.encodeJpg(_solid(120, 80, 200, 30, 30));
+      final bytes = img.encodeJpg(
+        _solid(
+          _storedJpegWidthPx,
+          _storedJpegHeightPx,
+          _storedJpegRedChannel,
+          _storedJpegDimChannel,
+          _storedJpegDimChannel,
+        ),
+      );
       final server = await serve(bytes);
       final store = ArtworkStore(cacheDirPath: dir.path);
       addTearDown(store.close);
@@ -528,7 +759,15 @@ void main() {
       () async {
         final dir = await Directory.systemTemp.createTemp('nt-art-legacy');
         addTearDown(() => dir.delete(recursive: true));
-        final jpeg = img.encodeJpg(_solid(60, 60, 10, 20, 200));
+        final jpeg = img.encodeJpg(
+          _solid(
+            60,
+            60,
+            _legacyRedChannel,
+            _legacyGreenChannel,
+            _legacyBlueChannel,
+          ),
+        );
         final server = await serve(jpeg);
         final store = ArtworkStore(cacheDirPath: dir.path);
         addTearDown(store.close);
@@ -553,17 +792,20 @@ void main() {
       addTearDown(() => dir.delete(recursive: true));
       final store = ArtworkStore(
         cacheDirPath: dir.path,
-        maxAge: const Duration(days: 30),
-        maxBytes: 1 << 30,
+        maxBytes: 1 << _oneGibibyteShift,
       );
       addTearDown(store.close);
       final old = File('${dir.path}/old.jpg')
-        ..writeAsBytesSync(img.encodeJpg(_solid(8, 8, 1, 2, 3)))
+        ..writeAsBytesSync(
+          img.encodeJpg(_solid(_pruneFilePx, _pruneFilePx, 1, 2, 3)),
+        )
         ..setLastModifiedSync(
           DateTime.now().subtract(const Duration(days: 45)),
         );
       final fresh = File('${dir.path}/fresh.jpg')
-        ..writeAsBytesSync(img.encodeJpg(_solid(8, 8, 3, 2, 1)))
+        ..writeAsBytesSync(
+          img.encodeJpg(_solid(_pruneFilePx, _pruneFilePx, 3, 2, 1)),
+        )
         ..setLastModifiedSync(DateTime.now());
       await store.prune();
       expect(old.existsSync(), isFalse);
@@ -574,16 +816,19 @@ void main() {
       final dir = await Directory.systemTemp.createTemp('nt-art-prune');
       addTearDown(() => dir.delete(recursive: true));
       final old = File('${dir.path}/old.jpg')
-        ..writeAsBytesSync(img.encodeJpg(_solid(8, 8, 1, 2, 3)))
+        ..writeAsBytesSync(
+          img.encodeJpg(_solid(_pruneFilePx, _pruneFilePx, 1, 2, 3)),
+        )
         ..setLastModifiedSync(DateTime.now().subtract(const Duration(days: 9)));
       final fresh = File('${dir.path}/fresh.jpg')
-        ..writeAsBytesSync(img.encodeJpg(_solid(8, 8, 3, 2, 1)))
+        ..writeAsBytesSync(
+          img.encodeJpg(_solid(_pruneFilePx, _pruneFilePx, 3, 2, 1)),
+        )
         ..setLastModifiedSync(DateTime.now().subtract(const Duration(days: 1)));
       // Ceiling sits tighter than both files together, but roomy enough
       // for the newer one: pruning the oldest first keeps exactly that.
       final store = ArtworkStore(
         cacheDirPath: dir.path,
-        maxAge: const Duration(days: 30),
         maxBytes: await old.length() + await fresh.length() - 1,
       );
       addTearDown(store.close);
@@ -600,14 +845,18 @@ void main() {
         final store = ArtworkStore(
           cacheDirPath: dir.path,
           maxAge: const Duration(days: 1),
-          maxBytes: 1 << 30,
+          maxBytes: 1 << _oneGibibyteShift,
         );
         addTearDown(store.close);
         final keep = File('${dir.path}/k.jpg')
-          ..writeAsBytesSync(img.encodeJpg(_solid(8, 8, 1, 2, 3)))
+          ..writeAsBytesSync(
+            img.encodeJpg(_solid(_pruneFilePx, _pruneFilePx, 1, 2, 3)),
+          )
           ..setLastModifiedSync(DateTime.now());
         final tmp = File('${dir.path}/k.jpg.tmp.12.34')
-          ..writeAsBytesSync(img.encodeJpg(_solid(8, 8, 1, 2, 3)))
+          ..writeAsBytesSync(
+            img.encodeJpg(_solid(_pruneFilePx, _pruneFilePx, 1, 2, 3)),
+          )
           ..setLastModifiedSync(
             DateTime.now().subtract(const Duration(hours: 30)),
           );

@@ -3,24 +3,25 @@
 
 import 'dart:async' show unawaited;
 
-import 'package:material_ui/material_ui.dart';
-import 'package:m3e_core/m3e_core.dart';
 import 'package:flutter/services.dart';
+import 'package:m3e_core/m3e_core.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:nixietube/sys/updater.dart' show UpdateInfo;
+import 'package:nixietube/ui/app_shell_desktop.dart';
+import 'package:nixietube/ui/app_shell_mobile.dart';
+import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/navigation.dart';
+import 'package:nixietube/ui/screens/now_playing_screen.dart';
+import 'package:nixietube/ui/screens/onboarding_screen.dart';
+import 'package:nixietube/ui/theme.dart';
+import 'package:nixietube/ui/widgets/player_bar.dart';
+import 'package:nixietube/ui/widgets/playlist_dialog.dart';
 import 'package:provider/provider.dart';
-
-import 'app_state.dart';
-import 'app_shell_desktop.dart';
-import 'app_shell_mobile.dart';
-import 'widgets/player_bar.dart';
-import 'navigation.dart';
-import 'screens/now_playing_screen.dart';
-import 'screens/onboarding_screen.dart';
-import 'theme.dart';
-import 'widgets/playlist_dialog.dart';
-import '../sys/updater.dart' show UpdateInfo;
 
 /// Single-window shell with rail navigation and overlays.
 class AppShell extends StatefulWidget {
+  /// Builds the shell: the rail, the tab body and the overlays that sit over
+  /// both.
   const AppShell({super.key});
 
   @override
@@ -43,21 +44,25 @@ class _AppShellState extends State<AppShell> {
     final state = context.read<AppState>();
     if (state.lyricsFull) {
       state.collapseLyrics();
+
       return;
     }
     if (state.nowOpen) {
       state.closeNow();
+
       return;
     }
     if (state.screen == Screen.library && state.openedPlaylist != null) {
       state.closePlaylist();
+
       return;
     }
     final navigator = _navigatorKey.currentState;
     if (navigator != null && navigator.canPop()) {
       // maybePop, not pop: the page may consume it (a settings category
       // returns to the index instead of leaving Settings).
-      unawaited(navigator.maybePop());
+      navigator.maybePop();
+
       return;
     }
     unawaited(SystemNavigator.pop());
@@ -96,6 +101,7 @@ class _AppShellState extends State<AppShell> {
           const Positioned(left: 0, right: 0, bottom: 0, child: PlayerBar()),
       ],
     );
+
     return PopScope(
       // The shell owns the platform's back press, because the screens
       // below live in a nested navigator the system cannot address. It
@@ -116,6 +122,7 @@ class _AppShellState extends State<AppShell> {
             final state = context.read<AppState>();
             if (state.lyricsFull) {
               state.collapseLyrics();
+
               return KeyEventResult.handled;
             }
           }
@@ -127,10 +134,12 @@ class _AppShellState extends State<AppShell> {
               final state = context.read<AppState>();
               if (state.playerState.current != null) {
                 state.player.togglePlayPause();
+
                 return KeyEventResult.handled;
               }
             }
           }
+
           return KeyEventResult.ignored;
         },
         child: window,
@@ -152,6 +161,7 @@ bool _dismissKeyboard() {
   final focused = FocusManager.instance.primaryFocus;
   if (focused == null || !_isTextField(focused)) return false;
   focused.unfocus();
+
   return true;
 }
 
@@ -233,7 +243,7 @@ class _ScreenWithBanners extends StatelessWidget {
         // Banners overlay the content (never push the layout), stacked
         // so session + backend notes can show together. On phones they
         // start below the status bar.
-        Positioned(
+        const Positioned(
           top: 0,
           left: 0,
           right: 0,
@@ -241,7 +251,7 @@ class _ScreenWithBanners extends StatelessWidget {
             bottom: false,
             child: Column(
               mainAxisSize: MainAxisSize.min,
-              children: const [
+              children: [
                 _SessionBanner(),
                 _AudioBackendBanner(),
                 _UpdateBanner(),
@@ -265,6 +275,7 @@ class _NavBody extends StatelessWidget {
   Widget build(BuildContext context) {
     final pages = context.select<AppState, List<NavEntry>>((s) => s.navPages);
     final state = context.read<AppState>();
+
     return Navigator(
       key: navigatorKey,
       // A page-based route popped from outside the app (a system back
@@ -305,6 +316,7 @@ class _SessionBanner extends StatelessWidget {
       return const SizedBox.shrink();
     }
     final scheme = Theme.of(context).colorScheme;
+
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
@@ -320,7 +332,7 @@ class _SessionBanner extends StatelessWidget {
           Expanded(
             child: Text(
               'YouTube session expired — listening history '
-              'and likes won\'t sync.',
+              "and likes won't sync.",
               style: Theme.of(context).textTheme.bodyMedium
                   ?.copyWith(color: scheme.onErrorContainer),
             ),
@@ -339,7 +351,7 @@ class _SessionBanner extends StatelessWidget {
             iconSize: 20,
             visualDensity: VisualDensity.compact,
             tooltip: 'Dismiss',
-            onPressed: () => state.dismissSessionBanner(),
+            onPressed: state.dismissSessionBanner,
           ),
         ],
       ),
@@ -361,6 +373,7 @@ class _AudioBackendBanner extends StatelessWidget {
     );
     if (!unavailable) return const SizedBox.shrink();
     final scheme = Theme.of(context).colorScheme;
+
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
@@ -419,6 +432,7 @@ class _UpdateBanner extends StatelessWidget {
       return const SizedBox.shrink();
     }
     final scheme = Theme.of(context).colorScheme;
+
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
@@ -461,7 +475,7 @@ class _UpdateBanner extends StatelessWidget {
             iconSize: 20,
             visualDensity: VisualDensity.compact,
             tooltip: 'Dismiss',
-            onPressed: () => state.dismissUpdateBanner(),
+            onPressed: state.dismissUpdateBanner,
           ),
         ],
       ),
@@ -508,12 +522,6 @@ class _NowPlayingOverlayState extends State<_NowPlayingOverlay>
   }
 
   @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
     final open = context.select<AppState, bool>((s) => s.nowOpen);
     // Follow the reduced-motion setting: this selector joins the
@@ -539,6 +547,7 @@ class _NowPlayingOverlayState extends State<_NowPlayingOverlay>
       }
     }
     final parked = !open && _controller.status == AnimationStatus.dismissed;
+
     // Slide only, no fade: fading a fullscreen tree forces an offscreen
     // compositing layer for the whole transition, which is exactly the
     // raster work Impeller's OpenGL path is slowest at. A plain slide
@@ -553,6 +562,12 @@ class _NowPlayingOverlayState extends State<_NowPlayingOverlay>
         child: const RepaintBoundary(child: NowPlayingScreen()),
       ),
     );
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
   }
 }
 
@@ -570,11 +585,11 @@ class _DialogWatcherState extends State<_DialogWatcher> {
 
   @override
   Widget build(BuildContext context) {
-    final track = context.select<AppState, TrackRef?>(
-      (s) => s.playlistDialogTrack == null
-          ? null
-          : TrackRef(s.playlistDialogTrack!.videoId),
-    );
+    final track = context.select<AppState, TrackRef?>((s) {
+      final dialogTrack = s.playlistDialogTrack;
+
+      return dialogTrack == null ? null : TrackRef(dialogTrack.videoId);
+    });
     final id = track?.videoId;
     if (id != _shownFor) {
       _shownFor = id;
@@ -595,6 +610,7 @@ class _DialogWatcherState extends State<_DialogWatcher> {
         });
       }
     }
+
     return const SizedBox.shrink();
   }
 }
@@ -648,19 +664,24 @@ class _ErrorWatcherState extends State<_ErrorWatcher> {
         context.read<AppState>().clearTransientMessage();
       });
     }
+
     return const SizedBox.shrink();
   }
 }
 
 /// Stable identity wrapper so select() only fires on track change.
 class TrackRef {
+  /// Stands for the track `videoId` names, so two references only compare
+  /// equal when they point at the same track.
   TrackRef(this.videoId);
+
+  /// Id of the track this reference stands for.
   final String videoId;
+
+  @override
+  int get hashCode => videoId.hashCode;
 
   @override
   bool operator ==(Object other) =>
       other is TrackRef && other.videoId == videoId;
-
-  @override
-  int get hashCode => videoId.hashCode;
 }

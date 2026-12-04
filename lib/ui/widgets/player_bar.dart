@@ -7,17 +7,16 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/ui/a11y.dart';
+import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/theme.dart';
+import 'package:nixietube/ui/widgets/artwork_image.dart';
+import 'package:nixietube/ui/widgets/palette_backdrop.dart';
+import 'package:nixietube/ui/widgets/player_bar_mobile.dart';
+import 'package:nixietube/ui/widgets/player_dock.dart';
+import 'package:nixietube/ui/widgets/sleep_timer.dart';
 import 'package:provider/provider.dart';
-
-import '../../core/models/models.dart';
-import '../a11y.dart';
-import '../app_state.dart';
-import '../theme.dart';
-import 'artwork_image.dart';
-import 'player_bar_mobile.dart';
-import 'palette_backdrop.dart';
-import 'player_dock.dart';
-import 'sleep_timer.dart';
 
 /// Bottom player bar; tap the compact surface to expand Now Playing.
 ///
@@ -28,6 +27,8 @@ import 'sleep_timer.dart';
 /// Narrow windows delegate to [PlayerBarMobile], which sits above the
 /// mobile navigation bar.
 class PlayerBar extends StatefulWidget {
+  /// Creates the bar; [tappable] opens Now Playing when the bar is
+  /// pressed, and [alwaysCompact] forces the phone's narrow layout.
   const PlayerBar({
     super.key,
     this.tappable = true,
@@ -68,6 +69,7 @@ class _PlayerBarState extends State<PlayerBar> {
     void handleExpandOrCollapse() {
       if (lyricsFull) {
         state.collapseLyrics();
+
         return;
       }
       if (state.nowOpen) {
@@ -254,6 +256,10 @@ class _PlayerBarState extends State<PlayerBar> {
   }
 }
 
+/// Half of the 1px hairline: the centre of the stroke, which is where the
+/// border has to be drawn to land on the pixel instead of across two.
+const double _hairlineCentre = 0.5;
+
 /// Strokes a 1px hairline border along the top-left arc, top edge, and
 /// top-right arc without drawing an unwanted seam along the bottom edge.
 class _TopRoundedBorderPainter extends CustomPainter {
@@ -271,10 +277,13 @@ class _TopRoundedBorderPainter extends CustomPainter {
 
     final r = radius.clamp(0.0, size.width / 2);
     final path = Path()
-      ..moveTo(0.5, r)
-      ..arcToPoint(Offset(r, 0.5), radius: Radius.circular(r))
-      ..lineTo(size.width - r, 0.5)
-      ..arcToPoint(Offset(size.width - 0.5, r), radius: Radius.circular(r));
+      ..moveTo(_hairlineCentre, r)
+      ..arcToPoint(Offset(r, _hairlineCentre), radius: Radius.circular(r))
+      ..lineTo(size.width - r, _hairlineCentre)
+      ..arcToPoint(
+        Offset(size.width - _hairlineCentre, r),
+        radius: Radius.circular(r),
+      );
 
     canvas.drawPath(path, paint);
   }
@@ -300,11 +309,12 @@ class _CompactIdentity extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+
     return Align(
       alignment: Alignment.centerLeft,
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(cardRadius),
+        borderRadius: const BorderRadius.all(Radius.circular(cardRadius)),
         child: Padding(
           padding: const EdgeInsets.only(right: 10),
           child: Row(
@@ -313,7 +323,6 @@ class _CompactIdentity extends StatelessWidget {
               ArtworkImage(
                 track?.displayArtwork,
                 size: 46,
-                radius: cardRadius,
                 iconSize: 23,
                 // Same square art the lists show (already cached), so the bar
                 // never re-downloads.
@@ -386,17 +395,18 @@ class _FullscreenCluster extends StatelessWidget {
     final libraryAvailable = context.select<AppState, bool>(
       (s) => s.libraryAvailable,
     );
+    final currentTrack = track;
 
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
         SleepTimerButton(state: state),
-        if (signedIn && libraryAvailable && track != null) ...[
+        if (signedIn && libraryAvailable && currentTrack != null) ...[
           const SizedBox(width: 6),
           IconButton(
             icon: const Icon(Icons.playlist_add_rounded, size: 22),
             tooltip: 'Add to playlist',
-            onPressed: () => unawaited(state.openPlaylistDialog(track!)),
+            onPressed: () => unawaited(state.openPlaylistDialog(currentTrack)),
           ),
         ],
       ],
@@ -407,11 +417,14 @@ class _FullscreenCluster extends StatelessWidget {
 /// Wears the cover's accent while the player is open, and lerps back to the
 /// theme's own accent when it closes.
 ///
-/// The scheme is animated as a whole ([ColorScheme.lerp]) rather than switched,
-/// so every role the dock paints with — the filled play button, the thumbs'
-/// tint, the tonal chevron — moves together, in step with the Now Playing
-/// slide. High contrast skips it: separation must not depend on artwork
-/// luminance, the same rule the page's own [CoverAccent] follows.
+/// The scheme is animated as a whole rather than switched, so every role the
+/// dock paints with — the filled play button, the thumbs' tint, the tonal
+/// chevron — moves together, in step with the Now Playing slide. [SchemeFade]
+/// lands it in a handful of steps instead of one per frame: the dock holds
+/// every transport control, and a new scheme per frame rebuilt all of them
+/// twenty-five times over the open. High contrast skips it: separation must
+/// not depend on artwork luminance, the same rule the page's own
+/// [CoverAccent] follows.
 class _BarAccent extends StatelessWidget {
   const _BarAccent({required this.active, required this.child});
 
@@ -429,24 +442,11 @@ class _BarAccent extends StatelessWidget {
         ? coverAccent(palette)
         : null;
     final target = accent == null ? base : coverAccentScheme(base, accent);
-    return TweenAnimationBuilder<ColorScheme>(
+
+    return SchemeFade(
+      scheme: target,
       duration: motionDuration(context, AppState.nowPlayingTransition),
-      tween: _SchemeTween(target),
-      builder: (context, scheme, child) => Theme(
-        data: theme.copyWith(colorScheme: scheme),
-        child: child!,
-      ),
       child: child,
     );
   }
-}
-
-/// Animates between colour schemes with [ColorScheme.lerp].
-class _SchemeTween extends Tween<ColorScheme> {
-  _SchemeTween(this.target) : super(begin: target, end: target);
-
-  final ColorScheme target;
-
-  @override
-  ColorScheme lerp(double t) => ColorScheme.lerp(begin!, end!, t);
 }

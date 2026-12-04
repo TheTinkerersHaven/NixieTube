@@ -101,7 +101,7 @@ void main() {
       );
       expect(
         BrowserCookies.hasSignedInSession([
-          cookie('SAPISID', '', '.youtube.com'),
+          cookie('SAPISID', ''),
         ]),
         isFalse,
       );

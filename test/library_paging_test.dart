@@ -14,6 +14,12 @@ import 'package:nixietube/core/innertube/inner_tube.dart';
 
 import 'mock_dio.dart';
 
+/// The song count the scripted playlist header reports.
+const _reportedSongCount = 524;
+
+/// The length a row's `3:28` fixed column parses to, in seconds.
+const _timedRowDurationSec = 208;
+
 /// One shelf row: a titled track, optionally with the like timestamp
 /// the liked-music playlist carries.
 Map<String, dynamic> _row(
@@ -75,6 +81,7 @@ Map<String, dynamic> _shelfPage(
       },
     });
   }
+
   return {
     'contents': {
       'singleColumnBrowseResultsRenderer': {
@@ -121,6 +128,7 @@ Map<String, dynamic> _likedPage(
       },
     });
   }
+
   return <String, dynamic>{
     'contents': <String, dynamic>{
       'twoColumnBrowseResultsRenderer': <String, dynamic>{
@@ -187,6 +195,7 @@ Map<String, dynamic> _playlistPage(
           },
         };
   }
+
   return page;
 }
 
@@ -220,12 +229,13 @@ class _LikedServer {
     if (continuation == 'tok1') {
       return (200, jsonEncode(_likedPage(nextPage, null)));
     }
+
     return (200, jsonEncode(_playlistPage(const [], songCount: songCount)));
   }
 }
 
 void main() {
-  final auth = const AuthSession(
+  const auth = AuthSession(
     cookie: 'SID=x; SAPISID=y',
     sapisidHash: '1_abc',
   );
@@ -285,6 +295,7 @@ void main() {
           return (200, jsonEncode(_likedPage([('a', 'Newest', 300)], null)));
         }
         expect(body['browseId'], 'VLLM');
+
         return (200, jsonEncode(_playlistPage([('x', 'x', 1)])));
       });
       final tube = InnerTube(auth: auth, dio: client);
@@ -297,7 +308,7 @@ void main() {
     test('reports the playlist count from its header', () async {
       final server = _LikedServer(
         playlist: [('a', 'Playlist song', 200)],
-        songCount: 524,
+        songCount: _reportedSongCount,
       );
       final client = mockDio(
         (options) async => server.handle(options.data as String),
@@ -308,7 +319,7 @@ void main() {
       expect(liked.map((t) => t.title).toList(), ['Playlist song']);
       // The playlist header counts every entry, the shelf renders
       // fewer — the app reports the playlist's own count.
-      expect(tube.likedCount, 524);
+      expect(tube.likedCount, _reportedSongCount);
       tube.close();
     });
 
@@ -368,12 +379,13 @@ void main() {
             }),
           );
         }
+
         return (200, jsonEncode(_playlistPage(const [])));
       });
       final tube = InnerTube(auth: auth, dio: client);
 
       final liked = await tube.likedVideos(max: 1);
-      expect(liked.single.durationSec, 208);
+      expect(liked.single.durationSec, _timedRowDurationSec);
       tube.close();
     });
   });
@@ -386,9 +398,11 @@ void main() {
         final body = jsonDecode(options.data as String) as Map<String, dynamic>;
         if (body.containsKey('continuation')) {
           expect(body['continuation'], 'tok1');
+
           return (200, jsonEncode(_appendedPage(['c', 'd'], idPrefix: 'w')));
         }
         expect(body['browseId'], 'VLPLtest');
+
         return (200, jsonEncode(_shelfPage(['a', 'b'], 'tok1')));
       });
       final tube = InnerTube(auth: auth, dio: client);
@@ -405,6 +419,7 @@ void main() {
       var calls = 0;
       final client = mockDio((options) async {
         calls++;
+
         return (
           200,
           jsonEncode(_shelfPage(['a', 'b'], null, sectionToken: 'other-shelf')),

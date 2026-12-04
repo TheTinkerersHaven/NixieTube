@@ -5,13 +5,8 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-
-import 'fakes.dart';
-
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:provider/provider.dart';
-
 import 'package:nixietube/core/artwork/artwork_store.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/player/player_controller.dart';
@@ -22,6 +17,17 @@ import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/screens/settings_screen.dart';
 import 'package:nixietube/ui/theme.dart';
+import 'package:provider/provider.dart';
+
+import 'fakes.dart';
+
+/// How far one scroll step moves the settings list: enough to bring the next
+/// card into the test window.
+const double _scrollDeltaPx = 250.0;
+
+/// The blue swatch the tests pick, as the ARGB value the config stores. The
+/// widget keys spell the same colour as `ff2196f3`.
+const _blueSwatchArgb = 0xff2196f3;
 
 /// Boots the real [AppState] with temp dirs and a fake engine,
 /// then pumps the settings screen with the same providers the
@@ -73,13 +79,14 @@ Future<({AppState state, String configPath})> _pumpSettings(
   );
   await tester.pump();
   await openSettingsCategory(tester, 'Appearance');
+
   return (state: state, configPath: '${dir.path}/config.properties');
 }
 
 Future<void> _scrollTo(WidgetTester tester, Finder finder) async {
   await tester.scrollUntilVisible(
     finder,
-    250,
+    _scrollDeltaPx,
     scrollable: find.byType(Scrollable).first,
   );
   await tester.pumpAndSettle();
@@ -113,8 +120,11 @@ void main() {
     await _scrollTo(tester, seedBlue);
     await tester.tap(seedBlue);
     await tester.pumpAndSettle();
-    expect(state.config.themeSeedColor, 0xff2196f3);
-    expect(SysConfig(configPath: configPath).themeSeedColor, 0xff2196f3);
+    expect(state.config.themeSeedColor, _blueSwatchArgb);
+    expect(
+      SysConfig(configPath: configPath).themeSeedColor,
+      _blueSwatchArgb,
+    );
   });
 
   testWidgets('manual overrides apply per role and reset to Auto', (
@@ -128,7 +138,7 @@ void main() {
     await _scrollTo(tester, primaryBlue);
     await tester.tap(primaryBlue);
     await tester.pumpAndSettle();
-    expect(state.config.themePrimaryOverride, 0xff2196f3);
+    expect(state.config.themePrimaryOverride, _blueSwatchArgb);
     // Untouched roles stay on Auto.
     expect(state.config.themeSecondaryOverride, isNull);
 

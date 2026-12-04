@@ -7,33 +7,60 @@ import 'package:material_ui/material_ui.dart';
 
 import 'package:nixietube/ui/screens/now_playing_screen.dart';
 
+/// The extent of a list long enough to scroll at both ends.
+const double _listExtentPx = 800.0;
+
+/// Halfway into the fade band: the top edge is half faded there.
+const double _halfFadeOffsetPx = 14.0;
+
+/// Well past the fade band: the top edge is fully gone.
+const double _pastFadeOffsetPx = 200.0;
+
+/// Alpha at or below which an edge reads as fully faded.
+const double _fadedAlpha = 0.01;
+
+/// The alpha expected halfway through the fade band.
+const double _halfFadedAlpha = 0.5;
+
+/// How far from [_halfFadedAlpha] the halfway alpha may land.
+const double _alphaTolerance = 0.02;
+
 void main() {
   group('lyricsEdgeMask', () {
     test('the start of a song is not faded at the top', () {
-      final mask = lyricsEdgeMask(offset: 0, maxScrollExtent: 800);
+      final mask = lyricsEdgeMask(offset: 0, maxScrollExtent: _listExtentPx);
 
       // Opaque at the top: nothing is scrolled past it, so nothing is
       // hidden behind the fade.
       expect(mask.colors.first, Colors.black);
       // The bottom still fades: the rest of the song is below the fold.
-      expect(mask.colors.last.a, lessThan(0.01));
+      expect(mask.colors.last.a, lessThan(_fadedAlpha));
     });
 
     test('scrolling brings the top fade in', () {
-      final partial = lyricsEdgeMask(offset: 14, maxScrollExtent: 800);
-      final full = lyricsEdgeMask(offset: 200, maxScrollExtent: 800);
+      final partial = lyricsEdgeMask(
+        offset: _halfFadeOffsetPx,
+        maxScrollExtent: _listExtentPx,
+      );
+      final full = lyricsEdgeMask(
+        offset: _pastFadeOffsetPx,
+        maxScrollExtent: _listExtentPx,
+      );
 
       // Halfway through the fade band the edge is half transparent...
-      expect(partial.colors.first.a, closeTo(0.5, 0.02));
+      expect(partial.colors.first.a, closeTo(_halfFadedAlpha, _alphaTolerance));
       // ...and fully transparent once the list is well past it.
-      expect(full.colors.first.a, lessThan(0.01));
+      expect(full.colors.first.a, lessThan(_fadedAlpha));
     });
 
     test('the end of the list is not faded at the bottom', () {
-      final atEnd = lyricsEdgeMask(offset: 800, maxScrollExtent: 800);
+      final atEnd = lyricsEdgeMask(
+        offset: _listExtentPx,
+        maxScrollExtent: _listExtentPx,
+      );
 
       expect(atEnd.colors.last, Colors.black);
-      expect(atEnd.colors.first.a, lessThan(0.01));
+      expect(atEnd.colors.first.a, lessThan(_fadedAlpha));
     });
 
     test('a list too short to scroll is not faded at either end', () {

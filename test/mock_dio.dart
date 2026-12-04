@@ -26,5 +26,6 @@ Dio mockDio(Future<(int, Object)> Function(RequestOptions options) onRequest) {
       },
     ),
   );
+
   return dio;
 }

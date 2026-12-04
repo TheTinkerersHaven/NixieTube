@@ -4,27 +4,21 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:m3e_core/m3e_core.dart';
-
-import 'fakes.dart';
-
 import 'package:material_ui/material_ui.dart';
-import 'package:silky_scroll/silky_scroll.dart';
-
 import 'package:nixietube/core/artwork/artwork_store.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/innertube/stream_resolver.dart'
     show ResolvedStream;
+import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/core/player/player_controller.dart';
 import 'package:nixietube/main.dart';
 import 'package:nixietube/sys/discord.dart';
 import 'package:nixietube/sys/lastfm.dart';
 import 'package:nixietube/sys/mpris.dart';
 import 'package:nixietube/sys/sys_config.dart';
-import 'package:nixietube/ui/app_state.dart';
-
-import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/ui/app_shell_desktop.dart';
 import 'package:nixietube/ui/app_shell_mobile.dart';
+import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/screens/detail_screen.dart';
 import 'package:nixietube/ui/screens/now_playing_desktop.dart';
 import 'package:nixietube/ui/screens/now_playing_mobile.dart';
@@ -35,6 +29,18 @@ import 'package:nixietube/ui/widgets/album_panel_desktop.dart';
 import 'package:nixietube/ui/widgets/album_panel_mobile.dart';
 import 'package:nixietube/ui/widgets/player_bar_mobile.dart';
 import 'package:provider/provider.dart';
+import 'package:silky_scroll/silky_scroll.dart';
+
+import 'fakes.dart';
+
+/// Layout fixtures: the sort control is a compact 32dp pill on the right of
+/// the header, the hero's cover is a 120dp square rounded to 12dp, and the
+/// artist hero's back button clears a 24dp status bar.
+const _sortChipHeight = 32;
+const _rightEdgePx = 300;
+const _heroArtSize = 120;
+const _heroArtRadius = 12;
+const _statusBarHeight = 24;
 
 void main() {
   testWidgets(
@@ -163,8 +169,8 @@ void main() {
     final trigger = tester.getRect(
       find.byWidgetPredicate((w) => w is M3EPopupMenuButton<int>),
     );
-    expect(trigger.height, closeTo(32, 1));
-    expect(trigger.right, greaterThan(300));
+    expect(trigger.height, closeTo(_sortChipHeight, 1));
+    expect(trigger.right, greaterThan(_rightEdgePx));
     await tester.tap(find.text('Sort: Default'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Title'));
@@ -229,19 +235,23 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         find.byWidgetPredicate(
-          (w) => w is PlaylistArt && w.size == 120 && w.radius == 12,
+          (w) =>
+              w is PlaylistArt &&
+              w.size == _heroArtSize &&
+              w.radius == _heroArtRadius,
         ),
         findsOneWidget,
       );
       expect(
-        find.byWidgetPredicate(
-          (w) =>
-              w is Container &&
-              w.decoration is BoxDecoration &&
-              (w.decoration as BoxDecoration).borderRadius ==
-                  BorderRadius.circular(20) &&
-              (w.decoration as BoxDecoration).border != null,
-        ),
+        find.byWidgetPredicate((w) {
+          if (w is! Container) return false;
+          final decoration = w.decoration;
+
+          return decoration is BoxDecoration &&
+              decoration.borderRadius ==
+                  const BorderRadius.all(Radius.circular(20)) &&
+              decoration.border != null;
+        }),
         findsOneWidget,
       );
       expect(find.text('My Playlist'), findsOneWidget);
@@ -387,7 +397,7 @@ void main() {
       // frame later; then the page dissolves over its cross-fade.
       await tester.pump();
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 250));
+      await tester.pump(const Duration(milliseconds: 300));
       await tester.pump();
       expect(find.text('Settings'), findsOneWidget);
       expect(find.text('Account'), findsOneWidget);
@@ -543,6 +553,6 @@ void main() {
     // The artist hero spans the status bar, so its back button has to be
     // pushed below it explicitly.
     final back = tester.getRect(find.byTooltip('Back'));
-    expect(back.top, greaterThanOrEqualTo(24));
+    expect(back.top, greaterThanOrEqualTo(_statusBarHeight));
   });
 }

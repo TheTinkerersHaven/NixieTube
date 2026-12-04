@@ -10,9 +10,9 @@
 // `rating`, like/dislike counts) are never touched here; callers that
 // need to update them do so explicitly.
 
-import '../models/models.dart';
-import 'metadata.dart'
+import 'package:nixietube/core/innertube/metadata.dart'
     show canonical, hasGenericReleaseArtist, preferredTrackTitle;
+import 'package:nixietube/core/models/models.dart';
 
 /// How much of the incoming artists replace the current credit.
 enum ArtistMerge {
@@ -67,6 +67,8 @@ enum ThumbnailMerge {
 
 /// Options for [mergeTrack].
 class TrackMerge {
+  /// Builds a policy; each field picks how one part of the incoming track
+  /// is folded into the current one.
   const TrackMerge({
     this.artists = ArtistMerge.panel,
     this.album = AlbumMerge.preferred,
@@ -76,9 +78,16 @@ class TrackMerge {
     this.explicit = true,
   });
 
+  /// How the incoming artist credit replaces the current one.
   final ArtistMerge artists;
+
+  /// How the incoming album reference combines with the current one.
   final AlbumMerge album;
+
+  /// How the incoming title combines with the current one.
   final TitleMerge title;
+
+  /// How the incoming thumbnails combine with the current ones.
   final ThumbnailMerge thumbnails;
 
   /// Fill a missing duration from the incoming track (a known catalog
@@ -130,6 +139,7 @@ Track mergeTrack(
       explicit == current.explicit) {
     return current;
   }
+
   return current.copyWith(
     title: title,
     artists: artists,
@@ -151,6 +161,7 @@ List<ArtistRef> _mergeArtists(
     ArtistMerge.thin => _thinReplacesArtists(current, incoming),
     ArtistMerge.fillMissing => current.artists.isEmpty,
   };
+
   return replace ? List.of(incoming) : current.artists;
 }
 
@@ -169,14 +180,15 @@ bool _panelReplacesArtists(Track current, List<ArtistRef> incoming) {
   );
   final addsIdentity = incoming.any((incomingArtist) {
     final key = canonical(incomingArtist.name);
+
     return current.artists.any(
       (existing) =>
           canonical(existing.name) == key &&
-          (existing.browseId == null || existing.browseId!.isEmpty) &&
-          incomingArtist.browseId != null &&
-          incomingArtist.browseId!.isNotEmpty,
+          (existing.browseId?.isEmpty ?? true) &&
+          (incomingArtist.browseId?.isNotEmpty ?? false),
     );
   });
+
   return replaceGeneric ||
       incoming.length > current.artists.length ||
       addsArtist ||
@@ -195,10 +207,12 @@ bool _thinReplacesArtists(Track current, List<ArtistRef> incoming) {
   if (incoming.length == 1 && current.artists.length == 1) {
     final cur = current.artists.single;
     final inc = incoming.single;
+
     return (cur.browseId ?? '').isEmpty &&
         (inc.browseId ?? '').isNotEmpty &&
         canonical(cur.name) == canonical(inc.name);
   }
+
   return false;
 }
 
@@ -222,6 +236,7 @@ AlbumRef? _fillMissingAlbum(AlbumRef? current, AlbumRef? incoming) {
       year: incoming.year,
     );
   }
+
   return current;
 }
 
@@ -236,7 +251,7 @@ AlbumRef? _preferredAlbum(Track current, Track incoming) {
   final artists = [...current.artists, ...incoming.artists];
   final currentIsUnlinkedArtist =
       cur != null &&
-      (cur.browseId == null || cur.browseId!.isEmpty) &&
+      (cur.browseId?.isEmpty ?? true) &&
       cur.kind == null &&
       artists.any((artist) => canonical(artist.name) == canonical(cur.name));
 
@@ -251,9 +266,8 @@ AlbumRef? _preferredAlbum(Track current, Track incoming) {
     merged = inc;
   } else if (currentIsUnlinkedArtist) {
     merged = inc;
-  } else if ((cur.browseId == null || cur.browseId!.isEmpty) &&
-      inc.browseId != null &&
-      inc.browseId!.isNotEmpty) {
+  } else if ((cur.browseId?.isEmpty ?? true) &&
+      (inc.browseId?.isNotEmpty ?? false)) {
     merged = inc;
   } else if (cur.kind == null && inc.kind != null) {
     // Take the incoming kind/name/id but keep the current year; the
@@ -282,6 +296,7 @@ AlbumRef? _preferredAlbum(Track current, Track incoming) {
       year: inc.year,
     );
   }
+
   return merged;
 }
 

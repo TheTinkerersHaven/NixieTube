@@ -9,11 +9,21 @@ import 'package:nixietube/core/innertube/player_presolver.dart';
 
 import 'mock_dio.dart';
 
+/// Filler lines in the artifact, so it is big enough to be worth keeping on
+/// disk and trimming.
+const _artifactFillerLines = 400;
+
+/// One character past the longest player id the client accepts.
+const _overlongPlayerIdLength = 65;
+
+/// Artifacts fetched by the trim test: two more than the four kept.
+const _fetchedArtifacts = 6;
+
 /// A minimal stand-in for what `tool/ejs_presolve.js` publishes: player
 /// code that fills `_result` with the two entry points.
 String _artifact(String marker) =>
     'if (typeof globalThis.XMLHttpRequest === "undefined") {}\n'
-    '${'var a = 1;\n' * 400}'
+    '${'var a = 1;\n' * _artifactFillerLines}'
     '_result.n = n;\n_result.sig = sig;\n// $marker';
 
 void main() {
@@ -33,6 +43,7 @@ void main() {
       var requests = 0;
       final dio = mockDio((options) async {
         requests++;
+
         return (200, _artifact(options.uri.pathSegments.last));
       });
       final players = PresolvedPlayers(dio: dio, dir: dir.path);
@@ -59,6 +70,7 @@ void main() {
     final requested = <Uri>[];
     final dio = mockDio((options) async {
       requested.add(options.uri);
+
       return (200, _artifact('b485e332'));
     });
     await PresolvedPlayers(dio: dio, dir: dir.path).fetch('b485e332');
@@ -102,11 +114,18 @@ void main() {
     var requests = 0;
     final dio = mockDio((options) async {
       requests++;
+
       return (200, _artifact('x'));
     });
     final players = PresolvedPlayers(dio: dio, dir: dir.path);
 
-    for (final id in ['', '../etc', 'a/b', 'x' * 65, 'has space']) {
+    for (final id in [
+      '',
+      '../etc',
+      'a/b',
+      'x' * _overlongPlayerIdLength,
+      'has space',
+    ]) {
       expect(await players.fetch(id), isNull, reason: id);
     }
     expect(requests, 0);
@@ -116,7 +135,7 @@ void main() {
     final dio = mockDio((options) async => (200, _artifact('x')));
     final players = PresolvedPlayers(dio: dio, dir: dir.path);
 
-    for (var i = 0; i < 6; i++) {
+    for (var i = 0; i < _fetchedArtifacts; i++) {
       await players.fetch('version$i');
       // Distinct modification times, so the trim is deterministic.
       await Future<void>.delayed(const Duration(milliseconds: 5));
@@ -135,6 +154,7 @@ void main() {
     final players = PresolvedPlayers(
       dio: mockDio((options) async {
         requested.add(options.uri.pathSegments.last);
+
         return (200, _artifact(options.uri.pathSegments.last));
       }),
       dir: dir.path,

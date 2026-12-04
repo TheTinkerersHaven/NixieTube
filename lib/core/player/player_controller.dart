@@ -11,15 +11,34 @@ import 'dart:io' show Directory, File;
 import 'dart:isolate';
 import 'dart:math' show Random, pow;
 
-import '../innertube/inner_tube.dart';
-import '../innertube/stream_resolver.dart';
-import '../innertube/track_merge.dart';
-import '../models/models.dart';
-import '../models/stream_quality.dart';
-import '../../sys/atomic_io.dart';
-import '../../sys/paths.dart';
-import 'player_engine.dart';
-import 'player_state.dart';
+import 'package:nixietube/core/innertube/inner_tube.dart';
+import 'package:nixietube/core/innertube/stream_resolver.dart';
+import 'package:nixietube/core/innertube/track_merge.dart';
+import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/core/models/stream_quality.dart';
+import 'package:nixietube/core/player/player_engine.dart';
+import 'package:nixietube/core/player/player_state.dart';
+import 'package:nixietube/sys/atomic_io.dart';
+import 'package:nixietube/sys/paths.dart';
+
+/// Volume the player starts at, as a percentage of the maximum, when the
+/// saved record carries none.
+const _defaultVolume = 80;
+
+/// The decibel scale's base and the divisor under it: an amplitude change of
+/// `db` is `10^(db/20)`.
+const _decibelBase = 10;
+const _decibelDivisor = 20;
+
+/// How far loudness normalisation may move a track, in dB, in either
+/// direction. Past this a cut would bury a very loud master, and a boost
+/// would drive a very quiet one into its own peaks — nothing in this stack
+/// limits those, so the correction stops here.
+const _maxNormalizationGainDb = 12.0;
+
+/// Shift that puts the clamp ceiling out of reach: 2^62 ms is longer than
+/// any track, so only a real catalog duration can win the clamp.
+const _unboundedCeilingShift = 62;
 
 /// Mid-stream resume attempts before surfacing the error.
 const maxStreamRetries = 2;
@@ -91,44 +110,174 @@ const freshPositionThresholdMs = 1500;
 /// eventually instead of pinning the slider at 0 forever.
 const freshPositionTimeout = Duration(seconds: 6);
 
-/// Serializable snapshot of queue/index/position persisted across restarts.
+/// Serializable queue, persisted across restarts.
+///
+/// The position lives beside it in a [SessionCursor]: the queue is immutable
+/// while playback advances, so rewriting it on the save clock was the whole
+/// cost of the old single-file save — megabytes encoded inside a worker and
+/// copied to it, four times a minute, for a position that had moved.
 class SessionData {
-  const SessionData({
-    this.version = 1,
-    this.queue = const [],
+  /// Builds a queue record, stamped with `version` so a saved file can be read
+  /// back by a later shape.
+  const SessionData({this.version = 1, this.queue = const []});
+
+  /// Reads the record back, falling back to an empty queue for anything a
+  /// damaged file leaves out.
+  factory SessionData.fromJson(Map<String, dynamic> json) => SessionData(
+    version: (json['version'] as num?)?.toInt() ?? 1,
+    queue: ((json['queue'] as List?) ?? [])
+        .whereType<Map<dynamic, dynamic>>()
+        .map((e) => Track.fromJson(e.map((k, v) => MapEntry(k.toString(), v))))
+        .toList(),
+  );
+
+  /// Shape of the saved record: bumped when the fields below change meaning.
+  final int version;
+
+  /// The queue in play order, empty when nothing was saved.
+  final List<Track> queue;
+
+  /// Encodes the record for the queue file.
+  Map<String, dynamic> toJson() => {
+    'version': version,
+    'queue': queue.map((t) => t.toJson()).toList(),
+  };
+}
+
+/// Where the saved queue was left: its track, the position in it and the
+/// volume. Tens of bytes, so it is rewritten freely.
+///
+/// The track is named by id, not only by index. The queue file is written on
+/// its own schedule, so a crash can leave the two disagreeing, and an id the
+/// queue no longer holds is a straight answer — start at the top — where a
+/// stale index would silently point at a different record.
+class SessionCursor {
+  /// Records where playback was left; the defaults describe a session that
+  /// never got past the top of the queue.
+  const SessionCursor({
+    this.version = 2,
+    this.videoId = '',
     this.index = -1,
     this.positionMs = 0,
     this.volume = 80,
   });
 
+  /// Reads the record back, defaulting every field a damaged file leaves out.
+  factory SessionCursor.fromJson(Map<String, dynamic> json) => SessionCursor(
+    version: (json['version'] as num?)?.toInt() ?? 1,
+    videoId: (json['videoId'] as String?) ?? '',
+    index: (json['index'] as num?)?.toInt() ?? -1,
+    positionMs: (json['positionMs'] as num?)?.toInt() ?? 0,
+    volume: (json['volume'] as num?)?.toInt() ?? _defaultVolume,
+  );
+
+  /// The cursor carried by a pre-split session file, whose record held the
+  /// queue and the position together.
+  factory SessionCursor.fromLegacy(Map<String, dynamic> json) {
+    final queue = SessionData.fromJson(json).queue;
+    final index = (json['index'] as num?)?.toInt() ?? -1;
+
+    return SessionCursor(
+      videoId: index >= 0 && index < queue.length ? queue[index].videoId : '',
+      index: index,
+      positionMs: (json['positionMs'] as num?)?.toInt() ?? 0,
+      volume: (json['volume'] as num?)?.toInt() ?? _defaultVolume,
+    );
+  }
+
+  /// Shape of the saved record: bumped when the fields below change meaning.
   final int version;
-  final List<Track> queue;
+
+  /// Id of the track that was playing, empty when none was.
+  final String videoId;
+
+  /// Its place in the saved queue, or -1 when it is not there.
   final int index;
+
+  /// How far into the track playback was, in milliseconds.
   final int positionMs;
+
+  /// Player volume as a percentage of the maximum, 0 to 100.
   final int volume;
 
+  /// Encodes the record for the cursor file.
   Map<String, dynamic> toJson() => {
     'version': version,
-    'queue': queue.map((t) => t.toJson()).toList(),
+    'videoId': videoId,
     'index': index,
     'positionMs': positionMs,
     'volume': volume,
   };
+}
 
-  factory SessionData.fromJson(Map<String, dynamic> json) => SessionData(
-    version: (json['version'] as num?)?.toInt() ?? 1,
-    queue: ((json['queue'] as List?) ?? [])
-        .whereType<Map>()
-        .map((e) => Track.fromJson(e.map((k, v) => MapEntry(k.toString(), v))))
-        .toList(),
-    index: (json['index'] as num?)?.toInt() ?? -1,
-    positionMs: (json['positionMs'] as num?)?.toInt() ?? 0,
-    volume: (json['volume'] as num?)?.toInt() ?? 80,
-  );
+/// Reads a saved session from disk: the queue, and where it was left.
+///
+/// Runs on a worker isolate, so it is top-level and takes paths rather than
+/// reaching into the controller. A cursor that still carries a `queue` is a
+/// pre-split session file, so it is read as both halves; the next save
+/// rewrites the pair in the current shape.
+({List<Track> queue, SessionCursor cursor})? readSavedSession(
+  String queuePath,
+  String cursorPath,
+) {
+  try {
+    Map<String, dynamic>? read(String path) {
+      final file = File(path);
+      if (!file.existsSync()) return null;
+      final decoded = jsonDecode(file.readAsStringSync());
+
+      return decoded is Map ? decoded.cast<String, dynamic>() : null;
+    }
+
+    final cursorJson = read(cursorPath);
+    final legacy = cursorJson != null && cursorJson['queue'] is List;
+    final queueJson = legacy ? cursorJson : read(queuePath);
+    if (queueJson == null) return null;
+    final queue = SessionData.fromJson(queueJson).queue;
+
+    return (
+      queue: queue,
+      cursor: legacy
+          ? SessionCursor.fromLegacy(cursorJson)
+          : SessionCursor.fromJson(cursorJson ?? const {}),
+    );
+  } on Object catch (_) {
+    return null;
+  }
+}
+
+/// Writes a saved session: the queue when it changed, always the cursor.
+///
+/// Top-level rather than a closure written inside the save chain, because a
+/// closure carries its enclosing frame: the chain's frame holds the future it
+/// is running for, and an isolate refuses to copy one. From here the message
+/// is the queue and nothing else.
+Future<void> writeSavedSession({
+  required ({String path, List<Track> queue})? queue,
+  required String cursorPath,
+  required Map<String, dynamic> cursor,
+}) async {
+  if (queue != null) {
+    // Expanding a queue to JSON maps is the expensive half, and it belongs in
+    // the worker: a 5000-track playlist is tens of thousands of maps.
+    final payload = queue;
+    await Isolate.run(
+      () => writeAtomicSync(
+        payload.path,
+        jsonEncode(SessionData(queue: payload.queue).toJson()),
+      ),
+    );
+  }
+  // Tens of bytes: cheaper to write here than to hand a worker a closure and
+  // wait a millisecond for the spawn.
+  writeAtomicSync(cursorPath, jsonEncode(cursor));
 }
 
 /// Owns the playback queue and exposes it as a [PlayerState] stream.
 class PlayerController implements PlayerEngineListener {
+  /// Takes the engine it drives and the catalogue it resolves streams
+  /// through; the remaining arguments are the seams a test or the app fills
+  /// in, and each falls back to the real thing when left null.
   PlayerController({
     required PlayerEngine engine,
     required InnerTube tube,
@@ -170,6 +319,18 @@ class PlayerController implements PlayerEngineListener {
     _applyGain();
     _engine.addListener(this);
   }
+
+  /// Per-attempt ceiling for engine opens (see [playOpenTimeout]).
+  /// Injectable for tests; production always uses the default.
+  final Duration playTimeout;
+
+  /// Set by the startup probe when the native audio backend cannot be
+  /// used (missing mpv/libmpv). Every start path then fails instantly
+  /// with guidance instead of spinning until [playTimeout].
+  bool backendUnavailable = false;
+
+  /// User-facing explanation for [backendUnavailable].
+  String backendUnavailableReason = '';
 
   late PlayerEngine _engine;
   late final InnerTube _tube;
@@ -228,18 +389,6 @@ class PlayerController implements PlayerEngineListener {
   late final Random _random;
   late final String? _configDirPath;
 
-  /// Per-attempt ceiling for engine opens (see [playOpenTimeout]).
-  /// Injectable for tests; production always uses the default.
-  final Duration playTimeout;
-
-  /// Set by the startup probe when the native audio backend cannot be
-  /// used (missing mpv/libmpv). Every start path then fails instantly
-  /// with guidance instead of spinning until [playTimeout].
-  bool backendUnavailable = false;
-
-  /// User-facing explanation for [backendUnavailable].
-  String backendUnavailableReason = '';
-
   PlayerState _state = const PlayerState();
   final _states = StreamController<PlayerState>.broadcast(sync: true);
 
@@ -248,50 +397,6 @@ class PlayerController implements PlayerEngineListener {
   /// `_update` — via `updateTrackRatings` — while we are firing, which
   // would re-enter the broadcast controller and throw.
   bool _firing = false;
-
-  /// Current snapshot (mirrors `state.value`).
-  PlayerState get state => _state;
-
-  /// Snapshot stream (mirrors the `state` StateFlow).
-  Stream<PlayerState> get states => _states.stream;
-
-  void _update(PlayerState value) {
-    if (value.current?.videoId != _state.current?.videoId) {
-      // Only a move into a real track has a tail to hide. Going through the
-      // empty state between two songs would otherwise overwrite the floor
-      // with 0.
-      if (value.current != null) {
-        _stalePositionFloorMs = _state.positionMs;
-        _staleTailReads = staleTailHideReads;
-      }
-      value = value.copyWith(trackEpoch: _state.trackEpoch + 1);
-    }
-    final previous = _state;
-    _state = value;
-    if (value.volume != previous.volume ||
-        value.quality?.loudnessDb != previous.quality?.loudnessDb) {
-      _applyGain();
-    }
-    if (_states.isClosed) return;
-    if (_firing) {
-      // A listener synchronously re-entered _update while we were already
-      // delivering an event. Defer the broadcast to a microtask so we never
-      // re-enter the controller while it is firing.
-      scheduleMicrotask(_flushStates);
-      return;
-    }
-    _firing = true;
-    try {
-      _states.add(value);
-    } finally {
-      _firing = false;
-    }
-  }
-
-  /// Re-broadcasts the latest snapshot after a re-entrant _update.
-  void _flushStates() {
-    if (!_states.isClosed) _states.add(_state);
-  }
 
   Timer? _ticker;
 
@@ -305,8 +410,10 @@ class PlayerController implements PlayerEngineListener {
   /// Serializes background session saves so they land on disk in order.
   Future<void> _saveChain = Future.value();
 
-  /// Waits for pending session saves to land (e.g. before app exit).
-  Future<void> flushSession() => _saveChain;
+  /// The queue list last handed to the queue file. A skip, a tick or a
+  /// rating replaces the state *around* the list, so identity is the whole
+  /// test for "the queue changed".
+  List<Track>? _savedQueue;
 
   // Video id the engine actually has loaded. A restored session sets player
   // state without touching the engine, so resume must detect the mismatch
@@ -398,6 +505,53 @@ class PlayerController implements PlayerEngineListener {
 
   bool _disposed = false;
 
+  /// One-shot sleep timer future; null unless a duration timer is
+  /// armed. End-of-track/queue modes need no timer — they hook the
+  /// natural finish path instead, so zero timers tick while armed.
+  Timer? _sleepTimer;
+
+  /// Current snapshot (mirrors `state.value`).
+  PlayerState get state => _state;
+
+  /// Snapshot stream (mirrors the `state` StateFlow).
+  Stream<PlayerState> get states => _states.stream;
+
+  /// The volume handed to the engine: the slider, [_attenuationDb] taken off,
+  /// and — when normalisation is on — the current track brought to
+  /// YouTube's reference level.
+  ///
+  /// The correction runs both ways, so a quietly mastered track comes up as
+  /// well as a loud one going down, and it is capped at
+  /// [_maxNormalizationGainDb] in either direction. Whatever the correction,
+  /// the engine never sees past full scale: the result stays inside 0–100.
+  int get engineVolume {
+    var gain = _amplitudeForGain(-(_attenuationDb?.call() ?? 0));
+    final correction = normalizationGainDb;
+    if (correction != null) gain *= _amplitudeForGain(correction);
+
+    return (_state.volume * gain).round().clamp(0, 100);
+  }
+
+  /// The correction loudness normalisation applies to the playing track, in
+  /// dB: negative for a master above YouTube's reference, positive for one
+  /// below it. Null when normalisation is off, when nothing is playing, or
+  /// when the player response named no loudness for the track.
+  ///
+  /// This is what the UI reports, so the volume can show what is heard
+  /// rather than only the slider's own position.
+  double? get normalizationGainDb {
+    if (!(_normalizeLoudness?.call() ?? false)) return null;
+    final loudness = _state.quality?.loudnessDb;
+    if (loudness == null) return null;
+
+    // The response reports how far the master sits *above* the reference,
+    // so the correction that brings it back is the negation of that.
+    return (-loudness).clamp(-_maxNormalizationGainDb, _maxNormalizationGainDb);
+  }
+
+  /// Waits for pending session saves to land (e.g. before app exit).
+  Future<void> flushSession() => _saveChain;
+
   /// Releases the ticker and the state stream. Does not release the engine.
   void dispose() {
     if (_disposed) return;
@@ -430,149 +584,6 @@ class PlayerController implements PlayerEngineListener {
   @override
   void onError(String message) {
     unawaited(handleEngineError(message));
-  }
-
-  /// What the resolver picked, as the state and the gain settings want it.
-  static StreamQuality? _qualityOf(ResolvedStream? stream) => stream == null
-      ? null
-      : StreamQuality(
-          bitrate: stream.bitrate,
-          codec: stream.codec,
-          loudnessDb: stream.loudnessDb,
-        );
-
-  /// Resolves [videoId] and folds the track length the player response
-  /// carries into its queue row. Most list sources (home shelves, album
-  /// and artist pages) ship no length at all, and the signed-in queue
-  /// pass only runs the reads it needs for like state — so for anyone
-  /// else this is where a row's duration comes from, at no extra
-  /// request. Never throws.
-  Future<ResolvedStream?> _resolveStreamAndLength(
-    String videoId, {
-    bool updateDuration = true,
-  }) async {
-    ResolvedStream? stream;
-    try {
-      stream = await _resolveStream(videoId);
-    } catch (_) {
-      return null;
-    }
-    if (updateDuration &&
-        !_disposed &&
-        stream != null &&
-        stream.durationSec > 0) {
-      updateTrackDurations({videoId: stream.durationSec});
-    }
-    return stream;
-  }
-
-  /// Re-resolves [videoId] under fresh visitor/session state, so a retry
-  /// mints a new URL family instead of another dead URL from the same
-  /// poisoned resolve context. Never throws.
-  Future<ResolvedStream?> _resolveFresh(String videoId) async {
-    try {
-      await _refreshStream?.call();
-    } catch (_) {}
-    try {
-      return await _resolveStreamAndLength(videoId);
-    } catch (_) {
-      return null;
-    }
-  }
-
-  /// Last-resort recovery for a dying stream family: drops the HTTP pool
-  /// and visitor id plus the native handle (fresh MPV instance: DNS,
-  /// pooled connections, demuxer state) — the in-process equivalent of
-  /// the app restart that users report as the fix — then plays [track]
-  /// once more, resuming at [resumeAt] when given. Returns true when
-  /// playback actually started; the caller then skips surfacing an
-  /// error. At most once per failure episode; without any recovery
-  /// hooks wired it returns false immediately, preserving old behavior.
-  Future<bool> _tryBackendRestart(
-    Track track,
-    int token, [
-    int? resumeAt,
-  ]) async {
-    if (_recycledForEpisode) return false;
-    if (_createEngine == null && _resetStream == null) return false;
-    if (token != _playToken) return false;
-    _recycledForEpisode = true;
-    _clearPrefetch();
-    try {
-      await _resetStream?.call();
-    } catch (_) {}
-    if (token != _playToken) return false;
-    final factory = _createEngine;
-    if (factory != null) {
-      final old = _engine;
-      try {
-        await old.release();
-      } catch (_) {}
-      if (token != _playToken) return false;
-      try {
-        _engine = factory();
-      } catch (_) {
-        return false;
-      }
-      _loadedVideoId = null;
-      _engine.addListener(this);
-      _applyGain();
-    }
-    ResolvedStream? stream;
-    try {
-      stream = await _resolveStreamAndLength(track.videoId);
-    } catch (_) {
-      stream = null;
-    }
-    if (token != _playToken || stream == null) return false;
-    if (await _playUrl(stream.url) != null) return false;
-    if (token != _playToken) return false;
-    // The reopen replaced the playlist, so nothing is queued any more: a
-    // belief left over from the engine that just died would make the next
-    // skip claim a handover that cannot happen.
-    _windowVideoId = null;
-    _windowUrl = null;
-    if (resumeAt != null && resumeAt > 0) {
-      await _engine.seekTo(resumeAt);
-      if (token != _playToken) return false;
-    }
-    _loadedVideoId = track.videoId;
-    _update(
-      _state.copyWith(
-        loading: false,
-        playing: true,
-        quality: () => _qualityOf(stream),
-      ),
-    );
-    _startTicker();
-    // Refills the window the reopen dropped, rather than only timing the
-    // prefetch for a playlist that no longer holds a second entry.
-    refreshPrefetch();
-    return true;
-  }
-
-  /// Plays [url] on the engine, returning null once it is up or the reason
-  /// it could not be opened.
-  ///
-  /// A hung open (dead edge blackholing the connect) must become a plain
-  /// failure — with the hung command stopped — so retries, backend restart
-  /// and error surfacing can take over instead of spinning forever. The
-  /// reason travels all the way to the user: a signed CDN URL refused by
-  /// the edge is otherwise indistinguishable from a missing stream.
-  Future<String?> _playUrl(String url, {String? nextUrl}) async {
-    try {
-      return await _engine
-          .play(url, nextUrl: nextUrl)
-          .timeout(
-            playTimeout,
-            onTimeout: () => 'timed out opening the stream',
-          );
-    } catch (error) {
-      try {
-        unawaited(_engine.stop());
-      } catch (_) {}
-      return '$error';
-    }
   }
 
   /// Retries a dying stream with a fresh URL, else surfaces [message].
@@ -619,6 +630,7 @@ class PlayerController implements PlayerEngineListener {
           );
           _startTicker();
           refreshPrefetch();
+
           return;
         }
       }
@@ -681,6 +693,19 @@ class PlayerController implements PlayerEngineListener {
     refreshPrefetch();
   }
 
+  /// Appends [tracks] behind everything already queued, keeping playback
+  /// untouched: the current song plays on from its live position and the
+  /// rows already waiting stay in front of the new ones. Duplicates are
+  /// kept — asking for the same record twice is a request, not a slip.
+  /// Returns how many rows were added.
+  int enqueueTracks(List<Track> tracks) {
+    if (tracks.isEmpty) return 0;
+    _update(_state.copyWith(queue: [..._state.queue, ...tracks]));
+    refreshPrefetch();
+
+    return tracks.length;
+  }
+
   /// Appends unseen radio tracks to the queue without touching playback.
   ///
   /// Unlike [playTracks]/[playAt], this never calls [_startCurrent]: the
@@ -707,6 +732,7 @@ class PlayerController implements PlayerEngineListener {
     if (s.index < 0 || s.index >= s.queue.length) {
       final before = _state.queue.length;
       appendRadio(upcoming);
+
       return _state.queue.length - before;
     }
     final head = s.queue.sublist(0, s.index + 1);
@@ -715,6 +741,7 @@ class PlayerController implements PlayerEngineListener {
     if (fresh.isEmpty) return 0;
     _update(s.copyWith(queue: [...head, ...fresh]));
     refreshPrefetch();
+
     return fresh.length;
   }
 
@@ -796,17 +823,20 @@ class PlayerController implements PlayerEngineListener {
           ),
         );
         _forgetSavedSession();
+
         return true;
       }
       final idx = index.clamp(0, q.length - 1);
       _update(s.copyWith(queue: q, index: idx));
       _startCurrent();
+
       return true;
     }
     final q = List<Track>.of(s.queue)..removeAt(index);
     final idx = index < s.index ? s.index - 1 : s.index;
     _update(s.copyWith(queue: q, index: idx));
     refreshPrefetch();
+
     return true;
   }
 
@@ -821,6 +851,7 @@ class PlayerController implements PlayerEngineListener {
       _shuffleHistory.clear();
       _update(s.copyWith(queue: q, index: 0));
       _startCurrent();
+
       return;
     }
     final idx = (s.index >= 0 && at <= s.index) ? s.index + 1 : s.index;
@@ -865,6 +896,7 @@ class PlayerController implements PlayerEngineListener {
         ),
       );
       _forgetSavedSession();
+
       return;
     }
     _shuffleHistory.clear();
@@ -877,9 +909,11 @@ class PlayerController implements PlayerEngineListener {
   /// holds another track.
   void togglePlayPause() {
     final s = _state;
-    if (s.current == null || s.loading) return;
-    if (s.stopped || _loadedVideoId != s.current!.videoId) {
+    final current = s.current;
+    if (current == null || s.loading) return;
+    if (s.stopped || _loadedVideoId != current.videoId) {
       _startCurrent();
+
       return;
     }
     if (s.playing) {
@@ -896,9 +930,11 @@ class PlayerController implements PlayerEngineListener {
   /// Resumes playback; restarts when stopped or not loaded in the engine.
   void play() {
     final s = _state;
-    if (s.current == null || s.playing || s.loading) return;
-    if (s.stopped || _loadedVideoId != s.current!.videoId) {
+    final current = s.current;
+    if (current == null || s.playing || s.loading) return;
+    if (s.stopped || _loadedVideoId != current.videoId) {
       _startCurrent();
+
       return;
     }
     unawaited(_engine.resume());
@@ -955,11 +991,6 @@ class PlayerController implements PlayerEngineListener {
     _forgetSavedSession();
   }
 
-  /// One-shot sleep timer future; null unless a duration timer is
-  /// armed. End-of-track/queue modes need no timer — they hook the
-  /// natural finish path instead, so zero timers tick while armed.
-  Timer? _sleepTimer;
-
   /// Arms a sleep timer that pauses after [duration]. Replaces any
   /// armed timer. Ignored without a loaded track or for non-positive
   /// durations.
@@ -1007,81 +1038,52 @@ class PlayerController implements PlayerEngineListener {
   /// Disarms any sleep timer.
   void cancelSleepTimer() => _clearSleepTimer();
 
-  /// Cancels the timer; emits a state reset unless [notify] is false
-  /// (the setters emit their own update right after replacing).
-  void _clearSleepTimer({bool notify = true}) {
-    _sleepTimer?.cancel();
-    _sleepTimer = null;
-    if (notify &&
-        (_state.sleepTimerMode != SleepTimerMode.off ||
-            _state.sleepTimerEndsAtMs != null)) {
-      _update(
-        _state.copyWith(
-          sleepTimerMode: SleepTimerMode.off,
-          sleepTimerEndsAtMs: () => null,
-        ),
-      );
-    }
-  }
-
-  void _onSleepTimerFired() {
-    _sleepTimer = null;
-    if (_disposed || _state.sleepTimerMode != SleepTimerMode.duration) return;
-    _clearSleepTimer();
-    pause();
-  }
-
-  /// True when the current track is the last one with a definite end
-  /// (ordered queue, at its tail). Shuffle never ends; repeat-all
-  /// still counts the pass end as the queue end.
-  bool _isQueueEnd() {
-    final s = _state;
-    if (s.shuffle || s.queue.isEmpty || s.index < 0) return false;
-    return s.index >= s.queue.length - 1;
-  }
-
-  /// Persists queue, index, position, and volume; skipped while stopped.
-  /// Encoding (large queues run to megabytes of JSON) and the disk write
-  /// run off the UI thread, chained so concurrent saves land in order.
+  /// Persists where the saved queue was left, and the queue itself when it
+  /// changed; skipped while stopped.
+  ///
+  /// Two files on two clocks. The queue is immutable while playback
+  /// advances, so only the cursor is rewritten on the save clock: a
+  /// 5000-track queue used to be encoded, copied into a worker isolate and
+  /// written in full every 15 seconds — 3.8 MB of JSON, four times a
+  /// minute, for a position that had moved by 900 ms. The save chain still
+  /// serialises the writes, so the pair lands in order.
   void saveSession() {
     try {
       final s = _state;
-      if (s.current == null || s.stopped) return;
+      final current = s.current;
+      if (current == null || s.stopped) return;
       if (s.queue.isEmpty || s.index < 0 || s.index >= s.queue.length) {
         return;
       }
-      final data = SessionData(
-        queue: s.queue,
+      _lastSessionSaveMs = DateTime.now().millisecondsSinceEpoch;
+      final cursorPath = _cursorFile().path;
+      final cursor = SessionCursor(
+        videoId: current.videoId,
         index: s.index,
         positionMs: s.positionMs < 0 ? 0 : s.positionMs,
         volume: s.volume,
-      );
-      _lastSessionSaveMs = DateTime.now().millisecondsSinceEpoch;
-      final path = _sessionFile().path;
-      _saveChain = _saveChain.then(
-        // Expanding the queue to JSON maps happens in the worker too: a
-        // 5000-track playlist is tens of thousands of maps, and it used to
-        // be built on the isolate that draws the frame, every 15 s.
-        (_) => Isolate.run(() {
-          writeAtomicSync(path, jsonEncode(data.toJson()));
-        }).catchError((_) {}),
-      );
-    } catch (_) {}
-  }
-
-  /// Deletes the saved session through the save chain.
-  ///
-  /// Deleting off the chain raced a write queued a moment earlier: the
-  /// write landed after the delete and recreated the file, so a queue the
-  /// user had just stopped came back on the next launch.
-  void _forgetSavedSession() {
-    final path = _sessionFile().path;
-    _saveChain = _saveChain.then((_) {
-      try {
-        final file = File(path);
-        if (file.existsSync()) file.deleteSync();
-      } catch (_) {}
-    });
+      ).toJson();
+      // The queue is written only when the list itself changed: a skip or a
+      // tick replaces the state around it, never the list.
+      final queue = identical(s.queue, _savedQueue) ? null : s.queue;
+      if (queue != null) _savedQueue = queue;
+      final queuePath = _queueFile().path;
+      _saveChain = _saveChain
+          .then(
+            (_) => writeSavedSession(
+              queue: queue == null ? null : (path: queuePath, queue: queue),
+              cursorPath: cursorPath,
+              cursor: cursor,
+            ),
+          )
+          .catchError((_) {
+            // A failed queue write is retried by the next save rather than
+            // being remembered as done.
+            if (queue != null && identical(_savedQueue, queue)) {
+              _savedQueue = null;
+            }
+          });
+    } on Object catch (_) {}
   }
 
   /// Restores the persisted session paused at its saved position without
@@ -1090,39 +1092,45 @@ class PlayerController implements PlayerEngineListener {
   /// isolate — a large saved queue can run to megabytes of JSON, which
   /// must never stall app startup.
   Future<bool> restoreSession() async {
-    final path = _sessionFile().path;
-    SessionData? data;
+    final queuePath = _queueFile().path;
+    final cursorPath = _cursorFile().path;
+    ({List<Track> queue, SessionCursor cursor})? saved;
     try {
-      data = await Isolate.run<SessionData?>(() {
-        try {
-          final f = File(path);
-          if (!f.existsSync()) return null;
-          return SessionData.fromJson(
-            jsonDecode(f.readAsStringSync()) as Map<String, dynamic>,
-          );
-        } catch (_) {
-          return null;
-        }
-      });
-    } catch (_) {
+      saved = await Isolate.run(() => readSavedSession(queuePath, cursorPath));
+    } on Object catch (_) {
       return false;
     }
-    if (data == null) return false;
-    if (data.queue.isEmpty ||
-        data.index < 0 ||
-        data.index >= data.queue.length) {
-      return false;
-    }
-    final track = data.queue[data.index];
+    if (saved == null || saved.queue.isEmpty) return false;
+    final queue = List.of(saved.queue);
+    final cursor = saved.cursor;
+    // Which row was playing. The saved row is trusted when it still holds the
+    // saved track — a queue may hold the same record twice, and the first
+    // match is not always the one that was playing. Otherwise the id decides,
+    // and an id the queue no longer holds means the queue was rewritten
+    // underneath the cursor: start at the top rather than at a stranger.
+    final named =
+        cursor.index >= 0 &&
+        cursor.index < queue.length &&
+        (cursor.videoId.isEmpty ||
+            queue[cursor.index].videoId == cursor.videoId);
+    final byId = cursor.videoId.isEmpty
+        ? -1
+        : queue.indexWhere((t) => t.videoId == cursor.videoId);
+    final index = named ? cursor.index : (byId >= 0 ? byId : 0);
+    final track = queue[index];
     final catalogMs = track.durationSec * 1000;
-    final pos = data.positionMs.clamp(0, catalogMs > 0 ? catalogMs : (1 << 62));
-    final volume = data.volume.clamp(0, 100);
+    final where = named || byId >= 0 ? cursor.positionMs : 0;
+    final pos = where.clamp(
+      0,
+      catalogMs > 0 ? catalogMs : (1 << _unboundedCeilingShift),
+    );
+    final volume = cursor.volume.clamp(0, 100);
     _resumeVideoId = pos > 0 ? track.videoId : null;
     _resumeAtMs = pos > 0 ? pos : 0;
     _update(
       _state.copyWith(
-        queue: List.of(data.queue),
-        index: data.index,
+        queue: queue,
+        index: index,
         current: () => track,
         playing: false,
         stopped: false,
@@ -1133,13 +1141,8 @@ class PlayerController implements PlayerEngineListener {
         error: () => null,
       ),
     );
-    return true;
-  }
 
-  File _sessionFile() {
-    final dir = _configDirPath ?? configDir().path;
-    Directory(dir).createSync(recursive: true);
-    return File('$dir/playback-session.json');
+    return true;
   }
 
   /// Advances to the next track, honoring repeat and radio autoplay.
@@ -1147,6 +1150,7 @@ class PlayerController implements PlayerEngineListener {
     final s = _state;
     if (s.repeat == RepeatMode.one && !manual) {
       _startCurrent();
+
       return;
     }
     if (s.shuffle && s.queue.length > 1) {
@@ -1163,6 +1167,7 @@ class PlayerController implements PlayerEngineListener {
       }
       _update(_state.copyWith(index: nextIndex));
       _startCurrent();
+
       return;
     }
     final nextIndex = s.index + 1;
@@ -1185,6 +1190,7 @@ class PlayerController implements PlayerEngineListener {
     final s = _state;
     if (s.positionMs > previousRestartThresholdMs) {
       seekTo(0);
+
       return;
     }
     if (s.shuffle) {
@@ -1201,6 +1207,7 @@ class PlayerController implements PlayerEngineListener {
       } else {
         seekTo(0);
       }
+
       return;
     }
     if (s.index <= 0) {
@@ -1233,6 +1240,7 @@ class PlayerController implements PlayerEngineListener {
       _update(
         _state.copyWith(positionMs: target, seekEpoch: _state.seekEpoch + 1),
       );
+
       return;
     }
     unawaited(_engine.seekTo(target));
@@ -1257,33 +1265,6 @@ class PlayerController implements PlayerEngineListener {
   /// Re-applies the output gain settings after the user changes them.
   void refreshGain() => _applyGain();
 
-  /// The amplitude change [db] decibels asks for. Negative dB attenuates.
-  static double _amplitudeOf(double db) => pow(10, -db / 20).toDouble();
-
-  /// The volume handed to the engine: the slider, [attenuation] taken off,
-  /// and — when normalisation is on — the current track brought to
-  /// YouTube's reference level.
-  ///
-  /// The correction only ever attenuates. A track quieter than the
-  /// reference would need a boost, and the mix has no headroom left to
-  /// give: a boost there clips the loud passages, which is exactly what
-  /// normalisation is meant to stop.
-  int get engineVolume {
-    var gain = _amplitudeOf(_attenuationDb?.call() ?? 0);
-    final loudness = _state.quality?.loudnessDb;
-    if ((_normalizeLoudness?.call() ?? false) && loudness != null) {
-      final correction = _amplitudeOf(loudness);
-      if (correction < 1) gain *= correction;
-    }
-    return (_state.volume * gain).round().clamp(0, 100);
-  }
-
-  /// Pushes [engineVolume] to the backend.
-  void _applyGain() {
-    if (_disposed) return;
-    unawaited(_engine.setVolume(engineVolume));
-  }
-
   /// Flips the shuffle flag, forgetting backtrack history.
   void toggleShuffle() {
     _update(_state.copyWith(shuffle: !_state.shuffle));
@@ -1296,26 +1277,6 @@ class PlayerController implements PlayerEngineListener {
     _update(_state.copyWith(shuffle: v));
     _shuffleHistory.clear();
     refreshPrefetch();
-  }
-
-  /// Applies [update] to the current track and every queue entry,
-  /// returning the resulting state and how many tracks changed (by
-  /// returning a different instance).
-  ({PlayerState state, int changed}) _mapTracks(Track Function(Track) update) {
-    var changed = 0;
-    Track apply(Track track) {
-      final next = update(track);
-      if (!identical(next, track)) changed++;
-      return next;
-    }
-
-    final current = _state.current;
-    final fixedCurrent = current == null ? null : apply(current);
-    final queue = _state.queue.map(apply).toList();
-    return (
-      state: _state.copyWith(current: () => fixedCurrent, queue: queue),
-      changed: changed,
-    );
   }
 
   /// Merges late-arriving release metadata into the matching queue/current
@@ -1377,10 +1338,12 @@ class PlayerController implements PlayerEngineListener {
     final result = _mapTracks((track) {
       final rating = ratings[track.videoId];
       if (rating == null || rating == track.rating) return track;
+
       return track.copyWith(rating: rating);
     });
     if (result.changed == 0) return 0;
     _update(result.state);
+
     return result.changed;
   }
 
@@ -1394,10 +1357,12 @@ class PlayerController implements PlayerEngineListener {
     final result = _mapTracks((track) {
       final secs = durations[track.videoId];
       if (secs == null || secs <= 0 || track.durationSec > 0) return track;
+
       return track.copyWith(durationSec: secs);
     });
     if (result.changed == 0) return 0;
     _update(result.state);
+
     return result.changed;
   }
 
@@ -1407,6 +1372,7 @@ class PlayerController implements PlayerEngineListener {
     _update(
       _mapTracks((track) {
         if (track.videoId != videoId) return track;
+
         return track.copyWith(
           likeCount: likeCount >= 0 ? likeCount : track.likeCount,
           dislikeCount: dislikeCount >= 0 ? dislikeCount : track.dislikeCount,
@@ -1444,6 +1410,311 @@ class PlayerController implements PlayerEngineListener {
   /// Clears the current error message.
   void clearError() => _update(_state.copyWith(error: () => null));
 
+  /// Re-resolves the expected next track for the current queue position
+  /// and brings the entry queued in the player in line with it.
+  void refreshPrefetch() {
+    final s = _state;
+    if (s.current == null || s.stopped) {
+      _clearPrefetch();
+      _syncWindow();
+
+      return;
+    }
+    if (s.queue.isEmpty || s.index < 0 || s.index >= s.queue.length) {
+      _clearPrefetch();
+      _syncWindow();
+
+      return;
+    }
+    _schedulePrefetch();
+    _syncWindow();
+  }
+
+  void _update(PlayerState value) {
+    // The snapshot that lands is a local, never the parameter: a track
+    // change stamps the epoch on its own copy.
+    var next = value;
+    if (value.current?.videoId != _state.current?.videoId) {
+      // Only a move into a real track has a tail to hide. Going through the
+      // empty state between two songs would otherwise overwrite the floor
+      // with 0.
+      if (value.current != null) {
+        _stalePositionFloorMs = _state.positionMs;
+        _staleTailReads = staleTailHideReads;
+      }
+      next = value.copyWith(trackEpoch: _state.trackEpoch + 1);
+    }
+    final previous = _state;
+    _state = next;
+    if (next.volume != previous.volume ||
+        next.quality?.loudnessDb != previous.quality?.loudnessDb) {
+      _applyGain();
+    }
+    if (_states.isClosed) return;
+    if (_firing) {
+      // A listener synchronously re-entered _update while we were already
+      // delivering an event. Defer the broadcast to a microtask so we never
+      // re-enter the controller while it is firing.
+      scheduleMicrotask(_flushStates);
+
+      return;
+    }
+    _firing = true;
+    try {
+      _states.add(next);
+    } finally {
+      _firing = false;
+    }
+  }
+
+  /// Re-broadcasts the latest snapshot after a re-entrant _update.
+  void _flushStates() {
+    if (!_states.isClosed) _states.add(_state);
+  }
+
+  /// What the resolver picked, as the state and the gain settings want it.
+  static StreamQuality? _qualityOf(ResolvedStream? stream) => stream == null
+      ? null
+      : StreamQuality(
+          bitrate: stream.bitrate,
+          codec: stream.codec,
+          loudnessDb: stream.loudnessDb,
+        );
+
+  /// Resolves [videoId] and folds the track length the player response
+  /// carries into its queue row. Most list sources (home shelves, album
+  /// and artist pages) ship no length at all, and the signed-in queue
+  /// pass only runs the reads it needs for like state — so for anyone
+  /// else this is where a row's duration comes from, at no extra
+  /// request. Never throws.
+  Future<ResolvedStream?> _resolveStreamAndLength(
+    String videoId, {
+    bool updateDuration = true,
+  }) async {
+    ResolvedStream? stream;
+    try {
+      stream = await _resolveStream(videoId);
+    } on Object catch (_) {
+      return null;
+    }
+    if (updateDuration &&
+        !_disposed &&
+        stream != null &&
+        stream.durationSec > 0) {
+      updateTrackDurations({videoId: stream.durationSec});
+    }
+
+    return stream;
+  }
+
+  /// Re-resolves [videoId] under fresh visitor/session state, so a retry
+  /// mints a new URL family instead of another dead URL from the same
+  /// poisoned resolve context. Never throws.
+  Future<ResolvedStream?> _resolveFresh(String videoId) async {
+    try {
+      await _refreshStream?.call();
+    } on Object catch (_) {}
+    try {
+      return await _resolveStreamAndLength(videoId);
+    } on Object catch (_) {
+      return null;
+    }
+  }
+
+  /// Last-resort recovery for a dying stream family: drops the HTTP pool
+  /// and visitor id plus the native handle (fresh MPV instance: DNS,
+  /// pooled connections, demuxer state) — the in-process equivalent of
+  /// the app restart that users report as the fix — then plays [track]
+  /// once more, resuming at [resumeAt] when given. Returns true when
+  /// playback actually started; the caller then skips surfacing an
+  /// error. At most once per failure episode; without any recovery
+  /// hooks wired it returns false immediately, preserving old behavior.
+  Future<bool> _tryBackendRestart(
+    Track track,
+    int token, [
+    int? resumeAt,
+  ]) async {
+    if (_recycledForEpisode) return false;
+    if (_createEngine == null && _resetStream == null) return false;
+    if (token != _playToken) return false;
+    _recycledForEpisode = true;
+    _clearPrefetch();
+    try {
+      await _resetStream?.call();
+    } on Object catch (_) {}
+    if (token != _playToken) return false;
+    final factory = _createEngine;
+    if (factory != null) {
+      final old = _engine;
+      try {
+        await old.release();
+      } on Object catch (_) {}
+      if (token != _playToken) return false;
+      try {
+        _engine = factory();
+      } on Object catch (_) {
+        return false;
+      }
+      _loadedVideoId = null;
+      _engine.addListener(this);
+      _applyGain();
+    }
+    ResolvedStream? stream;
+    try {
+      stream = await _resolveStreamAndLength(track.videoId);
+    } on Object catch (_) {
+      stream = null;
+    }
+    if (token != _playToken || stream == null) return false;
+    if (await _playUrl(stream.url) != null) return false;
+    if (token != _playToken) return false;
+    // The reopen replaced the playlist, so nothing is queued any more: a
+    // belief left over from the engine that just died would make the next
+    // skip claim a handover that cannot happen.
+    _windowVideoId = null;
+    _windowUrl = null;
+    if (resumeAt != null && resumeAt > 0) {
+      await _engine.seekTo(resumeAt);
+      if (token != _playToken) return false;
+    }
+    _loadedVideoId = track.videoId;
+    _update(
+      _state.copyWith(
+        loading: false,
+        playing: true,
+        quality: () => _qualityOf(stream),
+      ),
+    );
+    _startTicker();
+    // Refills the window the reopen dropped, rather than only timing the
+    // prefetch for a playlist that no longer holds a second entry.
+    refreshPrefetch();
+
+    return true;
+  }
+
+  /// Plays [url] on the engine, returning null once it is up or the reason
+  /// it could not be opened.
+  ///
+  /// A hung open (dead edge blackholing the connect) must become a plain
+  /// failure — with the hung command stopped — so retries, backend restart
+  /// and error surfacing can take over instead of spinning forever. The
+  /// reason travels all the way to the user: a signed CDN URL refused by
+  /// the edge is otherwise indistinguishable from a missing stream.
+  Future<String?> _playUrl(String url, {String? nextUrl}) async {
+    try {
+      return await _engine
+          .play(url, nextUrl: nextUrl)
+          .timeout(
+            playTimeout,
+            onTimeout: () => 'timed out opening the stream',
+          );
+    } on Object catch (error) {
+      try {
+        unawaited(_engine.stop());
+      } on Object catch (_) {}
+
+      return '$error';
+    }
+  }
+
+  /// Cancels the timer; emits a state reset unless [notify] is false
+  /// (the setters emit their own update right after replacing).
+  void _clearSleepTimer({bool notify = true}) {
+    _sleepTimer?.cancel();
+    _sleepTimer = null;
+    if (notify &&
+        (_state.sleepTimerMode != SleepTimerMode.off ||
+            _state.sleepTimerEndsAtMs != null)) {
+      _update(
+        _state.copyWith(
+          sleepTimerMode: SleepTimerMode.off,
+          sleepTimerEndsAtMs: () => null,
+        ),
+      );
+    }
+  }
+
+  void _onSleepTimerFired() {
+    _sleepTimer = null;
+    if (_disposed || _state.sleepTimerMode != SleepTimerMode.duration) return;
+    _clearSleepTimer();
+    pause();
+  }
+
+  /// True when the current track is the last one with a definite end
+  /// (ordered queue, at its tail). Shuffle never ends; repeat-all
+  /// still counts the pass end as the queue end.
+  bool _isQueueEnd() {
+    final s = _state;
+    if (s.shuffle || s.queue.isEmpty || s.index < 0) return false;
+
+    return s.index >= s.queue.length - 1;
+  }
+
+  /// Deletes the saved session through the save chain.
+  ///
+  /// Deleting off the chain raced a write queued a moment earlier: the
+  /// write landed after the delete and recreated the file, so a queue the
+  /// user had just stopped came back on the next launch.
+  void _forgetSavedSession() {
+    final paths = [_cursorFile().path, _queueFile().path];
+    _savedQueue = null;
+    _saveChain = _saveChain.then((_) {
+      for (final path in paths) {
+        try {
+          final file = File(path);
+          if (file.existsSync()) file.deleteSync();
+        } on Object catch (_) {}
+      }
+    });
+  }
+
+  /// The saved position — rewritten on the save clock.
+  File _cursorFile() => _sessionPath('playback-session.json');
+
+  /// The saved queue — rewritten only when the queue changed.
+  File _queueFile() => _sessionPath('playback-queue.json');
+
+  File _sessionPath(String name) {
+    final dir = _configDirPath ?? configDir().path;
+    Directory(dir).createSync(recursive: true);
+
+    return File('$dir/$name');
+  }
+
+  /// The amplitude a signed gain in dB asks for. Negative dB attenuates.
+  static double _amplitudeForGain(double gainDb) =>
+      pow(_decibelBase, gainDb / _decibelDivisor).toDouble();
+
+  /// Pushes [engineVolume] to the backend.
+  void _applyGain() {
+    if (_disposed) return;
+    unawaited(_engine.setVolume(engineVolume));
+  }
+
+  /// Applies [update] to the current track and every queue entry,
+  /// returning the resulting state and how many tracks changed (by
+  /// returning a different instance).
+  ({PlayerState state, int changed}) _mapTracks(Track Function(Track) update) {
+    var changed = 0;
+    Track apply(Track track) {
+      final next = update(track);
+      if (!identical(next, track)) changed++;
+
+      return next;
+    }
+
+    final current = _state.current;
+    final fixedCurrent = current == null ? null : apply(current);
+    final queue = _state.queue.map(apply).toList();
+
+    return (
+      state: _state.copyWith(current: () => fixedCurrent, queue: queue),
+      changed: changed,
+    );
+  }
+
   /// Resolves the current track's stream URL and starts engine playback
   /// under a fresh token.
   void _startCurrent() {
@@ -1465,6 +1736,7 @@ class PlayerController implements PlayerEngineListener {
               : backendUnavailableReason,
         ),
       );
+
       return;
     }
     final track = queue[index];
@@ -1527,6 +1799,7 @@ class PlayerController implements PlayerEngineListener {
   Track? _queueRowAt(int? index) {
     final queue = _state.queue;
     if (index == null || index < 0 || index >= queue.length) return null;
+
     return queue[index];
   }
 
@@ -1549,6 +1822,7 @@ class PlayerController implements PlayerEngineListener {
     final next = s.index + 1;
     if (next < s.queue.length) return next;
     if (s.repeat == RepeatMode.all) return 0;
+
     return null;
   }
 
@@ -1560,6 +1834,7 @@ class PlayerController implements PlayerEngineListener {
     if (_seamlessPlayback?.call() == false) return null;
     if (target.videoId == _state.current?.videoId) return _loadedUrl;
     final stream = _prefetchedStreams[target.videoId];
+
     return (stream != null && stream.cacheable) ? stream.url : null;
   }
 
@@ -1578,6 +1853,7 @@ class PlayerController implements PlayerEngineListener {
     final target = _state.queue[index];
     if (target.videoId == _state.current?.videoId) return currentUrl;
     final stream = _prefetchedStreams[target.videoId];
+
     return (stream != null && stream.cacheable) ? stream.url : null;
   }
 
@@ -1599,6 +1875,7 @@ class PlayerController implements PlayerEngineListener {
       _windowVideoId = null;
       _windowUrl = null;
       unawaited(_engine.setNext(null).catchError((Object _) {}));
+
       return;
     }
     if (target.videoId == _windowVideoId && url == _windowUrl) return;
@@ -1616,7 +1893,7 @@ class PlayerController implements PlayerEngineListener {
     if (stream == null) {
       try {
         stream = await _resolveStreamAndLength(track.videoId);
-      } catch (_) {
+      } on Object catch (_) {
         stream = null;
       }
     }
@@ -1631,6 +1908,7 @@ class PlayerController implements PlayerEngineListener {
           error: () => 'No playable stream (region/age restriction?)',
         ),
       );
+
       return;
     }
     // The decided next track rides along in the same player, so the album
@@ -1670,6 +1948,7 @@ class PlayerController implements PlayerEngineListener {
           error: () => 'Playback failed to start: $failure',
         ),
       );
+
       return;
     }
     if (token == _playToken) {
@@ -1756,6 +2035,7 @@ class PlayerController implements PlayerEngineListener {
       // The player moved somewhere the queue did not choose — the queue
       // changed under the window. Redo the handoff the ordinary way.
       next(manual: false);
+
       return;
     }
     final track = s.queue[index];
@@ -1798,6 +2078,7 @@ class PlayerController implements PlayerEngineListener {
       // The timer's track has ended: the adopted row plays, then stops.
       _clearSleepTimer();
       pause();
+
       return;
     }
     refreshPrefetch();
@@ -1850,9 +2131,10 @@ class PlayerController implements PlayerEngineListener {
   Duration _prefetchLeadTimeFor(int durationMs) {
     if (durationMs <= 0) return _prefetchMinLeadTime;
     final half = Duration(milliseconds: durationMs ~/ 2);
-    final max = const Duration(seconds: 30);
+    const max = Duration(seconds: 30);
     if (half < _prefetchMinLeadTime) return _prefetchMinLeadTime;
     if (half > max) return max;
+
     return half;
   }
 
@@ -1869,6 +2151,7 @@ class PlayerController implements PlayerEngineListener {
     if (s.queue.isEmpty || s.index < 0 || s.index >= s.queue.length) return;
     if (s.shuffle || s.repeat == RepeatMode.one) {
       _clearPrefetch();
+
       return;
     }
 
@@ -1911,24 +2194,6 @@ class PlayerController implements PlayerEngineListener {
     });
   }
 
-  /// Re-resolves the expected next track for the current queue position
-  /// and brings the entry queued in the player in line with it.
-  void refreshPrefetch() {
-    final s = _state;
-    if (s.current == null || s.stopped) {
-      _clearPrefetch();
-      _syncWindow();
-      return;
-    }
-    if (s.queue.isEmpty || s.index < 0 || s.index >= s.queue.length) {
-      _clearPrefetch();
-      _syncWindow();
-      return;
-    }
-    _schedulePrefetch();
-    _syncWindow();
-  }
-
   /// Resolves a single track's stream in the background and stores it in
   /// the prefetch cache if the generation is still current. [force]
   /// re-resolves even when the track is already cached (the pre-handoff
@@ -1943,7 +2208,7 @@ class PlayerController implements PlayerEngineListener {
     ResolvedStream? stream;
     try {
       stream = await _resolveStreamAndLength(videoId, updateDuration: false);
-    } catch (_) {
+    } on Object catch (_) {
       return;
     }
     if (_disposed || gen != _prefetchGen) return;
@@ -1973,6 +2238,7 @@ class PlayerController implements PlayerEngineListener {
   bool _sleepTimerDue() {
     final s = _state;
     if (s.sleepTimerMode == SleepTimerMode.endOfTrack) return true;
+
     // Shuffle has no end row (the next one is picked at the handoff), so
     // the promised "pause at the next finish" is every finish.
     return s.sleepTimerMode == SleepTimerMode.endOfQueue &&
@@ -1983,6 +2249,7 @@ class PlayerController implements PlayerEngineListener {
     if (!_sleepTimerDue()) return false;
     _clearSleepTimer();
     pause();
+
     return true;
   }
 
@@ -1993,9 +2260,10 @@ class PlayerController implements PlayerEngineListener {
     // without this guard every other song gets skipped. A pending manual
     // seek (e.g. seek-to-end as skip) always counts as a fresh ending.
     final now = DateTime.now();
+    final lastFinishAt = _lastFinishAt;
     if (_pendingSeekTargetMs == null &&
-        _lastFinishAt != null &&
-        now.difference(_lastFinishAt!) < finishDebounce) {
+        lastFinishAt != null &&
+        now.difference(lastFinishAt) < finishDebounce) {
       return;
     }
     _lastFinishAt = now;
@@ -2023,6 +2291,7 @@ class PlayerController implements PlayerEngineListener {
     final current = _state.current;
     if (current == null) {
       _update(_state.copyWith(playing: false));
+
       return;
     }
     // The fetch is a network round trip: if the user picked something
@@ -2035,7 +2304,7 @@ class PlayerController implements PlayerEngineListener {
         current.videoId,
         playlistId: current.radioPlaylistId,
       );
-    } catch (_) {
+    } on Object catch (_) {
       upcoming = [];
     }
     if (token != _playToken || _state.current?.videoId != current.videoId) {
@@ -2045,6 +2314,7 @@ class PlayerController implements PlayerEngineListener {
     upcoming = upcoming.where((t) => !known.contains(t.videoId)).toList();
     if (upcoming.isEmpty) {
       _update(_state.copyWith(playing: false));
+
       return;
     }
     final at = _state.queue.length;
@@ -2068,13 +2338,16 @@ class PlayerController implements PlayerEngineListener {
     final timedOut =
         start != null &&
         DateTime.now().difference(start) >= freshPositionTimeout;
+    final lastRawEnginePos = _lastRawEnginePos;
     final restarted =
         pos <= freshPositionThresholdMs ||
-        (_lastRawEnginePos != null && pos < _lastRawEnginePos!);
+        (lastRawEnginePos != null && pos < lastRawEnginePos);
     if (timedOut || restarted) {
       _awaitingFreshPosition = false;
+
       return true;
     }
+
     return false;
   }
 
@@ -2095,6 +2368,7 @@ class PlayerController implements PlayerEngineListener {
       if (token != _playToken) {
         _ticker?.cancel();
         _ticker = null;
+
         return;
       }
       _tickOnce(token);
@@ -2141,9 +2415,10 @@ class PlayerController implements PlayerEngineListener {
     }
     final target = _pendingSeekTargetMs;
     if (target != null) {
-      final age = _pendingSeekAt == null
+      final pendingSeekAt = _pendingSeekAt;
+      final age = pendingSeekAt == null
           ? Duration.zero
-          : DateTime.now().difference(_pendingSeekAt!);
+          : DateTime.now().difference(pendingSeekAt);
       final arrived = (rawPos - target).abs() <= seekArrivalToleranceMs;
       final expired = age >= seekSettleTimeout;
       // Network-stream seeks routinely take seconds (buffer flush +
@@ -2160,6 +2435,7 @@ class PlayerController implements PlayerEngineListener {
           _pendingSeekAt = DateTime.now();
           unawaited(_engine.seekTo(target));
         }
+
         return target;
       }
       _pendingSeekTargetMs = null;
@@ -2169,6 +2445,7 @@ class PlayerController implements PlayerEngineListener {
       // hold has nothing left to mask (a deferred or restored seek otherwise
       // made the bar dive to 0 after arriving).
       _awaitingFreshPosition = false;
+
       return rawPos;
     }
     if (_awaitingFreshPosition) {
@@ -2177,6 +2454,7 @@ class PlayerController implements PlayerEngineListener {
       // (back near zero, or moving) or the hold times out.
       return _isFreshEnginePosition(rawPos) ? _staleTail(rawPos) : 0;
     }
+
     return _staleTail(rawPos);
   }
 
@@ -2195,9 +2473,11 @@ class PlayerController implements PlayerEngineListener {
     final nearTail = (pos - floor).abs() <= staleTailSlackMs;
     if (_staleTailReads > 0 && nearTail) {
       _staleTailReads--;
+
       return 0;
     }
     _disarmStaleTail();
+
     return pos;
   }
 

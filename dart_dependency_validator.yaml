@@ -1,0 +1,13 @@
+# dependency_validator: run with `dart run dependency_validator` from the
+# project root. It reports dependencies that are missing, under-promoted,
+# over-promoted or unused, and fails on any of them.
+#
+# A package is "used" when Dart code imports it or it ships an executable.
+# These two are depended on for something else, so the tool is told to
+# expect them:
+ignore:
+  # Ships libmpv for the Linux build and has no Dart library to import; the
+  # just_audio_media_kit backend links against it.
+  - media_kit_libs_linux
+  # Kept for the integration_test/ suite, which has no test in it yet.
+  - integration_test

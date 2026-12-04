@@ -10,9 +10,9 @@
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../core/models/models.dart';
-import '../theme.dart';
-import 'track_row.dart';
+import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/ui/theme.dart';
+import 'package:nixietube/ui/widgets/track_row.dart';
 
 /// Tracks the currently open track menu.
 class TrackMenuCoordinator extends ChangeNotifier {
@@ -24,6 +24,7 @@ class TrackMenuCoordinator extends ChangeNotifier {
   /// rebuild that mounts it again.
   final Set<M3EMenuController> _mounted = {};
 
+  /// The controller of the menu that is open, or null when none is.
   M3EMenuController? get active => _active;
 
   /// True when [controller]'s anchor should be removed: it is the menu
@@ -56,6 +57,7 @@ class TrackMenuCoordinator extends ChangeNotifier {
     }
     if (_mounted.contains(controller)) {
       controller.open(position: position);
+
       return;
     }
     // The target mounts its anchor on the rebuild above; opening before
@@ -78,18 +80,22 @@ class TrackMenuCoordinator extends ChangeNotifier {
 
 /// Provides the app-wide [TrackMenuCoordinator] to track menus.
 class TrackMenuScope extends InheritedWidget {
+  /// Provides `coordinator` to the track menus below, which then open one
+  /// menu between them.
   const TrackMenuScope({
     super.key,
     required this.coordinator,
     required super.child,
   });
 
-  final TrackMenuCoordinator coordinator;
-
   /// The coordinator above [context], or null when no scope is present
   /// (a bare widget test): callers then open their own menu directly.
   static TrackMenuCoordinator? maybeOf(BuildContext context) =>
       context.getInheritedWidgetOfExactType<TrackMenuScope>()?.coordinator;
+
+  /// The coordinator that decides which menu is open; it outlives the
+  /// scope, so the scope itself never notifies.
+  final TrackMenuCoordinator coordinator;
 
   @override
   bool updateShouldNotify(TrackMenuScope oldWidget) => false;
@@ -137,7 +143,7 @@ mixin TrackMenuHost<T extends StatefulWidget> on State<T> {
   /// Whether the anchor should be in the tree: every host except the
   /// menu that was just replaced.
   bool get anchorWanted =>
-      _coordinator == null || !_coordinator!.shouldDropAnchor(menuController);
+      !(_coordinator?.shouldDropAnchor(menuController) ?? false);
 
   @override
   void initState() {
@@ -167,8 +173,7 @@ mixin TrackMenuHost<T extends StatefulWidget> on State<T> {
 
   void _onCoordinatorChanged() {
     if (!mounted) return;
-    final visible =
-        _coordinator == null || !_coordinator!.shouldDropAnchor(menuController);
+    final visible = !(_coordinator?.shouldDropAnchor(menuController) ?? false);
     if (visible == _anchorVisible) return;
     setState(() => _anchorVisible = visible);
   }
@@ -186,6 +191,8 @@ mixin TrackMenuHost<T extends StatefulWidget> on State<T> {
 /// mixed shelves — anything that stands for one song. Set [enabled] to
 /// false for hosts that own their own menu.
 class TrackMenuTarget extends StatefulWidget {
+  /// Wraps `child` so a right-click over it — or a long press on touch —
+  /// opens the menu for `track`.
   const TrackMenuTarget({
     super.key,
     required this.track,
@@ -194,9 +201,17 @@ class TrackMenuTarget extends StatefulWidget {
     this.enabled = true,
   });
 
+  /// The song the menu acts on.
   final Track track;
+
+  /// The widget the menu is anchored to, and the one on screen.
   final Widget child;
+
+  /// Whether the menu offers adding the track to a playlist.
   final bool showPlaylists;
+
+  /// Whether the menu is armed: false hands `child` back with no gesture
+  /// behind it.
   final bool enabled;
 
   @override
@@ -212,10 +227,16 @@ class _TrackMenuTargetState extends State<TrackMenuTarget>
     // While the previous menu is being replaced, drop the anchor: its
     // dispose removes the overlay immediately, with no jumpy close.
     updateAnchorVisibility(showAnchor);
-    // On phones there is no right-click: press and hold the tile opens
-    // the same menu at the press point.
-    final longPress = isCompactLayout(context)
-        ? (LongPressStartDetails details) => openTrackMenu(
+    // A touch host has no hover for the ⋮ and no right-click: press and
+    // hold opens the same menu at the press point, at any width — a
+    // tablet or a sideways phone takes the wide layout and keeps the hold.
+    // The variable carries the type: the closure is one arm of a
+    // conditional whose other arm is null, so nothing else supplies it.
+    final void Function(LongPressStartDetails)? longPress =
+        holdOpensMenu(
+          context,
+        )
+        ? (details) => openTrackMenu(
             context,
             menuController,
             position: details.localPosition,
@@ -232,6 +253,7 @@ class _TrackMenuTargetState extends State<TrackMenuTarget>
     );
     final child = KeyedSubtree(key: menuChildKey, child: widget.child);
     if (!showAnchor) return wrap(child);
+
     return wrap(
       M3EMenuAnchor(
         controller: menuController,
@@ -240,7 +262,7 @@ class _TrackMenuTargetState extends State<TrackMenuTarget>
           widget.track,
           showPlaylists: widget.showPlaylists,
         ),
-        builder: (ctx, controller, child) => child!,
+        builder: (ctx, controller, _) => child,
         onClose: () => closeTrackMenu(context, menuController),
         // Translucent so a right-click on another tile reaches it; the
         // coordinator closes this menu as the new one opens.

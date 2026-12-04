@@ -16,10 +16,27 @@ import 'dart:async' show unawaited;
 
 import 'package:material_ui/material_ui.dart';
 
-import '../a11y.dart';
+import 'package:nixietube/ui/a11y.dart';
+
+/// Rec. 709 weights of the three channels in a relative luminance: green
+/// carries most of what the eye reads as brightness, blue almost none.
+const double _luminanceRed = 0.2126;
+const double _luminanceGreen = 0.7152;
+const double _luminanceBlue = 0.0722;
 
 /// Relative luminance of an opaque color, 0 (black) to 1 (white).
-double luminance(Color c) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+double luminance(Color c) =>
+    _luminanceRed * c.r + _luminanceGreen * c.g + _luminanceBlue * c.b;
+
+/// Luminance from which a palette color starts collapsing toward the
+/// background, and the span over which that extra pull goes from none to
+/// complete: a color below the floor keeps its tint entirely.
+const double _washLuminanceFloor = 0.25;
+const double _washLuminanceSpan = 0.75;
+
+/// Top of a color channel's byte range, so a 0..1 channel scales to the
+/// 0..255 the color constructors take.
+const _channelMax = 255;
 
 /// Blends [other] toward [base] by [amount], then pulls bright results
 /// further toward the background so a light cover can never wash out the
@@ -27,17 +44,27 @@ double luminance(Color c) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
 /// dark artwork keeps its tint while near-white collapses to background.
 Color washStop(Color other, double amount, Color base) {
   final lum = luminance(other);
-  final extra = ((lum - 0.25) / 0.75).clamp(0.0, 1.0);
+  final extra = ((lum - _washLuminanceFloor) / _washLuminanceSpan).clamp(
+    0.0,
+    1.0,
+  );
   final eff = amount + (1 - amount) * extra;
   int mix(double c, double b) =>
-      (c + (b - c) * eff).round().clamp(0, 255).toInt();
+      (c + (b - c) * eff).round().clamp(0, _channelMax);
+
   return Color.fromRGBO(
-    mix(other.r * 255, base.r * 255),
-    mix(other.g * 255, base.g * 255),
-    mix(other.b * 255, base.b * 255),
+    mix(other.r * _channelMax, base.r * _channelMax),
+    mix(other.g * _channelMax, base.g * _channelMax),
+    mix(other.b * _channelMax, base.b * _channelMax),
     1,
   );
 }
+
+/// Saturation at or below which a cover tint already reads as near-neutral,
+/// and the muted saturation and lightness ceiling a vivid one is pulled to.
+const double _neutralSaturation = 0.45;
+const double _tamedSaturation = 0.35;
+const double _tamedLightnessCap = 0.2;
 
 /// Pulls a vivid cover tint down to a muted, dark wash so it can sit behind
 /// the UI accent without competing with it. Near-neutral covers and tints
@@ -45,18 +72,45 @@ Color washStop(Color other, double amount, Color base) {
 /// bright cover toward the surface.
 Color tameWashTint(Color color) {
   final hsl = HSLColor.fromColor(color);
-  if (hsl.saturation <= 0.45) return color;
+  if (hsl.saturation <= _neutralSaturation) return color;
+
   return hsl
-      .withSaturation(0.35)
-      .withLightness(hsl.lightness.clamp(0.0, 0.2))
+      .withSaturation(_tamedSaturation)
+      .withLightness(hsl.lightness.clamp(0.0, _tamedLightnessCap))
       .toColor();
 }
+
+/// One side of the cover grid `coverBands` samples, and how many cells that
+/// grid holds: the palette is square, so both the row stride and the average
+/// across a row are this many cells.
+const _gridColumns = 5;
+const _paletteCells = _gridColumns * _gridColumns;
 
 /// How far the accent is rotated away from the wash hue, in degrees.
 /// A page whose pills sit in exactly the same hue as its own backdrop
 /// reads as one flat color; a few degrees of separation keeps the accent
 /// on top of the wash instead of inside it.
 const double _accentHueShift = 12;
+
+/// What makes a cell a usable accent seed: enough saturation to read as a
+/// color at all, and a lightness in the mid range where a cell is neither
+/// black-washed nor near-white.
+const double _minAccentSaturation = 0.22;
+const double _minAccentLightness = 0.06;
+const double _maxAccentLightness = 0.94;
+
+/// Lightness a vivid seed should sit near, and how hard the score falls away
+/// from it: a dark or pastel cell is a weak seed even at full saturation.
+const double _idealAccentLightness = 0.55;
+const double _lightnessPenalty = 1.4;
+
+/// Degrees in a full turn of the hue wheel.
+const _degreesInTurn = 360;
+
+/// The fixed saturation and lightness the accent is rebuilt at, so a
+/// washed-out photo and a flat graphic both land on a usable accent.
+const double _accentSaturation = 0.62;
+const double _accentLightness = 0.74;
 
 /// Accent derived from a cover-art [palette]: the hue of its most vivid
 /// cell, rebuilt at a fixed saturation and lightness so a washed-out photo
@@ -66,29 +120,44 @@ const double _accentHueShift = 12;
 /// cover, or a palette that has not been computed yet — in which case the
 /// page keeps the scheme's own accent.
 Color? coverAccent(List<Color>? palette) {
-  if (palette == null || palette.length < 25) return null;
+  if (palette == null || palette.length < _paletteCells) return null;
   HSLColor? best;
   var bestScore = 0.0;
   for (final cell in palette) {
     final hsl = HSLColor.fromColor(cell);
-    if (hsl.saturation < 0.22 || hsl.lightness < 0.06 || hsl.lightness > 0.94) {
+    if (hsl.saturation < _minAccentSaturation ||
+        hsl.lightness < _minAccentLightness ||
+        hsl.lightness > _maxAccentLightness) {
       continue;
     }
     // Vivid, mid-toned cells win: a dark or pastel cell is a weak seed
     // for an accent even when it is the most saturated one.
-    final score = hsl.saturation * (1 - (hsl.lightness - 0.55).abs() * 1.4);
+    final score =
+        hsl.saturation *
+        (1 - (hsl.lightness - _idealAccentLightness).abs() * _lightnessPenalty);
     if (score > bestScore) {
       bestScore = score;
       best = hsl;
     }
   }
   if (best == null) return null;
+
   return best
-      .withHue((best.hue + _accentHueShift) % 360)
-      .withSaturation(0.62)
-      .withLightness(0.74)
+      .withHue((best.hue + _accentHueShift) % _degreesInTurn)
+      .withSaturation(_accentSaturation)
+      .withLightness(_accentLightness)
       .toColor();
 }
+
+/// Saturation the accent's own roles share, and the more neutral one its
+/// container step takes, plus the lightness of each role, darkest first.
+const double _roleSaturation = 0.45;
+const double _containerSaturation = 0.28;
+const double _onPrimaryLightness = 0.12;
+const double _primaryContainerLightness = 0.24;
+const double _onPrimaryContainerLightness = 0.92;
+const double _secondaryContainerLightness = 0.28;
+const double _onSecondaryContainerLightness = 0.9;
 
 /// Turns [base] into a scheme whose accent roles are the cover accent,
 /// keeping every surface and text tier the app resolved from the user's
@@ -98,15 +167,22 @@ ColorScheme coverAccentScheme(ColorScheme base, Color accent) {
   final hsl = HSLColor.fromColor(accent);
   Color tone(double saturation, double lightness) =>
       hsl.withSaturation(saturation).withLightness(lightness).toColor();
+
   return base.copyWith(
     primary: accent,
-    onPrimary: tone(0.45, 0.12),
-    primaryContainer: tone(0.45, 0.24),
-    onPrimaryContainer: tone(0.45, 0.92),
+    onPrimary: tone(_roleSaturation, _onPrimaryLightness),
+    primaryContainer: tone(_roleSaturation, _primaryContainerLightness),
+    onPrimaryContainer: tone(_roleSaturation, _onPrimaryContainerLightness),
     // The tonal pill (Play/Shuffle, the Sort chip) is the accent's
     // container step, so it has to move with the accent too.
-    secondaryContainer: tone(0.28, 0.28),
-    onSecondaryContainer: tone(0.45, 0.90),
+    secondaryContainer: tone(
+      _containerSaturation,
+      _secondaryContainerLightness,
+    ),
+    onSecondaryContainer: tone(
+      _roleSaturation,
+      _onSecondaryContainerLightness,
+    ),
   );
 }
 
@@ -120,11 +196,13 @@ ColorScheme coverAccentScheme(ColorScheme base, Color accent) {
 /// artwork luminance. The accent crossfades when the artwork changes,
 /// over the wash's own [PaletteBackdrop.paletteWash].
 class CoverAccent extends StatelessWidget {
+  /// Wraps [child] in the accent [palette] yields, when there is one.
   const CoverAccent({super.key, required this.palette, required this.child});
 
-  /// 5x5 cover palette, as [coverBands] computes it.
+  /// 5x5 cover palette, as `coverBands` computes it.
   final List<Color>? palette;
 
+  /// The subtree that wears the accent.
   final Widget child;
 
   @override
@@ -132,20 +210,112 @@ class CoverAccent extends StatelessWidget {
     if (highContrastOf(context)) return child;
     final accent = coverAccent(palette);
     if (accent == null) return child;
-    final theme = Theme.of(context);
-    return TweenAnimationBuilder<Color?>(
+
+    return SchemeFade(
+      scheme: coverAccentScheme(Theme.of(context).colorScheme, accent),
       duration: motionDuration(context, PaletteBackdrop.paletteWash),
-      tween: ColorTween(begin: accent, end: accent),
-      // The page subtree is passed through untouched: only its
-      // descendants that read the scheme rebuild with the accent.
-      builder: (context, color, child) => Theme(
-        data: theme.copyWith(
-          colorScheme: coverAccentScheme(theme.colorScheme, color ?? accent),
-        ),
-        child: child!,
-      ),
       child: child,
     );
+  }
+}
+
+/// How many distinct schemes a [SchemeFade] steps through.
+///
+/// Ten steps over half a second read as a crossfade; sixty do not read any
+/// better, and each one hands a new [ColorScheme] to every descendant that
+/// reads the theme. On an album page that is each visible track row, so the
+/// difference is ~36 rebuilds of the whole page against 10.
+const int schemeFadeSteps = 10;
+
+/// Crossfades the scheme its subtree wears.
+///
+/// The first build applies [scheme] as it stands — an accent belongs to the
+/// artwork already on screen, so there is nothing to fade from — and a
+/// change animates over [duration] from wherever the last fade had got to,
+/// so an interrupted one carries on instead of snapping back.
+///
+/// The fade is quantised: [schemeFadeSteps] distinct schemes exist for any
+/// transition, so a `Theme.of` dependant rebuilds a handful of times rather
+/// than once per frame. Roles lerp in sRGB, which is what a page accent
+/// changing hue looks like anyway (a slightly duller midpoint than deriving
+/// each role from a lerped accent, and two orders of magnitude cheaper: the
+/// HSL conversions in [coverAccentScheme] run once per build instead of per
+/// frame).
+class SchemeFade extends StatefulWidget {
+  /// Wraps [child] in a theme that steps from the scheme in force to
+  /// [scheme] over [duration].
+  const SchemeFade({
+    super.key,
+    required this.scheme,
+    required this.duration,
+    required this.child,
+  });
+
+  /// The scheme the subtree should wear once the fade settles.
+  final ColorScheme scheme;
+
+  /// How long a change takes. [Duration.zero] cuts, as reduced motion asks.
+  final Duration duration;
+
+  /// Passed through untouched: only descendants that read the scheme
+  /// rebuild with the accent.
+  final Widget child;
+
+  @override
+  State<SchemeFade> createState() => _SchemeFadeState();
+}
+
+class _SchemeFadeState extends State<SchemeFade>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(vsync: this);
+
+  /// The schemes the fade travels between, and the step it has reached.
+  late ColorScheme _from = widget.scheme;
+  late ColorScheme _to = widget.scheme;
+  int _step = schemeFadeSteps;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller.addListener(_onTick);
+  }
+
+  void _onTick() {
+    final step = (_controller.value * schemeFadeSteps).round();
+    if (step != _step && mounted) setState(() => _step = step);
+  }
+
+  ColorScheme _at(int step) =>
+      ColorScheme.lerp(_from, _to, step / schemeFadeSteps);
+
+  @override
+  void didUpdateWidget(SchemeFade oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.scheme == oldWidget.scheme) return;
+    _from = _at(_step);
+    _to = widget.scheme;
+    if (widget.duration <= Duration.zero) {
+      _controller.stop();
+      _step = schemeFadeSteps;
+
+      return;
+    }
+    _step = 0;
+    _controller
+      ..duration = widget.duration
+      ..forward(from: 0);
+  }
+
+  @override
+  Widget build(BuildContext context) => Theme(
+    data: Theme.of(context).copyWith(colorScheme: _at(_step)),
+    child: widget.child,
+  );
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
   }
 }
 
@@ -157,6 +327,8 @@ class CoverAccent extends StatelessWidget {
 /// Artist pages use it with their hero banner, so the pills, See all and
 /// the playing row take the artist's own colour instead of the theme's.
 class ArtworkAccent extends StatefulWidget {
+  /// Tints the controls under it with [artUrl]'s palette, fetched through
+  /// [paletteFor] and [ensurePalette].
   const ArtworkAccent({
     super.key,
     required this.artUrl,
@@ -178,6 +350,7 @@ class ArtworkAccent extends StatefulWidget {
   /// Bumped when any palette is computed; drives the accent rebuild.
   final Listenable? tick;
 
+  /// The subtree that wears the accent.
   final Widget child;
 
   @override
@@ -186,6 +359,20 @@ class ArtworkAccent extends StatefulWidget {
 
 class _ArtworkAccentState extends State<ArtworkAccent> {
   String? _requestedUrl;
+
+  void _requestPalette() {
+    final url = widget.artUrl;
+    if (url == null || url.isEmpty || url == _requestedUrl) return;
+    _requestedUrl = url;
+    if (widget.paletteFor(url) == null) {
+      unawaited(widget.ensurePalette(url));
+    }
+  }
+
+  Widget _accented() => CoverAccent(
+    palette: widget.paletteFor(widget.artUrl),
+    child: widget.child,
+  );
 
   @override
   void didChangeDependencies() {
@@ -199,35 +386,23 @@ class _ArtworkAccentState extends State<ArtworkAccent> {
     _requestPalette();
   }
 
-  void _requestPalette() {
-    final url = widget.artUrl;
-    if (url == null || url.isEmpty || url == _requestedUrl) return;
-    _requestedUrl = url;
-    if (widget.paletteFor(url) == null) {
-      unawaited(widget.ensurePalette(url));
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     final tick = widget.tick;
     if (tick == null) return _accented();
+
     return ListenableBuilder(
       listenable: tick,
       builder: (context, _) => _accented(),
     );
   }
-
-  Widget _accented() => CoverAccent(
-    palette: widget.paletteFor(widget.artUrl),
-    child: widget.child,
-  );
 }
 
 /// Backdrop built from a cover-art [palette] (5x5 grid
 /// from `coverBands`, row-major TL→BR). Renders a plain
 /// surface color when no palette is available yet.
 class PaletteBackdrop extends StatelessWidget {
+  /// Creates the wash; [palette] is a 5x5 cover grid, row-major.
   const PaletteBackdrop({super.key, required this.palette});
 
   /// One-shot crossfade length when the palette changes
@@ -235,6 +410,7 @@ class PaletteBackdrop extends StatelessWidget {
   /// wash reads as a smooth transition without dragging.
   static const paletteWash = Duration(milliseconds: 600);
 
+  /// The cover's palette, in row-major order from top left.
   final List<Color> palette;
 
   @override
@@ -244,10 +420,11 @@ class PaletteBackdrop extends StatelessWidget {
     // surface: text separation must never depend on artwork
     // luminance. The select rebuilds the backdrop when the
     // setting flips, swapping gradient and solid live.
-    if (highContrastOf(context) || palette.length < 25) {
+    if (highContrastOf(context) || palette.length < _paletteCells) {
       return ColoredBox(color: backdrop);
     }
     final gradient = _gradient(palette, backdrop);
+
     // Begin == end on the first build (no visible animation),
     // so the gradient is shown immediately; on a palette
     // change TweenAnimationBuilder crossfades from the
@@ -273,6 +450,8 @@ class PaletteBackdrop extends StatelessWidget {
 /// covers), so the gradient doesn't collapse to a solid background once
 /// loading finishes.
 class ArtworkBackdrop extends StatefulWidget {
+  /// Washes the background behind it with [artUrl]'s palette, asking for
+  /// it through [ensurePalette] when the cache has none.
   const ArtworkBackdrop({
     super.key,
     required this.artUrl,
@@ -300,6 +479,15 @@ class ArtworkBackdrop extends StatefulWidget {
 class _ArtworkBackdropState extends State<ArtworkBackdrop> {
   String? _requestedUrl;
 
+  void _requestPalette() {
+    final url = widget.artUrl;
+    if (url == null || url.isEmpty || url == _requestedUrl) return;
+    _requestedUrl = url;
+    if (widget.paletteFor(url) == null) {
+      unawaited(widget.ensurePalette(url));
+    }
+  }
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -312,15 +500,6 @@ class _ArtworkBackdropState extends State<ArtworkBackdrop> {
     _requestPalette();
   }
 
-  void _requestPalette() {
-    final url = widget.artUrl;
-    if (url == null || url.isEmpty || url == _requestedUrl) return;
-    _requestedUrl = url;
-    if (widget.paletteFor(url) == null) {
-      unawaited(widget.ensurePalette(url));
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     final tick = widget.tick;
@@ -329,6 +508,7 @@ class _ArtworkBackdropState extends State<ArtworkBackdrop> {
         palette: widget.paletteFor(widget.artUrl) ?? const <Color>[],
       );
     }
+
     return ListenableBuilder(
       listenable: tick,
       builder: (context, _) => PaletteBackdrop(
@@ -338,27 +518,49 @@ class _ArtworkBackdropState extends State<ArtworkBackdrop> {
   }
 }
 
+/// How strongly the top row of the grid is washed, and how much more each
+/// row below it is: the wash ramps toward the bottom, where captions and the
+/// transport sit.
+const double _washTopStrength = 0.08;
+const double _washStrengthStep = 0.14;
+
+/// Index of the last row of the grid, which the ramp is divided by so the
+/// bottom row lands at full strength.
+const _lastRowIndex = _gridColumns - 1;
+
 /// One gradient stop per row of the grid, averaged across
 /// the columns, so the gradient follows the cover's
 /// vertical color flow. The wash ramps toward the bottom,
 /// where captions and the transport sit.
 LinearGradient _gradient(List<Color> palette, Color backdrop) {
   final stops = <Color>[];
-  for (var row = 0; row < 5; row++) {
+  for (var row = 0; row < _gridColumns; row++) {
     var red = 0;
     var green = 0;
     var blue = 0;
-    for (var col = 0; col < 5; col++) {
-      final cell = palette[row * 5 + col];
-      red += (cell.r * 255).round();
-      green += (cell.g * 255).round();
-      blue += (cell.b * 255).round();
+    for (var col = 0; col < _gridColumns; col++) {
+      final cell = palette[row * _gridColumns + col];
+      red += (cell.r * _channelMax).round();
+      green += (cell.g * _channelMax).round();
+      blue += (cell.b * _channelMax).round();
     }
     final avg = tameWashTint(
-      Color.fromRGBO(red ~/ 5, green ~/ 5, blue ~/ 5, 1),
+      Color.fromRGBO(
+        red ~/ _gridColumns,
+        green ~/ _gridColumns,
+        blue ~/ _gridColumns,
+        1,
+      ),
     );
-    stops.add(washStop(avg, 0.08 + 0.14 * row / 4, backdrop));
+    stops.add(
+      washStop(
+        avg,
+        _washTopStrength + _washStrengthStep * row / _lastRowIndex,
+        backdrop,
+      ),
+    );
   }
+
   return LinearGradient(
     begin: Alignment.topCenter,
     end: Alignment.bottomCenter,

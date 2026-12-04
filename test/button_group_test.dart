@@ -17,7 +17,6 @@ Future<void> pumpGroup(
         body: Center(
           child: M3EToggleButtonGroup(
             type: M3EButtonGroupType.connected,
-            size: M3EButtonSize.sm,
             selectedIndex: selectedIndex,
             onSelectedIndexChanged: onChanged,
             actions: const [

@@ -6,11 +6,14 @@
 import 'dart:convert';
 import 'dart:isolate';
 
+/// Where the isolate decode threshold sits, in kibibytes.
+const _isolateThresholdKiB = 256;
+
 /// Response bodies at or above this size decode on a worker isolate so
 /// multi-hundred-KB shelf/browse/track payloads never stall the UI
 /// thread (home, search, 5000-track playlists). Smaller bodies decode
 /// inline to avoid isolate spawn overhead.
-const isolateJsonThreshold = 256 * 1024;
+const isolateJsonThreshold = _isolateThresholdKiB * 1024;
 
 /// Decodes a JSON response body, offloading large payloads to a worker
 /// isolate. The decoded maps/lists are plain JSON values either way.
@@ -18,7 +21,29 @@ Future<dynamic> decodeJsonResponse(String body) {
   if (body.length < isolateJsonThreshold) {
     return Future.value(jsonDecode(body));
   }
+
   return Isolate.run(() => jsonDecode(body));
+}
+
+/// Decodes [body] and runs [parse] on the same worker, returning the parse
+/// result rather than the decoded document.
+///
+/// A message is deserialized by whoever receives it, so handing a decoded
+/// document back means the UI isolate rebuilds every map and list of it:
+/// measured, a 2.6 MB browse body cost 14–24 ms of stall *after* the decode
+/// had been moved off the thread, against ~2 ms when the worker returned
+/// models instead. [parse] must therefore be sendable — a tear-off of a
+/// top-level or static function, capturing nothing — which is also what
+/// keeps the models it builds (plain Dart objects) in the reply.
+///
+/// Bodies below [isolateJsonThreshold] parse inline: a spawn costs more
+/// than a small parse.
+Future<T> decodeJsonParsed<T>(String body, T Function(dynamic json) parse) {
+  if (body.length < isolateJsonThreshold) {
+    return Future.value(parse(jsonDecode(body)));
+  }
+
+  return Isolate.run(() => parse(jsonDecode(body)));
 }
 
 /// Walks [node] through [keys] (`String` = object field, `int` = array
@@ -39,6 +64,7 @@ dynamic nav(dynamic node, List<Object> keys) {
     }
     if (cur == null) return null;
   }
+
   return cur;
 }
 
@@ -55,6 +81,7 @@ String runsText(dynamic node) {
       if (t != null) buf.write(t);
     }
   }
+
   return buf.toString();
 }
 
@@ -75,6 +102,7 @@ List<dynamic> findAll(dynamic node, String key) {
   }
 
   visit(node);
+
   return out;
 }
 
@@ -97,6 +125,7 @@ dynamic findFirst(dynamic node, String key) {
         if (hit != null) return hit;
       }
     }
+
     return null;
   }
 

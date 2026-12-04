@@ -13,6 +13,9 @@ import 'package:nixietube/core/models/models.dart';
 
 import 'mock_dio.dart';
 
+/// The length a "3:45" search-row caption parses to, in seconds.
+const _lengthCaptionSec = 225;
+
 Map<String, dynamic> _run(String text, {String? videoId, String? browseId}) {
   final run = <String, dynamic>{'text': text};
   if (videoId != null) {
@@ -25,6 +28,7 @@ Map<String, dynamic> _run(String text, {String? videoId, String? browseId}) {
       'browseEndpoint': {'browseId': browseId},
     };
   }
+
   return run;
 }
 
@@ -253,10 +257,12 @@ void main() {
 
       final result = await tube.search('kid again ivycomb');
 
-      final songs = result.sections['Songs']!.cast<SongItem>();
+      final songs = result.sections['Songs']?.cast<SongItem>();
+      if (songs == null) fail('no Songs section');
       expect(songs.single.track.videoId, 'VID1');
       expect(songs.single.track.title, 'Kid Again');
-      final artists = result.sections['Artists']!.cast<BrowseItem>();
+      final artists = result.sections['Artists']?.cast<BrowseItem>();
+      if (artists == null) fail('no Artists section');
       expect(artists.single.browseId, 'UCARTIST');
       expect(result.sections.containsKey('Albums/EP/Singles'), isFalse);
       expect(result.bestMatch, isNull);
@@ -267,6 +273,7 @@ void main() {
       final client = mockDio((options) async {
         if (options.uri.path.endsWith('/browse')) {
           browseCalls++;
+
           return (
             200,
             jsonEncode(
@@ -277,6 +284,7 @@ void main() {
             ),
           );
         }
+
         return (
           200,
           jsonEncode(
@@ -295,9 +303,10 @@ void main() {
       final result = await tube.search('kid again ivycomb');
 
       expect(browseCalls, greaterThan(0));
-      final ids = result.sections['Songs']!.cast<SongItem>().map(
+      final ids = result.sections['Songs']?.cast<SongItem>().map(
         (s) => s.track.videoId,
       );
+      if (ids == null) fail('no Songs section');
       expect(ids, contains('VID2'));
       expect(ids, contains('VID1'));
     });
@@ -332,19 +341,19 @@ void main() {
       final result = await tube.search('kid again');
 
       final best = result.bestMatch;
-      expect(best, isA<SongItem>());
-      final track = (best as SongItem).track;
+      if (best is! SongItem) fail('the best match is not a song');
+      final track = best.track;
       expect(track.videoId, 'VID9');
       expect(track.title, 'Kid Again');
       expect(track.artists.single.name, 'Ivycomb');
       expect(track.artists.single.browseId, 'UCARTIST');
       expect(track.album?.name, 'Kid Again');
       expect(track.album?.browseId, 'MPREALBUM');
-      expect(track.durationSec, 225); // 3:45
+      expect(track.durationSec, _lengthCaptionSec); // 3:45
       expect(track.thumbnails.single.url, 'https://img/cover.jpg');
       // The card rows still land in the categories as before.
       expect(
-        result.sections['Songs']!.cast<SongItem>().single.track.videoId,
+        result.sections['Songs']?.cast<SongItem>().single.track.videoId,
         'VID1',
       );
     });
@@ -359,8 +368,8 @@ void main() {
       final result = await tube.search('ivycomb');
 
       final best = result.bestMatch;
-      expect(best, isA<BrowseItem>());
-      final artist = best as BrowseItem;
+      if (best is! BrowseItem) fail('the best match is not an artist');
+      final artist = best;
       expect(artist.title, 'Ivycomb');
       expect(artist.browseId, 'UCARTIST');
       expect(artist.subtitle, 'Artist');
@@ -387,8 +396,8 @@ void main() {
         final result = await tube.search('kid again');
 
         final best = result.bestMatch;
-        expect(best, isA<SongItem>());
-        final track = (best as SongItem).track;
+        if (best is! SongItem) fail('the best match is not a song');
+        final track = best.track;
         // The audio-only recording wins over the music video…
         expect(track.videoId, 'VID9');
         expect(track.title, 'Kid Again');
@@ -403,7 +412,7 @@ void main() {
           200,
           jsonEncode(
             _searchResponseWithCard(
-              _songCard(videoId: 'VID9'),
+              _songCard(),
               rows: [_songRow('Kid Again', 'VID9', 'Ivycomb')],
             ),
           ),
@@ -413,7 +422,9 @@ void main() {
       addTearDown(tube.close);
 
       final result = await tube.search('kid again');
-      expect((result.bestMatch as SongItem).track.videoId, 'VID9');
+      final best = result.bestMatch;
+      if (best is! SongItem) fail('the best match is not a song');
+      expect(best.track.videoId, 'VID9');
     });
 
     test('a filtered search reports no best match', () async {
@@ -444,6 +455,7 @@ void main() {
         final body = jsonDecode(options.data as String) as Map<String, dynamic>;
         sentQuery = body['query'] as String;
         sentParams = body['params'] as String?;
+
         return (
           200,
           jsonEncode(
@@ -470,6 +482,7 @@ void main() {
         expect(options.uri.path, endsWith('/music/get_search_suggestions'));
         final body = jsonDecode(options.data as String) as Map<String, dynamic>;
         expect(body['input'], 'ivy');
+
         return (
           200,
           jsonEncode({

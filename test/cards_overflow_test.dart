@@ -5,10 +5,6 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:provider/provider.dart';
-
-import 'fakes.dart';
-
 import 'package:nixietube/core/artwork/artwork_store.dart';
 import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/core/player/player_controller.dart';
@@ -17,8 +13,18 @@ import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/widgets/artwork_image.dart';
 import 'package:nixietube/ui/widgets/cards.dart';
 import 'package:nixietube/ui/widgets/rails.dart';
+import 'package:provider/provider.dart';
+
+import 'fakes.dart';
 
 const _compactMedia = MediaQueryData(size: Size(400, 800));
+
+/// The compact card's padding on both sides: its art fills the width this
+/// much short of the card.
+const _compactCardInsetX = 4.0;
+
+/// The space the card keeps under the art before the title.
+const _artGap = 8.0;
 
 void main() {
   testWidgets('compact track rail card fits the fixed rail height', (
@@ -221,12 +227,12 @@ void main() {
       );
       // The art fills the card's inner width, leaving no dead space
       // beside a cover inside its card.
-      expect(artRect.width, compactRailCardWidth - 4.0);
+      expect(artRect.width, compactRailCardWidth - _compactCardInsetX);
       expect(artRect.right, cardRect.right - 2.0);
       final titleRect = tester.getRect(
         find.text(id == 'v1' ? 'Tiny' : longTrack.title),
       );
-      expect(titleRect.top, artRect.bottom + 8.0);
+      expect(titleRect.top, artRect.bottom + _artGap);
       firstTitle ??= titleRect;
       expect(titleRect.top, firstTitle.top);
       expect(titleRect.height, firstTitle.height);
@@ -295,6 +301,9 @@ void main() {
     expect(secondCard.left - firstCard.right, compactRailGap);
     final firstArt = tester.getRect(find.byType(ArtworkImage).at(0));
     final secondArt = tester.getRect(find.byType(ArtworkImage).at(1));
-    expect(secondArt.left - firstArt.right, compactRailGap + 4.0);
+    expect(
+      secondArt.left - firstArt.right,
+      compactRailGap + _compactCardInsetX,
+    );
   });
 }

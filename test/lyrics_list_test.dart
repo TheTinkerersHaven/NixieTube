@@ -5,18 +5,40 @@
 
 import 'dart:io';
 
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:nixietube/core/player/player_engine.dart';
-import 'package:provider/provider.dart';
-
+import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/artwork/artwork_store.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/core/player/player_controller.dart';
+import 'package:nixietube/core/player/player_engine.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/widgets/lyrics_list.dart';
+import 'package:provider/provider.dart';
+
+/// Positions the highlight is driven to: inside the first line, and a
+/// second into the second.
+const _firstLineMs = 5000;
+const _secondLineMs = 61000;
+
+/// The follow-scroll fixture: [_fixtureLines] lines, one a minute.
+const _fixtureLines = 30;
+const _msPerLine = 60000;
+
+/// The line the tab test advances to, and the one it reaches after
+/// switching to the lyrics tab.
+const _deepLine = 20;
+const _deeperLine = 25;
+
+/// Pumps after an advance, so the follow-scroll can settle.
+const _settlePumps = 5;
+
+/// What the arrival fade is still under on its first frame.
+const double _fadeInStartOpacity = 0.2;
+
+/// Slack allowed on a row's height while the highlight animates.
+const double _rowHeightTolerancePx = 0.5;
 
 class _IdleEngine implements PlayerEngine {
   @override
@@ -93,7 +115,7 @@ void main() {
 
     // Advance past line two: its row must update in place (same
     // Element), not remount, or the swell animation never plays.
-    await tester.pumpWidget(buildAt(61000));
+    await tester.pumpWidget(buildAt(_secondLineMs));
     final secondAfter = tester.element(find.text('second line'));
     expect(identical(second, secondAfter), isTrue);
 
@@ -178,7 +200,7 @@ void main() {
     // First line's turn: only it highlights. The metrics stay put —
     // only the colour and the scale move — so the two rows keep one
     // size and the sung line cannot re-wrap.
-    await tester.pumpWidget(buildAt(5000));
+    await tester.pumpWidget(buildAt(_firstLineMs));
     expect(
       styleOf('first line').style.color,
       isNot(styleOf('second line').style.color),
@@ -211,8 +233,8 @@ void main() {
     addTearDown(state.dispose);
     // Tall enough to scroll: the follow-scroll has somewhere to go.
     final lines = [
-      for (var i = 0; i < 30; i++)
-        LyricLine(timeMs: i * 60000, text: 'line $i'),
+      for (var i = 0; i < _fixtureLines; i++)
+        LyricLine(timeMs: i * _msPerLine, text: 'line $i'),
     ];
     final ctrl = ScrollController();
     addTearDown(ctrl.dispose);
@@ -222,10 +244,10 @@ void main() {
       child: MaterialApp(
         home: DefaultTabController(
           length: 3,
-          initialIndex: 0,
           child: Builder(
             builder: (context) {
               tabs = DefaultTabController.of(context);
+
               return Scaffold(
                 body: LyricsList(
                   ctrl: ctrl,
@@ -245,8 +267,8 @@ void main() {
     expect(tabs.index, 0);
     // Advance deep into the list: rows highlight, but the tab strip
     // must not page back to the lyrics tab.
-    await tester.pumpWidget(buildAt(20 * 60000));
-    for (var i = 0; i < 5; i++) {
+    await tester.pumpWidget(buildAt(_deepLine * _msPerLine));
+    for (var i = 0; i < _settlePumps; i++) {
       await tester.pump(const Duration(milliseconds: 200));
     }
     expect(tabs.index, 0);
@@ -254,8 +276,8 @@ void main() {
     tabs.animateTo(1);
     await tester.pumpAndSettle();
     expect(tabs.index, 1);
-    await tester.pumpWidget(buildAt(25 * 60000));
-    for (var i = 0; i < 5; i++) {
+    await tester.pumpWidget(buildAt(_deeperLine * _msPerLine));
+    for (var i = 0; i < _settlePumps; i++) {
       await tester.pump(const Duration(milliseconds: 200));
     }
     expect(ctrl.offset, greaterThan(0));
@@ -281,8 +303,8 @@ void main() {
     );
     addTearDown(state.dispose);
     final lines = [
-      for (var i = 0; i < 30; i++)
-        LyricLine(timeMs: i * 60000, text: 'line $i'),
+      for (var i = 0; i < _fixtureLines; i++)
+        LyricLine(timeMs: i * _msPerLine, text: 'line $i'),
     ];
     final ctrl = ScrollController();
     addTearDown(ctrl.dispose);
@@ -297,6 +319,7 @@ void main() {
             child: Builder(
               builder: (context) {
                 tabs = DefaultTabController.of(context);
+
                 return Scaffold(
                   body: TabBarView(
                     children: [
@@ -340,6 +363,116 @@ void main() {
 
     expect(ctrl.offset, greaterThan(0));
     expect(ctrl.offset, closeTo(opened, 1));
+  });
+
+  testWidgets('the lyrics arrive instead of appearing', (tester) async {
+    final dir = Directory.systemTemp.createTempSync('nt-lyrics-arrival');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final tube = InnerTube();
+    addTearDown(tube.close);
+    final player = PlayerController(
+      engine: _IdleEngine(),
+      tube: tube,
+      configDirPath: dir.path,
+    );
+    addTearDown(player.dispose);
+    final state = AppState(
+      tube: tube,
+      player: player,
+      art: ArtworkStore(cacheDirPath: '${dir.path}/art'),
+      config: SysConfig(configPath: '${dir.path}/config.properties'),
+      openUrl: (_) async {},
+    );
+    addTearDown(state.dispose);
+    const first = [
+      LyricLine(timeMs: 0, text: 'first line'),
+      LyricLine(timeMs: 60000, text: 'second line'),
+    ];
+    const second = [LyricLine(timeMs: 0, text: 'another song')];
+    final ctrl = ScrollController();
+    addTearDown(ctrl.dispose);
+    Widget build(List<LyricLine> lyrics) => ChangeNotifierProvider.value(
+      value: state,
+      child: MaterialApp(
+        home: Scaffold(
+          body: LyricsList(
+            ctrl: ctrl,
+            lyrics: lyrics,
+            positionMs: 0,
+            state: state,
+          ),
+        ),
+      ),
+    );
+    double arrival() => tester
+        .widget<Opacity>(find.byKey(const ValueKey('lyrics-arrival')))
+        .opacity;
+
+    await tester.pumpWidget(build(first));
+    // The page fades and rises in rather than cutting in: at the first
+    // frame it is still invisible, and it is still on its way in a moment
+    // later.
+    expect(arrival(), lessThan(_fadeInStartOpacity));
+    await tester.pump(const Duration(milliseconds: 170));
+    expect(arrival(), inExclusiveRange(_fadeInStartOpacity, 1.0));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(arrival(), 1.0);
+
+    // Another song's words are an arrival too, not a silent swap.
+    await tester.pumpWidget(build(second));
+    expect(arrival(), lessThan(_fadeInStartOpacity));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(arrival(), 1.0);
+    // Settle the follow-scroll before teardown.
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('motion off puts the lyrics straight there', (tester) async {
+    final dir = Directory.systemTemp.createTempSync('nt-lyrics-arrival-off');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final tube = InnerTube();
+    addTearDown(tube.close);
+    final player = PlayerController(
+      engine: _IdleEngine(),
+      tube: tube,
+      configDirPath: dir.path,
+    );
+    addTearDown(player.dispose);
+    final state = AppState(
+      tube: tube,
+      player: player,
+      art: ArtworkStore(cacheDirPath: '${dir.path}/art'),
+      config: SysConfig(configPath: '${dir.path}/config.properties'),
+      openUrl: (_) async {},
+    );
+    addTearDown(state.dispose);
+    state.config.reducedMotion = true;
+    final ctrl = ScrollController();
+    addTearDown(ctrl.dispose);
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: state,
+        child: MaterialApp(
+          home: Scaffold(
+            body: LyricsList(
+              ctrl: ctrl,
+              lyrics: const [LyricLine(timeMs: 0, text: 'first line')],
+              positionMs: 0,
+              state: state,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    // Reduced motion asks for a cut, not a fade.
+    expect(
+      tester
+          .widget<Opacity>(find.byKey(const ValueKey('lyrics-arrival')))
+          .opacity,
+      1.0,
+    );
+    await tester.pump(const Duration(seconds: 1));
   });
 
   testWidgets('a row keeps its height when it becomes the active line', (
@@ -409,9 +542,9 @@ void main() {
     // finish: the highlight is colour and scale, so neither the row nor
     // the paragraph may have taken a different shape — an extra wrapped
     // row here would shove every line below it down on each change.
-    await tester.pumpWidget(buildAt(61000));
+    await tester.pumpWidget(buildAt(_secondLineMs));
     await tester.pump(const Duration(milliseconds: 400));
-    expect(rowHeight(long), closeTo(idleRow, 0.5));
+    expect(rowHeight(long), closeTo(idleRow, _rowHeightTolerancePx));
     expect(textSize(long), idleText);
 
     await tester.pump(const Duration(seconds: 1));

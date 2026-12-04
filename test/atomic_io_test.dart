@@ -14,7 +14,7 @@ void main() {
   tearDown(() {
     try {
       dir.deleteSync(recursive: true);
-    } catch (_) {}
+    } on Object catch (_) {}
   });
 
   test('writeAtomicSync replaces the file and leaves no temp behind', () {

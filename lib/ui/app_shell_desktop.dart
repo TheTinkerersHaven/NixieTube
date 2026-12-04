@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 /// content and floating banners in the middle, and pinned playback bar
 /// at the bottom.
 class AppShellDesktop extends StatelessWidget {
+  /// Creates the shell around [body], with the rail highlighting [navIndex].
   const AppShellDesktop({
     super.key,
     required this.body,
@@ -15,8 +16,15 @@ class AppShellDesktop extends StatelessWidget {
     required this.onNavTap,
   });
 
+  /// The page shown beside the rail; it fills the rest of the window's width.
   final Widget body;
+
+  /// The rail destination to highlight, or null when no top-level tab is the
+  /// current one.
   final int? navIndex;
+
+  /// Called with the widget's context and the chosen destination's index when
+  /// the user taps the rail.
   final void Function(BuildContext context, int index) onNavTap;
 
   @override

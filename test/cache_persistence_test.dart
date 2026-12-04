@@ -17,6 +17,16 @@ import 'package:nixietube/ui/app_state.dart';
 
 import 'fakes.dart';
 
+/// Ids the play-count file is seeded with: five past the store's cap, so
+/// the five least played fall off.
+const _seededPlayCountRows = 305;
+
+/// How many played ids the store keeps.
+const _playCountCap = 300;
+
+/// The count the last seeded id carries: the heaviest rotation, kept.
+const _topPlayCount = 305;
+
 void main() {
   late Directory dir;
 
@@ -24,7 +34,7 @@ void main() {
   tearDown(() {
     try {
       dir.deleteSync(recursive: true);
-    } catch (_) {}
+    } on Object catch (_) {}
   });
 
   /// Boots an AppState on [dir] so tests can seed the cache files first.
@@ -49,6 +59,7 @@ void main() {
       openUrl: (_) async {},
     );
     addTearDown(state.dispose);
+
     return state;
   }
 
@@ -71,15 +82,15 @@ void main() {
 
   test('play counts load capped to the most played', () {
     File('${dir.path}/playCounts.json').writeAsStringSync(
-      jsonEncode({for (var i = 0; i < 305; i++) 'v$i': i + 1}),
+      jsonEncode({for (var i = 0; i < _seededPlayCountRows; i++) 'v$i': i + 1}),
     );
 
     final state = boot();
 
-    expect(state.playCounts.length, 300);
+    expect(state.playCounts.length, _playCountCap);
     // The least played fall off, the heavy rotation stays.
     expect(state.playCounts.containsKey('v0'), isFalse);
-    expect(state.playCounts['v304'], 305);
+    expect(state.playCounts['v304'], _topPlayCount);
   });
 
   test('a play still persists both hot caches', () async {

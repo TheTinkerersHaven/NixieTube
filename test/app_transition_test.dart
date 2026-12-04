@@ -10,10 +10,6 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-
-import 'fakes.dart';
-import 'mock_dio.dart';
-
 import 'package:nixietube/core/artwork/artwork_store.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/models/models.dart';
@@ -29,6 +25,9 @@ import 'package:nixietube/ui/screens/home_screen.dart';
 import 'package:nixietube/ui/screens/search_screen.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/page_swap.dart';
+
+import 'fakes.dart';
+import 'mock_dio.dart';
 
 Future<AppState> _bootShell(WidgetTester tester) async {
   final dir = Directory.systemTemp.createTempSync('nt-apptrans-test');
@@ -66,6 +65,7 @@ Future<AppState> _bootShell(WidgetTester tester) async {
   // tree never settles while skeletons show.
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 100));
+
   return state;
 }
 
@@ -76,7 +76,8 @@ NavEntry _shownEntry(WidgetTester tester) =>
 
 /// The route of the page that shows [screen].
 ModalRoute<dynamic> _routeOf(WidgetTester tester, Type screen) =>
-    ModalRoute.of(tester.element(find.byType(screen)))!;
+    ModalRoute.of(tester.element(find.byType(screen))) ??
+    fail('no route for $screen');
 
 /// Whether a page of [screen] is still in the tree, painted or not.
 bool _mounted(Type screen) =>
@@ -124,7 +125,7 @@ void main() {
     expect(find.byType(HomeScreen), findsOneWidget);
     final route = _routeOf(tester, SearchScreen);
     expect(route.isCurrent, isTrue);
-    expect(route.animation!.value, lessThan(1.0));
+    expect(route.animation?.value, lessThan(1.0));
     expect(_shownEntry(tester).screen, Screen.search);
 
     await _settlePage(tester);
@@ -156,7 +157,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 60));
     expect(find.byType(HomeScreen), findsOneWidget);
     expect(find.byType(SearchScreen), findsOneWidget);
-    expect(_routeOf(tester, SearchScreen).animation!.value, lessThan(1.0));
+    expect(_routeOf(tester, SearchScreen).animation?.value, lessThan(1.0));
 
     await _settlePage(tester);
     expect(find.byType(HomeScreen), findsOneWidget);
@@ -262,18 +263,58 @@ void main() {
     await tester.pump();
   });
 
+  testWidgets('a detail page comes in from the right', (tester) async {
+    final state = await _bootShell(tester);
+    final homePage = tester.element(
+      find.byType(HomeScreen, skipOffstage: false),
+    );
+    state.go(Screen.detail, detail: _album);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+    // One level down the hierarchy, so the page slides along the shared axis
+    // from the end — from the right — and is still short of where it lands.
+    final moving = tester.getTopLeft(find.byType(NavScreenView).last).dx;
+
+    await _settlePage(tester);
+    expect(
+      tester.getTopLeft(find.byType(NavScreenView).last).dx,
+      lessThan(moving),
+    );
+    // The page it covered was pushed along the same axis, not replaced.
+    expect(
+      identical(
+        tester.element(find.byType(HomeScreen, skipOffstage: false)),
+        homePage,
+      ),
+      isTrue,
+    );
+    state.player.dispose();
+    await tester.pump();
+  });
+
   testWidgets('the page motion follows the platform', (tester) async {
     final theme = buildTheme();
     final builders = theme.pageTransitionsTheme.builders;
-    // Android's own predictive-back transition, which the system drives
-    // with the gesture; the desktop keeps the app's rise.
+    // Android's own predictive-back transition, which the system drives with
+    // the gesture — and whose ordinary push is M3's fade forwards. iOS and
+    // macOS are not named here: the framework's own map answers Cupertino's
+    // transition for them, which is the platform's forward-and-backward
+    // motion. Both are what M3's transitions guidance asks a phone to use.
     expect(
       builders[TargetPlatform.android],
       isA<PredictiveBackPageTransitionsBuilder>(),
     );
+    expect(builders.containsKey(TargetPlatform.iOS), isFalse);
+    expect(builders.containsKey(TargetPlatform.macOS), isFalse);
+    // The desktop has no transition of its own, so its pages carry the app's
+    // version of the same pattern.
     expect(builders[TargetPlatform.linux], isA<NixiePageTransitionsBuilder>());
     expect(
       builders[TargetPlatform.windows],
+      isA<NixiePageTransitionsBuilder>(),
+    );
+    expect(
+      builders[TargetPlatform.fuchsia],
       isA<NixiePageTransitionsBuilder>(),
     );
   });

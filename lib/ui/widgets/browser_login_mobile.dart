@@ -14,11 +14,12 @@
 import 'dart:async';
 
 import 'package:flutter/services.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:m3e_core/m3e_core.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:nixietube/sys/browser_cookies.dart';
+import 'package:nixietube/sys/platform_features.dart'
+    show currentPlatform, ownsWebViewCookieJar;
 import 'package:webview_flutter/webview_flutter.dart';
-
-import '../../sys/browser_cookies.dart';
 
 /// The page the user signs in on.
 const loginPageUrl = 'https://music.youtube.com';
@@ -47,20 +48,23 @@ Future<String?> readSystemCookies(Uri url) async {
 ///
 /// Signing out has to take Google's own session with it: the sign-in page
 /// reads this store, so a jar left behind would sign the next attempt back
-/// into the account that just left. Best effort — platforms without the
-/// channel (iOS, desktop, tests) have no jar to clear here.
+/// into the account that just left. Best effort — only Android has the jar,
+/// and the other hosts return before asking a channel they do not have.
 Future<void> clearSystemCookies() async {
+  if (!ownsWebViewCookieJar(currentPlatform())) return;
   try {
     await _cookieChannel.invokeMethod<bool>('clearCookies');
   } on MissingPluginException {
-    // No embedded login on this platform.
-  } catch (_) {
+    // The Android build has the channel; a test host standing in for it
+    // does not, and has no jar to clear.
+  } on Object catch (_) {
     // A jar that cannot be cleared must not block signing out.
   }
 }
 
 /// The outcome of reading the cookie store behind the sign-in page.
 class LoginCheck {
+  /// Wraps the header the page yielded, or the reason there is none.
   const LoginCheck(this.header, this.status);
 
   /// The `Cookie` header when a signed-in session is present.
@@ -83,11 +87,12 @@ Future<LoginCheck> checkLoginCookie(
   String? raw;
   try {
     raw = await readCookies().timeout(const Duration(seconds: 10));
-  } catch (_) {
+  } on Object catch (_) {
     return const LoginCheck(null, 'Could not read the session — try again.');
   }
   final header = BrowserCookies.youTubeHeaderFromCookieString(raw);
   if (header != null && header.isNotEmpty) return LoginCheck(header, null);
+
   return const LoginCheck(
     null,
     'No signed-in YouTube session yet — finish the Google login in the '
@@ -105,9 +110,9 @@ Future<String?> showMobileBrowserLoginDialog(
 }) {
   final reader =
       readCookies ?? (() => readSystemCookies(Uri.parse(loginPageUrl)));
+
   return showDialog<String>(
     context: context,
-    barrierDismissible: true,
     // The dialog is a full-screen page: it owns its own SafeArea so the
     // WebView can draw behind the bars without the route insetting it twice.
     useSafeArea: false,
@@ -149,13 +154,6 @@ class _MobileBrowserLoginDialogState extends State<_MobileBrowserLoginDialog> {
     _timeout = Timer(widget.timeout, () => _finish(null));
   }
 
-  @override
-  void dispose() {
-    _timeout?.cancel();
-    _done = true;
-    super.dispose();
-  }
-
   /// Closes the dialog, answering [header] (null when the user gave up).
   Future<void> _finish(String? header) async {
     if (_done) return;
@@ -175,6 +173,7 @@ class _MobileBrowserLoginDialogState extends State<_MobileBrowserLoginDialog> {
     final header = result.header;
     if (header != null) {
       await _finish(header);
+
       return;
     }
     setState(() {
@@ -187,6 +186,7 @@ class _MobileBrowserLoginDialogState extends State<_MobileBrowserLoginDialog> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
+
     return Dialog(
       insetPadding: EdgeInsets.zero,
       backgroundColor: scheme.surface,
@@ -220,7 +220,7 @@ class _MobileBrowserLoginDialogState extends State<_MobileBrowserLoginDialog> {
             ),
             Container(
               width: double.infinity,
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
               decoration: BoxDecoration(
                 color: scheme.surfaceContainer,
                 border: Border(top: BorderSide(color: scheme.outlineVariant)),
@@ -275,6 +275,13 @@ class _MobileBrowserLoginDialogState extends State<_MobileBrowserLoginDialog> {
       ),
     );
   }
+
+  @override
+  void dispose() {
+    _timeout?.cancel();
+    _done = true;
+    super.dispose();
+  }
 }
 
 /// The sign-in page itself, in the platform WebView.
@@ -300,6 +307,7 @@ class _LoginWebViewState extends State<_LoginWebView> {
           if (uri == null || !(uri.scheme == 'https' || uri.scheme == 'http')) {
             return NavigationDecision.prevent;
           }
+
           return NavigationDecision.navigate;
         },
       ),

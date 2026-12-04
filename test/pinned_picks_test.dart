@@ -21,6 +21,7 @@ ShelfItem _browse(String browseId) => ShelfItem.browse(
 
 PinnedPicksState _state([Map<String, String>? store]) {
   final values = store ?? <String, String>{};
+
   return PinnedPicksState(
     read: (key, defaultValue) => values[key] ?? defaultValue,
     write: (key, value) => values[key] = value,

@@ -1,15 +1,16 @@
 // Add-to-playlist dialog: play-next shortcut plus one toggle row per
 // account playlist.
 
-import 'package:material_ui/material_ui.dart';
 import 'package:m3e_core/m3e_core.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/ui/app_state.dart';
 import 'package:provider/provider.dart';
-
-import '../../core/models/models.dart';
-import '../app_state.dart';
 
 /// Centered add-to-playlist dialog for the dialog track.
 class PlaylistPickerDialog extends StatelessWidget {
+  /// Builds the dialog; the track it adds and the playlists it offers are read
+  /// from the app state above it.
   const PlaylistPickerDialog({super.key});
 
   @override
@@ -41,6 +42,7 @@ class PlaylistPickerDialog extends StatelessWidget {
     );
     if (track == null) return const SizedBox.shrink();
     final mine = playlists.where((p) => p.id != '__liked').toList();
+
     return AlertDialog(
       content: SizedBox(
         width: 400,
@@ -114,6 +116,7 @@ class PlaylistPickerDialog extends StatelessWidget {
                   itemBuilder: (context, i) {
                     final pl = mine[i];
                     final member = membership[pl.id] == true;
+
                     return InkWell(
                       onTap: () => state.toggleTrackPlaylist(pl.id, track),
                       child: Padding(

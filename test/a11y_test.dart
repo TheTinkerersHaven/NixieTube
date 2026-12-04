@@ -2,9 +2,8 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:provider/provider.dart';
-
 import 'package:nixietube/ui/a11y.dart';
+import 'package:provider/provider.dart';
 
 import 'fakes.dart';
 
@@ -19,6 +18,7 @@ void main() {
         home: Builder(
           builder: (context) {
             got = motionDuration(context, d);
+
             return const SizedBox.shrink();
           },
         ),
@@ -36,6 +36,7 @@ void main() {
         home: Builder(
           builder: (context) {
             got = highContrastOf(context);
+
             return const SizedBox.shrink();
           },
         ),
@@ -51,7 +52,7 @@ void main() {
     addTearDown(() => dir.deleteSync(recursive: true));
     final tube = FakeTube();
     addTearDown(tube.close);
-    final state = await bootAppState(tester, tube: tube);
+    final state = await bootAppState(tube: tube);
     state.config.setBool('a11y.reducedMotion', true);
     const d = Duration(milliseconds: 300);
     late Duration got;
@@ -62,6 +63,7 @@ void main() {
           child: Builder(
             builder: (context) {
               got = motionDuration(context, d);
+
               return const SizedBox.shrink();
             },
           ),

@@ -7,6 +7,11 @@
 
 /// The stream behind the track that is playing.
 class StreamQuality {
+  /// Creates the record of one resolved format.
+  ///
+  /// `bitrate` is mandatory because every format carries one, even when
+  /// it is the 0 that stands for "a manifest, not a stream"; `codec` and
+  /// `loudnessDb` stay null when the player response did not name them.
   const StreamQuality({required this.bitrate, this.codec, this.loudnessDb});
 
   /// Bits per second of the chosen format; 0 when the response carried
@@ -50,11 +55,14 @@ class StreamQuality {
   /// label, and the number beside a codec already reads as a bitrate.
   String get compactLabel => [
     codecLabel,
-    bitrate < 1000 ? null : '${(bitrate / 1000).round()}k',
+    if (bitrate < 1000) null else '${(bitrate / 1000).round()}k',
   ].whereType<String>().join(' · ');
 
   /// True when there is nothing worth showing.
   bool get isEmpty => bitrate < 1000 && codecLabel == null;
+
+  @override
+  int get hashCode => Object.hash(bitrate, codec, loudnessDb);
 
   @override
   bool operator ==(Object other) =>
@@ -62,7 +70,4 @@ class StreamQuality {
       other.bitrate == bitrate &&
       other.codec == codec &&
       other.loudnessDb == loudnessDb;
-
-  @override
-  int get hashCode => Object.hash(bitrate, codec, loudnessDb);
 }

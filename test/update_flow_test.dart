@@ -3,15 +3,18 @@
 // instead of asking for a second scan.
 
 import 'package:flutter_test/flutter_test.dart';
-
-import 'fakes.dart';
-
 import 'package:nixietube/main.dart';
 import 'package:nixietube/sys/discord.dart';
 import 'package:nixietube/sys/lastfm.dart';
 import 'package:nixietube/sys/mpris.dart';
 import 'package:nixietube/sys/updater.dart';
 import 'package:nixietube/ui/app_state.dart';
+
+import 'fakes.dart';
+
+/// How far down the settings page the App updates heading has to sit for the
+/// banner's Install to land on it rather than on the top of the page.
+const _appUpdatesHeadingTopPx = 300;
 
 const _info = UpdateInfo(
   version: '9.9.9',
@@ -35,12 +38,14 @@ class _FakeUpdater extends Updater {
   @override
   Future<UpdateInfo?> checkForUpdates() async {
     checks++;
+
     return info;
   }
 
   @override
   Future<String?> applyUpdate(UpdateInfo info) async {
     applied = info;
+
     return '/tmp/NixieTube.AppImage';
   }
 }
@@ -55,7 +60,6 @@ Future<(AppState, _FakeUpdater)> _pumpApp(
 }) async {
   final updater = _FakeUpdater(_info, installable: installable);
   final state = await bootAppState(
-    tester,
     tube: FakeTube(),
     updater: updater,
     openUrl: (url) async => opened?.add(url),
@@ -70,6 +74,7 @@ Future<(AppState, _FakeUpdater)> _pumpApp(
     NixieTubeApp(state: state, mpris: mpris, discord: discord, lastfm: lastfm),
   );
   await tester.pump();
+
   return (state, updater);
 }
 
@@ -102,7 +107,7 @@ void main() {
     expect(state.focusAppUpdates, isFalse);
     expect(find.text('Version 9.9.9 is available.'), findsOneWidget);
     final title = tester.getRect(find.text('App updates'));
-    expect(title.top, lessThan(300));
+    expect(title.top, lessThan(_appUpdatesHeadingTopPx));
   });
 
   testWidgets('The updates card only rescans when asked', (tester) async {

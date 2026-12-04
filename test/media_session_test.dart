@@ -7,12 +7,11 @@ import 'dart:io';
 
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter_test/flutter_test.dart';
-
+import 'package:nixietube/core/innertube/stream_resolver.dart'
+    show ResolvedStream;
 import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/core/player/player_controller.dart';
 import 'package:nixietube/core/player/player_state.dart';
-import 'package:nixietube/core/innertube/stream_resolver.dart'
-    show ResolvedStream;
 import 'package:nixietube/sys/media_session.dart';
 
 import 'fakes.dart';
@@ -24,6 +23,22 @@ const _track = Track(
   album: AlbumRef('Album One'),
   durationSec: 200,
 );
+
+/// The length the player reports for [_track], in milliseconds: 3:20, and
+/// what the session's seek bar is built from.
+const _trackDurationMs = 200000;
+
+/// A position well into the track, in milliseconds: the session must carry
+/// what the player says rather than project from zero.
+const _midTrackPositionMs = 30000;
+
+/// A seek target on the far side of the track from [_midTrackPositionMs],
+/// so a projection left over from the old position is unmistakable.
+const _seekTargetMs = 90000;
+
+/// Where a 42-second seek lands, in milliseconds: what the player holds
+/// after `handler.seek(const Duration(seconds: 42))`.
+const _seekLandingMs = 42000;
 
 PlayerState _state({
   Track? track = _track,
@@ -67,7 +82,7 @@ void main() {
 
     test('prefers the player-reported duration', () {
       expect(
-        mediaItemFor(_track, 200000).duration,
+        mediaItemFor(_track, _trackDurationMs).duration,
         const Duration(seconds: 200),
       );
     });
@@ -121,7 +136,7 @@ void main() {
 
   group('canMoveBy', () {
     test('the head of the queue has no previous', () {
-      final s = _state(index: 0);
+      final s = _state();
       expect(canMoveBy(s, -1), isFalse);
       expect(canMoveBy(s, 1), isTrue);
     });
@@ -193,10 +208,9 @@ void main() {
 
     test('the compact view shows at most three actions', () {
       final controls = mediaControlsFor(_state(), canRate: true);
-      final compact = playbackStateFor(
-        _state(),
-        canRate: true,
-      ).androidCompactActionIndices!;
+      final state = playbackStateFor(_state(), canRate: true);
+      final compact = state.androidCompactActionIndices;
+      if (compact == null) fail('the compact view reported no actions');
       expect(compact.length, lessThanOrEqualTo(3));
       for (final i in compact) {
         expect(i, lessThan(controls.length));
@@ -204,12 +218,12 @@ void main() {
     });
 
     test('always reports the player position', () {
-      final state = playbackStateFor(_state(positionMs: 30000));
+      final state = playbackStateFor(_state(positionMs: _midTrackPositionMs));
       expect(state.updatePosition, const Duration(seconds: 30));
       // A caller can pin it, but the default is the real position: zero
       // would make the platform project the seek bar from the start.
       final pinned = playbackStateFor(
-        _state(positionMs: 30000),
+        _state(positionMs: _midTrackPositionMs),
         positionOverride: const Duration(seconds: 5),
       );
       expect(pinned.updatePosition, const Duration(seconds: 5));
@@ -346,7 +360,7 @@ void main() {
       // here only happens because the position left the window the last
       // one implies. Without it the OS keeps projecting the old
       // position and the notification's bar never goes back.
-      player.seekTo(90000);
+      player.seekTo(_seekTargetMs);
       await Future<void>.delayed(Duration.zero);
       expect(
         handler.playbackState.value.updatePosition,
@@ -387,7 +401,7 @@ void main() {
       expect(player.state.playing, isTrue);
 
       await handler.seek(const Duration(seconds: 42));
-      expect(player.state.positionMs, 42000);
+      expect(player.state.positionMs, _seekLandingMs);
 
       await handler.setRepeatMode(AudioServiceRepeatMode.all);
       expect(player.state.repeat, RepeatMode.all);
@@ -464,6 +478,7 @@ void main() {
       backgroundAudio = handler;
       addTearDown(() {
         backgroundAudio = null;
+
         return handler.disconnect();
       });
       handler.connect();

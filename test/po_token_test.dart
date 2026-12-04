@@ -29,9 +29,10 @@ String _watchPage({String? interpreterUrl}) {
   final escaped = _challengeJson(interpreterUrl: interpreterUrl)
       .replaceAll('"', r'\x22')
       .replaceAll('/', r'\/');
+
   return '<html><script>window.ytAtP = new Promise(res => window.ytAtN = res);'
       '</script><script>ytcfg.set({"EVENT_ID":"event-1","OTHER":1});</script>'
-      '<script>window.ytAtN({R:\'$escaped\'});</script></html>';
+      "<script>window.ytAtN({R:'$escaped'});</script></html>";
 }
 
 void main() {
@@ -39,8 +40,8 @@ void main() {
     final challenge = extractBotGuardChallenge(_watchPage());
 
     expect(challenge, isNotNull);
-    expect(challenge!['program'], 'program-body');
-    expect(challenge['globalName'], 'bgVm');
+    expect(challenge?['program'], 'program-body');
+    expect(challenge?['globalName'], 'bgVm');
     expect(extractEventId(_watchPage()), 'event-1');
   });
 
@@ -50,7 +51,8 @@ void main() {
   });
 
   test('only Google-hosted interpreters are trusted', () {
-    final challenge = extractBotGuardChallenge(_watchPage())!;
+    final challenge = extractBotGuardChallenge(_watchPage());
+    if (challenge == null) fail('the watch page yielded no challenge');
     expect(trustedInterpreterUrl(challenge), 'https:$_interpreterUrl');
 
     for (final url in [
@@ -59,7 +61,8 @@ void main() {
       'https://www.google.com/evil.js',
       'https://www.gstatic.com/js/th/OBn0-lcK2heSsQvwZqBdYDSSLon5TOClfDI9QSdpnEY.js',
     ]) {
-      final bad = extractBotGuardChallenge(_watchPage(interpreterUrl: url))!;
+      final bad = extractBotGuardChallenge(_watchPage(interpreterUrl: url));
+      if (bad == null) fail('the watch page yielded no challenge for $url');
       expect(
         () => trustedInterpreterUrl(bad),
         throwsA(isA<PoTokenException>()),
@@ -89,6 +92,7 @@ void main() {
           ]),
         );
       }
+
       return (404, '');
     });
     // Stands in for the WebView: the driver is asked to run, then each
@@ -105,6 +109,7 @@ void main() {
       if (script.contains('JSON.stringify(globalThis.__ntPoToken')) {
         return jsonEncode({'state': 'ready', 'value': '0,1,250,255'});
       }
+
       return '"started"';
     }
 
@@ -122,9 +127,9 @@ void main() {
     );
 
     expect(tokens, isNotNull);
-    expect(tokens!.playerRequest, 'AAH6_w');
-    expect(tokens.streamingData, 'AAH6_w');
-    expect(tokens.expired, isFalse);
+    expect(tokens?.playerRequest, 'AAH6_w');
+    expect(tokens?.streamingData, 'AAH6_w');
+    expect(tokens?.expired, isFalse);
     expect(requests, [
       'GET www.youtube.com/watch',
       'GET www.google.com/js/th/OBn0-lcK2heSsQvwZqBdYDSSLon5TOClfDI9QSdpnEY.js',
@@ -143,9 +148,11 @@ void main() {
     final dio = mockDio((options) async {
       if (options.uri.path == '/watch') {
         watchReads++;
+
         return (200, _watchPage());
       }
       if (options.uri.host == 'www.google.com') return (200, 'interpreter();');
+
       return (
         200,
         jsonEncode([
@@ -166,6 +173,7 @@ void main() {
         if (script.contains('__ntPoToken')) {
           return jsonEncode({'state': 'ready', 'value': '1,2,3'});
         }
+
         return '"started"';
       },
       userAgent: 'test-agent',
@@ -182,6 +190,7 @@ void main() {
     final dio = mockDio((options) async {
       if (options.uri.path == '/watch') return (200, _watchPage());
       if (options.uri.host == 'www.google.com') return (200, 'interpreter();');
+
       return (
         200,
         jsonEncode([

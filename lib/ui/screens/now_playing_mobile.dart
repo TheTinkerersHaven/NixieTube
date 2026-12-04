@@ -4,20 +4,21 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:material_ui/material_ui.dart' hide RepeatMode;
 import 'package:m3e_core/m3e_core.dart';
+import 'package:material_ui/material_ui.dart' hide RepeatMode;
+import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/core/player/player_state.dart';
+import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/screens/now_playing_screen.dart';
+import 'package:nixietube/ui/theme.dart';
+import 'package:nixietube/ui/widgets/artwork_image.dart';
+import 'package:nixietube/ui/widgets/quality_pill.dart';
 import 'package:provider/provider.dart';
-
-import '../../core/models/models.dart';
-import '../../core/player/player_state.dart';
-import '../app_state.dart';
-import '../theme.dart';
-import '../widgets/artwork_image.dart';
-import '../widgets/quality_pill.dart';
-import 'now_playing_screen.dart';
 
 /// Mobile full-screen view for Now Playing.
 class NowPlayingMobile extends StatefulWidget {
+  /// Creates the view for `track`, told which actions the account allows
+  /// and what the sleep timer is doing.
   const NowPlayingMobile({
     super.key,
     required this.track,
@@ -28,16 +29,37 @@ class NowPlayingMobile extends StatefulWidget {
     required this.sleepEndsAt,
   });
 
+  /// The track on screen: its cover, title, credits and menu.
   final Track track;
+
+  /// Whether an account is signed in, which is what draws the like and
+  /// dislike buttons and allows adding the track to a playlist.
   final bool signedIn;
+
+  /// Whether the library is reachable, so the menu can offer adding the
+  /// track to a playlist.
   final bool libraryAvailable;
+
+  /// Whether anything is queued behind the current track, which decides
+  /// whether the menu offers clearing it.
   final bool hasQueue;
+
+  /// Which sleep timer is running, drawn as the timer entry's icon.
   final SleepTimerMode sleepMode;
+
+  /// When the sleep timer pauses playback, in epoch milliseconds; null
+  /// unless `sleepMode` is a fixed duration.
   final int? sleepEndsAt;
 
   @override
   State<NowPlayingMobile> createState() => _NowPlayingMobileState();
 }
+
+/// Height the fixed control deck needs under the artwork at text scale 1,
+/// and how much more each extra scale unit adds: the deck is not scaled by
+/// the artwork, so the budget has to grow with the font.
+const _deckBaseDp = 316.0;
+const _deckPerScaleDp = 160.0;
 
 /// Height the fixed control deck (title, credits, transport, sheet pill)
 /// needs under the artwork at the current text scale.
@@ -48,8 +70,14 @@ class NowPlayingMobile extends StatefulWidget {
 /// into the sheet.
 double _deckBudget(BuildContext context) {
   final scale = MediaQuery.textScalerOf(context).scale(1);
-  return 316.0 + (scale - 1) * 160.0;
+
+  return _deckBaseDp + (scale - 1) * _deckPerScaleDp;
 }
+
+/// White over the artwork at these alphas: the transport's action pills,
+/// and the layer a press paints under the pointer.
+const _actionPillAlpha = 0.08;
+const _actionLayerAlpha = 0.12;
 
 class _NowPlayingMobileState extends State<NowPlayingMobile> {
   final M3EMenuController _menuController = M3EMenuController();
@@ -66,15 +94,6 @@ class _NowPlayingMobileState extends State<NowPlayingMobile> {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _openSheet(context, initialTab: 1);
       });
-    }
-  }
-
-  @override
-  void didUpdateWidget(NowPlayingMobile old) {
-    super.didUpdateWidget(old);
-    if (old.track.videoId != widget.track.videoId) {
-      _pendingRating = null;
-      _pendingVideoId = null;
     }
   }
 
@@ -131,7 +150,7 @@ class _NowPlayingMobileState extends State<NowPlayingMobile> {
                       child: Padding(
                         // Keep the tabs and their rows off the sheet's
                         // rounded edges and the gesture pill.
-                        padding: EdgeInsets.symmetric(
+                        padding: const EdgeInsets.symmetric(
                           horizontal: screenPadding,
                         ),
                         child: TabsColumn(
@@ -151,6 +170,63 @@ class _NowPlayingMobileState extends State<NowPlayingMobile> {
         );
       },
     );
+  }
+
+  List<Widget> _buildMenuItems(
+    BuildContext context,
+    AppState state,
+    Track track,
+  ) {
+    return [
+      M3EMenuItemButton(
+        leadingIcon: const Icon(Icons.link_rounded),
+        onPressed: () =>
+            unawaited(handleNowMenu(context, NowMenuAction.shareLink, track)),
+        child: const Text('Share link'),
+      ),
+      M3EMenuItemButton(
+        leadingIcon: const Icon(Icons.open_in_new_rounded),
+        onPressed: () =>
+            unawaited(handleNowMenu(context, NowMenuAction.openYoutube, track)),
+        child: const Text('Open in YouTube'),
+      ),
+      if (widget.signedIn && widget.libraryAvailable)
+        M3EMenuItemButton(
+          leadingIcon: const Icon(Icons.playlist_add_rounded),
+          onPressed: () => unawaited(state.openPlaylistDialog(track)),
+          child: const Text('Add to playlist'),
+        ),
+      if (widget.hasQueue)
+        M3EMenuItemButton(
+          leadingIcon: const Icon(Icons.delete_sweep_outlined),
+          onPressed: () => unawaited(
+            handleNowMenu(context, NowMenuAction.clearUpNext, track),
+          ),
+          child: const Text('Clear up next'),
+        ),
+      M3EMenuItemButton(
+        leadingIcon: Icon(
+          widget.sleepMode != SleepTimerMode.off
+              ? Icons.bedtime_rounded
+              : Icons.bedtime_outlined,
+        ),
+        onPressed: () =>
+            unawaited(handleNowMenu(context, NowMenuAction.sleepTimer, track)),
+        child: Text(
+          sleepMenuLabel(widget.sleepMode, widget.sleepEndsAt),
+          overflow: TextOverflow.ellipsis,
+        ),
+      ),
+    ];
+  }
+
+  @override
+  void didUpdateWidget(NowPlayingMobile old) {
+    super.didUpdateWidget(old);
+    if (old.track.videoId != widget.track.videoId) {
+      _pendingRating = null;
+      _pendingVideoId = null;
+    }
   }
 
   @override
@@ -182,8 +258,9 @@ class _NowPlayingMobileState extends State<NowPlayingMobile> {
     final sourceName = context.select<AppState, String>(
       (s) => s.playerState.queueSourceName,
     );
-    final actionPillBg = Colors.white.withValues(alpha: 0.08);
-    final actionLayerBg = Colors.white.withValues(alpha: 0.12);
+    final actionPillBg = Colors.white.withValues(alpha: _actionPillAlpha);
+    final actionLayerBg = Colors.white.withValues(alpha: _actionLayerAlpha);
+
     return GestureDetector(
       behavior: HitTestBehavior.translucent,
       onVerticalDragEnd: (details) {
@@ -191,7 +268,7 @@ class _NowPlayingMobileState extends State<NowPlayingMobile> {
         if (v > 300) {
           state.closeNow();
         } else if (v < -300) {
-          _openSheet(context, initialTab: 0);
+          _openSheet(context);
         }
       },
       child: Column(
@@ -279,7 +356,6 @@ class _NowPlayingMobileState extends State<NowPlayingMobile> {
                     Padding(
                       padding: const EdgeInsets.only(left: sideInset, right: 2),
                       child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.center,
                         children: [
                           Expanded(
                             child: Column(
@@ -326,8 +402,8 @@ class _NowPlayingMobileState extends State<NowPlayingMobile> {
                                             state,
                                             track.artists[i],
                                           ),
-                                          borderRadius: BorderRadius.circular(
-                                            4,
+                                          borderRadius: const BorderRadius.all(
+                                            Radius.circular(4),
                                           ),
                                           child: Text(
                                             track.artists[i].name,
@@ -357,9 +433,11 @@ class _NowPlayingMobileState extends State<NowPlayingMobile> {
                               padding: const EdgeInsets.all(4),
                               decoration: BoxDecoration(
                                 color: actionPillBg,
-                                borderRadius: BorderRadius.circular(999),
+                                borderRadius: const BorderRadius.all(
+                                  Radius.circular(999),
+                                ),
                                 border: Border.all(
-                                  color: Colors.white.withValues(alpha: 0.10),
+                                  color: Colors.white.withValues(alpha: 0.1),
                                 ),
                               ),
                               child: Row(
@@ -507,9 +585,9 @@ class _NowPlayingMobileState extends State<NowPlayingMobile> {
                               backgroundColor: Colors.white,
                               foregroundColor: Colors.black,
                               minimumSize: const Size(72, 72),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(
-                                  ExpressiveCorners.extraLarge,
+                              shape: const RoundedRectangleBorder(
+                                borderRadius: BorderRadius.all(
+                                  Radius.circular(ExpressiveCorners.extraLarge),
                                 ),
                               ),
                             ),
@@ -543,74 +621,71 @@ class _NowPlayingMobileState extends State<NowPlayingMobile> {
                   ],
                 );
 
-                final bottomActions = Padding(
-                  padding: const EdgeInsets.only(
+                // The margin sits outside the pill's decoration, as the
+                // Padding it replaces did.
+                final bottomActions = Container(
+                  margin: const EdgeInsets.only(
                     left: sideInset,
                     right: sideInset,
                     bottom: 4,
                   ),
-                  child: Container(
-                    height: 52,
-                    padding: const EdgeInsets.all(4),
-                    decoration: BoxDecoration(
-                      color: actionPillBg,
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(
-                        color: Colors.white.withValues(alpha: 0.10),
+                  height: 52,
+                  padding: const EdgeInsets.all(4),
+                  decoration: BoxDecoration(
+                    color: actionPillBg,
+                    borderRadius: const BorderRadius.all(Radius.circular(999)),
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: 0.1),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: FilledButton.tonalIcon(
+                          onPressed: () => _openSheet(context),
+                          style: FilledButton.styleFrom(
+                            backgroundColor: actionLayerBg,
+                            foregroundColor: scheme.onSurface,
+                            fixedSize: const Size.fromHeight(44),
+                            padding: EdgeInsets.zero,
+                            shape: const StadiumBorder(),
+                          ),
+                          icon: const Icon(Icons.queue_music_rounded, size: 18),
+                          label: const Text('Up next'),
+                        ),
                       ),
-                    ),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: FilledButton.tonalIcon(
-                            onPressed: () => _openSheet(context, initialTab: 0),
-                            style: FilledButton.styleFrom(
-                              backgroundColor: actionLayerBg,
-                              foregroundColor: scheme.onSurface,
-                              fixedSize: const Size.fromHeight(44),
-                              padding: EdgeInsets.zero,
-                              shape: const StadiumBorder(),
-                            ),
-                            icon: const Icon(
-                              Icons.queue_music_rounded,
-                              size: 18,
-                            ),
-                            label: const Text('Up next'),
+                      const SizedBox(width: 4),
+                      Expanded(
+                        child: FilledButton.tonalIcon(
+                          onPressed: () => _openSheet(context, initialTab: 1),
+                          style: FilledButton.styleFrom(
+                            backgroundColor: actionLayerBg,
+                            foregroundColor: scheme.onSurface,
+                            fixedSize: const Size.fromHeight(44),
+                            padding: EdgeInsets.zero,
+                            shape: const StadiumBorder(),
+                          ),
+                          icon: const Icon(Icons.lyrics_rounded, size: 18),
+                          label: const Text('Lyrics'),
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      Center(
+                        child: IconButton(
+                          onPressed: () => _openSheet(context, initialTab: 2),
+                          tooltip: 'Info',
+                          style: IconButton.styleFrom(
+                            backgroundColor: actionLayerBg,
+                            foregroundColor: scheme.onSurface,
+                            fixedSize: const Size(44, 44),
+                          ),
+                          icon: const Icon(
+                            Icons.info_outline_rounded,
+                            size: 18,
                           ),
                         ),
-                        const SizedBox(width: 4),
-                        Expanded(
-                          child: FilledButton.tonalIcon(
-                            onPressed: () => _openSheet(context, initialTab: 1),
-                            style: FilledButton.styleFrom(
-                              backgroundColor: actionLayerBg,
-                              foregroundColor: scheme.onSurface,
-                              fixedSize: const Size.fromHeight(44),
-                              padding: EdgeInsets.zero,
-                              shape: const StadiumBorder(),
-                            ),
-                            icon: const Icon(Icons.lyrics_rounded, size: 18),
-                            label: const Text('Lyrics'),
-                          ),
-                        ),
-                        const SizedBox(width: 4),
-                        Center(
-                          child: IconButton(
-                            onPressed: () => _openSheet(context, initialTab: 2),
-                            tooltip: 'Info',
-                            style: IconButton.styleFrom(
-                              backgroundColor: actionLayerBg,
-                              foregroundColor: scheme.onSurface,
-                              fixedSize: const Size(44, 44),
-                            ),
-                            icon: const Icon(
-                              Icons.info_outline_rounded,
-                              size: 18,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
+                      ),
+                    ],
                   ),
                 );
 
@@ -651,53 +726,5 @@ class _NowPlayingMobileState extends State<NowPlayingMobile> {
         ],
       ),
     );
-  }
-
-  List<Widget> _buildMenuItems(
-    BuildContext context,
-    AppState state,
-    Track track,
-  ) {
-    return [
-      M3EMenuItemButton(
-        leadingIcon: const Icon(Icons.link_rounded),
-        onPressed: () =>
-            unawaited(handleNowMenu(context, NowMenuAction.shareLink, track)),
-        child: const Text('Share link'),
-      ),
-      M3EMenuItemButton(
-        leadingIcon: const Icon(Icons.open_in_new_rounded),
-        onPressed: () =>
-            unawaited(handleNowMenu(context, NowMenuAction.openYoutube, track)),
-        child: const Text('Open in YouTube'),
-      ),
-      if (widget.signedIn && widget.libraryAvailable)
-        M3EMenuItemButton(
-          leadingIcon: const Icon(Icons.playlist_add_rounded),
-          onPressed: () => unawaited(state.openPlaylistDialog(track)),
-          child: const Text('Add to playlist'),
-        ),
-      if (widget.hasQueue)
-        M3EMenuItemButton(
-          leadingIcon: const Icon(Icons.delete_sweep_outlined),
-          onPressed: () => unawaited(
-            handleNowMenu(context, NowMenuAction.clearUpNext, track),
-          ),
-          child: const Text('Clear up next'),
-        ),
-      M3EMenuItemButton(
-        leadingIcon: Icon(
-          widget.sleepMode != SleepTimerMode.off
-              ? Icons.bedtime_rounded
-              : Icons.bedtime_outlined,
-        ),
-        onPressed: () =>
-            unawaited(handleNowMenu(context, NowMenuAction.sleepTimer, track)),
-        child: Text(
-          sleepMenuLabel(widget.sleepMode, widget.sleepEndsAt),
-          overflow: TextOverflow.ellipsis,
-        ),
-      ),
-    ];
   }
 }

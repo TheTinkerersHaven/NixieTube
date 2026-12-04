@@ -7,10 +7,6 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:provider/provider.dart';
-
-import 'fakes.dart';
-
 import 'package:nixietube/core/artwork/artwork_store.dart';
 import 'package:nixietube/core/innertube/auth_session.dart';
 import 'package:nixietube/core/innertube/stream_resolver.dart';
@@ -19,13 +15,25 @@ import 'package:nixietube/core/player/player_controller.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/screens/now_playing_screen.dart';
-import 'package:nixietube/ui/widgets/player_bar.dart';
 import 'package:nixietube/ui/theme.dart';
+import 'package:nixietube/ui/widgets/player_bar.dart';
+import 'package:provider/provider.dart';
+
+import 'fakes.dart';
+
+/// The length the fixture track reports, and the one the batch read stamps
+/// onto the up-next row.
+const _trackLengthSec = 200;
+const _stampedLengthSec = 245;
+
+/// Pump turns the stamp chain gets to land.
+const _stampDrainTurns = 5;
 
 class _SlowTube extends FakeTube {
   @override
   Future<bool> rate(String videoId, RatingStatus rating) async {
     await Future<void>.delayed(const Duration(milliseconds: 200));
+
     return rateResult;
   }
 }
@@ -90,6 +98,7 @@ Future<AppState> _boot(WidgetTester tester, FakeTube tube) async {
   ]);
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 100));
+
   return state;
 }
 
@@ -142,7 +151,7 @@ void main() {
       const Track(videoId: 'q2', title: 'Two'),
     ]);
     // Drain the stamp chain: player stream -> batch fetch -> restamp.
-    for (var i = 0; i < 5; i++) {
+    for (var i = 0; i < _stampDrainTurns; i++) {
       await tester.pump(const Duration(milliseconds: 100));
     }
     expect(state.player.state.queue.length, 2);
@@ -152,9 +161,9 @@ void main() {
     expect(state.player.state.queue[1].rating, RatingStatus.like);
     // …and its length rides along on that same read (list rows like home
     // shelves carry none at all, so unplayed rows would read blank).
-    expect(state.player.state.queue[1].durationSec, 245);
+    expect(state.player.state.queue[1].durationSec, _stampedLengthSec);
     // A row that already knows its length keeps it.
-    expect(state.player.state.queue[0].durationSec, 200);
+    expect(state.player.state.queue[0].durationSec, _trackLengthSec);
     state.player.dispose();
     await tester.pump();
   });
@@ -194,10 +203,9 @@ void main() {
       final tube = FakeTube()..rateResult = true;
       final state = await _boot(tester, tube);
       // Start with the track already liked.
-      state.player.updateTrackRating(
-        state.player.state.current!.videoId,
-        RatingStatus.like,
-      );
+      final current =
+          state.player.state.current ?? fail('a track should be playing');
+      state.player.updateTrackRating(current.videoId, RatingStatus.like);
       await tester.pump();
       expect(state.player.state.current?.rating, RatingStatus.like);
       // Tap like — should send indifferent (unlike).
@@ -222,7 +230,7 @@ void main() {
       const AccountPlaylist(id: '__liked', title: 'Liked songs', itemCount: 0),
     );
     await tester.pump();
-    expect(state.openedPlaylist!.tracks, isEmpty);
+    expect(state.openedPlaylist?.tracks, isEmpty);
 
     // The track is neither playing nor queued: the old code only looked
     // at the player, so a rail like never reached the liked list.
@@ -241,7 +249,7 @@ void main() {
     expect(ok, isTrue);
     expect(state.liked.map((t) => t.videoId), contains('r1'));
     expect(state.playlists.where((p) => p.id == '__liked'), isNotEmpty);
-    expect(state.openedPlaylist!.tracks.map((t) => t.videoId), contains('r1'));
+    expect(state.openedPlaylist?.tracks.map((t) => t.videoId), contains('r1'));
 
     // Unliking the last song clears the list, the open view and the
     // library card instead of leaving a stale entry behind.
@@ -253,7 +261,7 @@ void main() {
     await tester.pump();
 
     expect(state.liked, isEmpty);
-    expect(state.openedPlaylist!.tracks, isEmpty);
+    expect(state.openedPlaylist?.tracks, isEmpty);
     expect(state.playlists.where((p) => p.id == '__liked'), isEmpty);
     state.player.dispose();
     await tester.pump();

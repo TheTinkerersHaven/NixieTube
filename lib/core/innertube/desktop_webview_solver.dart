@@ -14,6 +14,37 @@ class DesktopWebViewChallengeSolver {
   Future<Webview>? _opening;
   Future<String> _tail = Future.value('');
 
+  /// Evaluates [script] and returns the JSON string it produced.
+  ///
+  /// Solves are serialized: the WebView runs one script at a time, and
+  /// the prefetch fires several resolves together.
+  ///
+  /// The document is kept, not retired: a blank `data:` page has no
+  /// Trusted Types policy, so repeated `Function(...)` evaluations work
+  /// there — measured with `tool/webkit_probe.dart`, four small ones and
+  /// the real 3.8 MB artifact twice in one document, all answering. That
+  /// is what lets a pre-solved player stay compiled in `window` between
+  /// solves (347 ms to compile, 84 ms to answer again) instead of being
+  /// recompiled by every fresh page.
+  Future<String> solve({
+    required String lib,
+    required String core,
+    required String script,
+  }) {
+    final run = _tail.then((_) => _solveNow(lib, core, script));
+    _tail = run.then((_) => '', onError: (_) => '');
+
+    return run;
+  }
+
+  /// Closes the hidden window. Safe to call when none was created.
+  Future<void> close() async {
+    final web = _web;
+    _web = null;
+    _opening = null;
+    await web?.close();
+  }
+
   Future<Webview> _ensure(String lib, String core) async {
     final existing = _web;
     if (existing != null) return existing;
@@ -35,7 +66,6 @@ class DesktopWebViewChallengeSolver {
         windowWidth: 1,
         windowHeight: 1,
         openHidden: true,
-        title: '',
         titleBar: TitleBarOptions(
           showNavigation: false,
           showReload: false,
@@ -55,17 +85,18 @@ class DesktopWebViewChallengeSolver {
         'data:text/html;charset=utf-8,<html><body></body></html>',
       );
       await _waitUntilLoaded(web);
-    } catch (_) {
+    } on Object catch (_) {
       // The window exists already: closing it here is what keeps a failing
       // solve from leaving a hidden browser (tens of MB) behind for the
       // rest of the run.
       try {
         await web.close();
-      } catch (_) {}
+      } on Object catch (_) {}
       rethrow;
     }
     _web = web;
     _opening = null;
+
     return web;
   }
 
@@ -86,30 +117,7 @@ class DesktopWebViewChallengeSolver {
 
   bool _isLoading(Webview web) => web.navigationState.value.isLoading;
 
-  /// Evaluates [script] and returns the JSON string it produced.
-  ///
-  /// Solves are serialized: the WebView runs one script at a time, and
-  /// the prefetch fires several resolves together. The page is reloaded
-  /// first because the composer's Trusted Types policy rejects the
-  /// solver's `Function(...)` evaluation on every document after the
-  /// first; a fresh document resets that.
-  Future<String> solve({
-    required String lib,
-    required String core,
-    required String script,
-    bool retire = true,
-  }) {
-    final run = _tail.then((_) => _solveNow(lib, core, script, retire: retire));
-    _tail = run.then((_) => '', onError: (_) => '');
-    return run;
-  }
-
-  Future<String> _solveNow(
-    String lib,
-    String core,
-    String script, {
-    required bool retire,
-  }) async {
+  Future<String> _solveNow(String lib, String core, String script) async {
     final web = await _ensure(lib, core);
     final Object? result;
     try {
@@ -124,13 +132,7 @@ class DesktopWebViewChallengeSolver {
       await _discard(web);
       rethrow;
     }
-    if (retire) {
-      // WebKit's composer enforces a Trusted Types policy that rejects
-      // the solver's `Function(...)` evaluation after the first script
-      // in a document. Retire this document and open a fresh one now,
-      // so the next solve (often minutes away) does not pay for it.
-      unawaited(_retireAndPrepare(lib, core, web));
-    }
+
     return result?.toString() ?? '';
   }
 
@@ -141,25 +143,6 @@ class DesktopWebViewChallengeSolver {
     _opening = null;
     try {
       await web.close();
-    } catch (_) {}
-  }
-
-  Future<void> _retireAndPrepare(String lib, String core, Webview web) async {
-    if (identical(_web, web)) _web = null;
-    _opening = null;
-    try {
-      await web.close();
-    } catch (_) {}
-    try {
-      await _ensure(lib, core);
-    } catch (_) {}
-  }
-
-  /// Closes the hidden window. Safe to call when none was created.
-  Future<void> close() async {
-    final web = _web;
-    _web = null;
-    _opening = null;
-    await web?.close();
+    } on Object catch (_) {}
   }
 }

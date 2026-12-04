@@ -5,20 +5,19 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/theme.dart';
+import 'package:nixietube/ui/widgets/about_card.dart';
+import 'package:nixietube/ui/widgets/artist_action_group.dart';
+import 'package:nixietube/ui/widgets/artist_panel_mobile.dart';
+import 'package:nixietube/ui/widgets/loading_placeholders.dart';
+import 'package:nixietube/ui/widgets/palette_backdrop.dart';
+import 'package:nixietube/ui/widgets/rails.dart';
+import 'package:nixietube/ui/widgets/track_row.dart';
 import 'package:provider/provider.dart';
 import 'package:silky_scroll/silky_scroll.dart';
 import 'package:skeletonizer/skeletonizer.dart';
-
-import '../../core/models/models.dart';
-import '../app_state.dart';
-import '../theme.dart';
-import '../widgets/about_card.dart';
-import '../widgets/artist_action_group.dart';
-import '../widgets/artist_panel_mobile.dart';
-import '../widgets/loading_placeholders.dart';
-import '../widgets/palette_backdrop.dart';
-import '../widgets/rails.dart';
-import '../widgets/track_row.dart';
 
 /// Shared horizontal page gutter across the hero, collapsed bar, and body.
 double _horizontalGutter(bool compact) => compact ? screenPadding : gutter;
@@ -31,8 +30,10 @@ const double _aboutColumnWidth = 360.0;
 /// Phones keep the collapsing banner hero and get the compact content
 /// panel below it; wider windows keep the full layout.
 class ArtistScreen extends StatelessWidget {
+  /// Creates the page for the artist detail the user opened.
   const ArtistScreen({required this.artist, super.key});
 
+  /// The artist whose page is shown, as the browse page returned it.
   final ArtistDetail artist;
 
   @override
@@ -43,13 +44,14 @@ class ArtistScreen extends StatelessWidget {
     final playingId = context.select<AppState, String?>(
       (s) => s.playerState.current?.videoId,
     );
-    final seeAll = artist.songsPlaylistId == null
+    final songsPlaylistId = artist.songsPlaylistId;
+    final seeAll = songsPlaylistId == null
         ? null
         : () {
             final item = BrowseItem(
               title: 'Top songs',
               subtitle: artist.name,
-              browseId: artist.songsPlaylistId!,
+              browseId: songsPlaylistId,
               browseParams: artist.songsPlaylistParams,
               thumbnails: artist.thumbnails,
             );
@@ -108,6 +110,7 @@ class ArtistScreen extends StatelessWidget {
                               ],
                             );
                             if (!hasBio) return songs;
+
                             return Stack(
                               children: [
                                 Padding(
@@ -186,6 +189,7 @@ class ArtistScreen extends StatelessWidget {
         ),
       ],
     );
+
     // The page's own controls take the hero banner's accent, the way an
     // album page takes its cover's: Play all, the action group, See all and
     // the playing row all read the scheme's primary. The navigation and the
@@ -205,12 +209,12 @@ class ArtistScreen extends StatelessWidget {
 /// placeholder content, so banner, buttons, songs, rails and bio
 /// reveal in place.
 class ArtistScreenSkeleton extends StatelessWidget {
+  /// Creates the placeholder shown while the artist page is still loading.
   const ArtistScreenSkeleton({super.key});
 
   @override
   Widget build(BuildContext context) {
     return const Skeletonizer(
-      enabled: true,
       enableSwitchAnimation: true,
       child: ArtistScreen(artist: placeholderArtist),
     );
@@ -233,12 +237,14 @@ class _TopSongs extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final songs = artist.topSongs;
+
     return LayoutBuilder(
       builder: (context, c) {
         final widthCols = (c.maxWidth / 560).floor().clamp(1, 3);
         final cols = widthCols;
-        final shown = math.min(songs.length, cols * 5).toInt();
+        final shown = math.min(songs.length, cols * 5);
         final perCol = (shown / cols).ceil().clamp(1, 5);
+
         return Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -292,6 +298,7 @@ class _ArtistAppBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final compact = isCompactLayout(context);
     final height = MediaQuery.sizeOf(context).height;
+
     return SliverAppBar(
       pinned: true,
       expandedHeight: compact
@@ -311,13 +318,28 @@ class _ArtistAppBar extends StatelessWidget {
 /// loses its circular backdrop. The hero identity row (artist name,
 /// subscriber count, and channel subscribe pill) scrolls away with the hero;
 /// once it nears the toolbar, the compact bar title slides in.
+/// Scroll share over which the banner has finished fading into the bar.
+const _bannerFadeShare = 0.65;
+
+/// Bar height used until the app bar has measured its scroll extent.
+const _fallbackBarHeight = 56.0;
+
+/// Leftmost the back button may sit, however narrow the gutter.
+const _minBackButtonLeft = 4.0;
+
+/// Inset of the 24dp back icon inside its 48dp avatar, per side.
+const _backIconInset = 12.0;
+
+/// Diameter of the back button's avatar, which the collapsed title sits past.
+const _backButtonDiameter = 48.0;
+
 class _ArtistFlexibleSpace extends StatelessWidget {
   const _ArtistFlexibleSpace({required this.artist, required this.bannerUrl});
 
+  static double _lerp(double a, double b, double t) => a + (b - a) * t;
+
   final ArtistDetail artist;
   final String? bannerUrl;
-
-  static double _lerp(double a, double b, double t) => a + (b - a) * t;
 
   @override
   Widget build(BuildContext context) {
@@ -335,7 +357,7 @@ class _ArtistFlexibleSpace extends StatelessWidget {
         : 1.0;
     // The banner stays solid for the first part of the collapse, then
     // fades into the bar's surface colour.
-    final bannerOpacity = (t / 0.65).clamp(0.0, 1.0);
+    final bannerOpacity = (t / _bannerFadeShare).clamp(0.0, 1.0);
     // Banner and scrim keep their full size and are clipped by the
     // shrinking bar, so the image doesn't rescale while scrolling.
     final heroHeight = maxExtent > current ? maxExtent : current;
@@ -355,7 +377,7 @@ class _ArtistFlexibleSpace extends StatelessWidget {
       0.0,
       1.0,
     );
-    final barHeight = minExtent > 0 ? minExtent : 56.0;
+    final barHeight = minExtent > 0 ? minExtent : _fallbackBarHeight;
     // The back button's circular backdrop and white icon follow the
     // banner: solid over the image, gone once the bar is plain.
     final iconColor = Color.lerp(
@@ -368,8 +390,11 @@ class _ArtistFlexibleSpace extends StatelessWidget {
     final horizontalGutter = _horizontalGutter(compact);
     // Align the 24dp back icon inside the 48dp CircleAvatar with the page's
     // left gutter keyline, and place the collapsed title one spaceSm past it.
-    final backButtonLeft = math.max(4.0, horizontalGutter - 12.0);
-    final collapsedTitleLeft = backButtonLeft + 48.0 + spaceSm;
+    final backButtonLeft = math.max(
+      _minBackButtonLeft,
+      horizontalGutter - _backIconInset,
+    );
+    final collapsedTitleLeft = backButtonLeft + _backButtonDiameter + spaceSm;
     // The flexible space spans the status bar (SliverAppBar's primary
     // inset does not apply to it), so the controls are pushed below it.
     final topPadding = MediaQuery.viewPaddingOf(context).top;
@@ -386,9 +411,9 @@ class _ArtistFlexibleSpace extends StatelessWidget {
             child: Stack(
               fit: StackFit.expand,
               children: [
-                if (bannerUrl != null)
+                if (bannerUrl case final bannerUrl?)
                   _BannerImage(
-                    url: bannerUrl!,
+                    url: bannerUrl,
                     alignment: const Alignment(0, -0.25),
                   ),
                 // Fill the full [heroHeight] and scale stops by [scrimScale]
@@ -421,9 +446,9 @@ class _ArtistFlexibleSpace extends StatelessWidget {
                           Colors.black.withValues(alpha: 0.16),
                           Colors.black.withValues(alpha: 0.0),
                           surface.withValues(alpha: 0.0),
-                          surface.withValues(alpha: 0.10),
+                          surface.withValues(alpha: 0.1),
                           surface.withValues(alpha: 0.32),
-                          surface.withValues(alpha: 0.60),
+                          surface.withValues(alpha: 0.6),
                           surface.withValues(alpha: 0.86),
                           surface,
                           surface,
@@ -540,6 +565,7 @@ class _HeroIdentityRow extends StatelessWidget {
       ],
     );
     if (compact) return name;
+
     return LayoutBuilder(
       builder: (context, c) {
         // The group fills the About column's width — both sit on the same
@@ -560,6 +586,7 @@ class _HeroIdentityRow extends StatelessWidget {
             ],
           );
         }
+
         return Row(
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
@@ -627,8 +654,10 @@ class _BannerImageState extends State<_BannerImage> {
           // An active ancestor scope paints the shimmer itself;
           // otherwise the bone brings its own scope.
           if (ancestorLoading) return bone;
-          return const Skeletonizer(enabled: true, child: bone);
+
+          return const Skeletonizer(child: bone);
         }
+
         // Banner decodes at display width, not the 1920px source.
         return Image.memory(
           bytes,

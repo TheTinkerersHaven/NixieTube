@@ -7,9 +7,9 @@
 import 'dart:async';
 import 'dart:io';
 
-import '../../core/innertube/inner_tube.dart';
-import '../../core/models/models.dart';
-import '../../sys/paths.dart' show configDir;
+import 'package:nixietube/core/innertube/inner_tube.dart';
+import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/sys/paths.dart' show configDir;
 
 /// Stamps search sections with the locally known ratings.
 typedef StampSearchSections = Map<String, List<ShelfItem>> Function(
@@ -24,6 +24,8 @@ typedef RecordEnrichedRating = void Function(Track track);
 
 /// The loaded state of the search results.
 class SearchUiState {
+  /// Creates the state of one set of results, empty until the first response
+  /// for the query lands.
   SearchUiState({
     this.query = '',
     this.loading = false,
@@ -32,13 +34,22 @@ class SearchUiState {
     this.error,
   });
 
+  /// The submitted query the results belong to, trimmed — not the text being
+  /// typed.
   String query;
+
+  /// Whether the request for this query is still in flight.
   bool loading;
+
+  /// Result shelves keyed by the section title the response gave them
+  /// (`Songs`, `Albums`, …).
   Map<String, List<ShelfItem>> sections;
 
   /// The entity of the top-result card shelf (the best match), when the
   /// "All" response carried one.
   ShelfItem? bestMatch;
+
+  /// The failure rendered for the user, or null when the search did not fail.
   String? error;
 
   /// Creates a copy with optional overrides.
@@ -104,6 +115,12 @@ class SearchState {
   /// Live autocomplete suggestions for the query being typed.
   List<String> get searchSuggestions => List.unmodifiable(_suggestions);
 
+  /// The recorded search queries, newest first.
+  List<String> get searchHistory => List.unmodifiable(_searchHistory);
+
+  /// The path of the file the search history is persisted to.
+  File get _searchHistoryFile => File('${configDir().path}/search-history.txt');
+
   /// Fetches autocomplete suggestions for [query], dropping stale answers.
   Future<void> fetchSuggestions(String query) async {
     final q = query.trim();
@@ -111,6 +128,7 @@ class SearchState {
     if (q.isEmpty) {
       _suggestions = [];
       onChanged();
+
       return;
     }
     try {
@@ -118,7 +136,7 @@ class SearchState {
       if (gen != _suggestGen) return;
       _suggestions = found;
       onChanged();
-    } catch (_) {
+    } on Object catch (_) {
       if (gen != _suggestGen) return;
       _suggestions = [];
       onChanged();
@@ -132,18 +150,13 @@ class SearchState {
     onChanged();
   }
 
-  /// The recorded search queries, newest first.
-  List<String> get searchHistory => List.unmodifiable(_searchHistory);
-
-  /// The path of the file the search history is persisted to.
-  File get _searchHistoryFile => File('${configDir().path}/search-history.txt');
-
   /// Reads the persisted search history into memory.
   void loadSearchHistory() {
     try {
       final f = _searchHistoryFile;
       if (!f.existsSync()) {
         _searchHistory = [];
+
         return;
       }
       _searchHistory = f
@@ -153,7 +166,7 @@ class SearchState {
           .toSet()
           .take(historyLimit)
           .toList();
-    } catch (_) {
+    } on Object catch (_) {
       _searchHistory = [];
     }
   }
@@ -179,7 +192,7 @@ class SearchState {
     try {
       final f = _searchHistoryFile;
       if (await f.exists()) await f.delete();
-    } catch (_) {}
+    } on Object catch (_) {}
   }
 
   /// Drops one query from the in-memory and the persisted history.
@@ -208,21 +221,35 @@ class SearchState {
       if (gen != _searchGen) return;
       _search = SearchUiState(
         query: normalized,
-        loading: false,
         sections: stampSections(result.sections),
         bestMatch: result.bestMatch,
       );
       onChanged();
       await _enrichSongRows(normalized, result.sections, gen);
-    } catch (e) {
+    } on Object catch (e) {
       if (gen != _searchGen) return;
       _search = SearchUiState(
         query: normalized,
-        loading: false,
         error: formatError(e),
       );
       onChanged();
     }
+  }
+
+  /// Clears the current search results and query.
+  void clearSearch() {
+    _search = SearchUiState();
+    onChanged();
+  }
+
+  /// Replaces the result sections, keeping the current query.
+  void replaceSections(Map<String, List<ShelfItem>> sections) {
+    _search = SearchUiState(
+      query: _search.query,
+      sections: stampSections(sections),
+      bestMatch: _search.bestMatch,
+    );
+    onChanged();
   }
 
   /// Replaces the enriched song rows with their freshly resolved tracks.
@@ -243,14 +270,15 @@ class SearchState {
       stamped[key] = items.map((item) {
         if (item is SongItem) {
           final fresh = byId[item.track.videoId];
+
           return fresh == null ? item : SongItem(fresh);
         }
+
         return item;
       }).toList();
     });
     _search = SearchUiState(
       query: normalized,
-      loading: false,
       sections: stampSections(stamped),
       bestMatch: _search.bestMatch,
     );
@@ -260,25 +288,9 @@ class SearchState {
     onChanged();
   }
 
-  /// Clears the current search results and query.
-  void clearSearch() {
-    _search = SearchUiState();
-    onChanged();
-  }
-
-  /// Replaces the result sections, keeping the current query.
-  void replaceSections(Map<String, List<ShelfItem>> sections) {
-    _search = SearchUiState(
-      query: _search.query,
-      sections: stampSections(sections),
-      bestMatch: _search.bestMatch,
-    );
-    onChanged();
-  }
-
   Future<void> _persistSearchHistory() async {
     try {
       await _searchHistoryFile.writeAsString('${_searchHistory.join('\n')}\n');
-    } catch (_) {}
+    } on Object catch (_) {}
   }
 }

@@ -16,13 +16,18 @@ String? _header(Map<String, dynamic> headers, String name) {
   for (final e in headers.entries) {
     if (e.key.toLowerCase() == name.toLowerCase()) {
       final v = e.value;
+
       return v is String ? v : v?.toString();
     }
   }
+
   return null;
 }
 
 (int, Object) _envelope(Object json) => (200, jsonEncode(json));
+
+/// Length the fixture video reports, in seconds.
+const _videoLengthSec = 200.0;
 
 void main() {
   group('watchtime reporting', () {
@@ -43,6 +48,7 @@ void main() {
             'videoDetails': {'lengthSeconds': '200'},
           });
         }
+
         return (404, '');
       });
 
@@ -56,12 +62,12 @@ void main() {
       final ctx = await tube.watchtimeContext('deadbeef');
       tube.close();
 
-      expect(ctx, isNotNull);
-      expect(ctx!.ei, 'test-ei');
+      if (ctx == null) fail('no watchtime context');
+      expect(ctx.ei, 'test-ei');
       expect(ctx.plid, 'test-plid');
       expect(ctx.of, 'test-of');
       expect(ctx.vm, 'test-vm');
-      expect(ctx.lenSec, 200.0);
+      expect(ctx.lenSec, _videoLengthSec);
       expect(ctx.ptrackingUrl, 'https://music.youtube.com/watch?v=deadbeef');
     });
 
@@ -103,6 +109,7 @@ void main() {
           if (u.contains('/watch?v=')) return (404, '');
           // feedback endpoint.
           if (u.contains('/feedback')) return _envelope(<String, dynamic>{});
+
           return (404, '');
         });
 
@@ -179,6 +186,7 @@ void main() {
         }
         if (u.contains('/player')) {
           playerCalls.add(u);
+
           return _envelope({
             'playbackTracking': {
               'videostatsWatchtimeUrl': {
@@ -195,6 +203,7 @@ void main() {
         }
         if (u.contains('/api/stats/')) return (204, '');
         if (u.contains('/feedback')) return _envelope({});
+
         return (404, '');
       });
 
@@ -269,10 +278,12 @@ void main() {
         }
         if (u.contains('/api/stats/watchtime')) {
           watchtimeUrls.add(u);
+
           return (204, '');
         }
         if (u.contains('/api/stats/')) return (204, '');
         if (u.contains('/feedback')) return _envelope({});
+
         return (404, '');
       });
 
@@ -312,11 +323,13 @@ void main() {
       expect(watchtimeUrls[1], contains('final=1'));
       // rtn incremented between heartbeats.
       final firstRtn = RegExp(r'rtn=(\d+)')
-          .firstMatch(watchtimeUrls[0])!
-          .group(1)!;
+          .firstMatch(watchtimeUrls[0])
+          ?.group(1);
+      if (firstRtn == null) fail('no rtn in the first heartbeat');
       final secondRtn = RegExp(r'rtn=(\d+)')
-          .firstMatch(watchtimeUrls[1])!
-          .group(1)!;
+          .firstMatch(watchtimeUrls[1])
+          ?.group(1);
+      if (secondRtn == null) fail('no rtn in the second heartbeat');
       expect(int.parse(secondRtn), greaterThan(int.parse(firstRtn)));
     });
 
@@ -328,9 +341,11 @@ void main() {
           final u = options.uri.toString();
           if (u.contains('/api/stats/')) {
             statsCalled.add(u);
+
             return (204, '');
           }
           if (u.contains('/feedback')) return _envelope({});
+
           return (404, '');
         });
 

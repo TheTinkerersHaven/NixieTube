@@ -11,8 +11,14 @@ import 'package:crypto/crypto.dart';
 /// Origin mixed into the `SAPISIDHASH` digest, mirroring the web client.
 const sapisidOrigin = 'https://music.youtube.com';
 
+/// How many of the pasted cookie's names the refusal message lists before it
+/// stops counting.
+const _listedCookieNames = 12;
+
 /// Credentials attached to InnerTube requests. All-null is anonymous.
 class AuthSession {
+  /// Credentials for a request, each set only when the flow that built the
+  /// session supplied it; a field left null is one that is not sent.
   const AuthSession({
     this.cookie,
     this.sapisidHash,
@@ -41,12 +47,13 @@ class AuthSession {
 
   /// True when no credential of any kind is present.
   bool get isAnonymous =>
-      (cookie == null || cookie!.isEmpty) &&
-      (sapisidHash == null || sapisidHash!.isEmpty) &&
-      (accessToken == null || accessToken!.isEmpty);
+      (cookie?.isEmpty ?? true) &&
+      (sapisidHash?.isEmpty ?? true) &&
+      (accessToken?.isEmpty ?? true);
 
-  /// Current Unix time in seconds (SAPISIDHASH timestamp).
-  static int _nowSecs() => DateTime.now().millisecondsSinceEpoch ~/ 1000;
+  @override
+  int get hashCode =>
+      Object.hash(cookie, sapisidHash, accessToken, sessionToken);
 
   /// Derives a cookie session (with fresh `SAPISIDHASH`) from a pasted
   /// Cookie header, so users copy ONE DevTools field. Prefers
@@ -65,24 +72,12 @@ class AuthSession {
     final clean = sapisid?.trim().replaceAll('"', '');
     if (clean == null || clean.isEmpty) return null;
     final timestamp = _nowSecs();
+
     return AuthSession(
       cookie: cookie,
       sapisidHash:
           '${timestamp}_${deriveSapisidHash(timestamp, clean, origin)}',
     );
-  }
-
-  /// Extracts one cookie value by name from a `;`-joined header.
-  static String? _cookieValue(String cookie, String name) {
-    for (final pair in cookie.split(';')) {
-      final idx = pair.indexOf('=');
-      if (idx < 0) continue;
-      if (pair.substring(0, idx).trim() == name) {
-        final v = pair.substring(idx + 1).trim();
-        if (v.isNotEmpty) return v;
-      }
-    }
-    return null;
   }
 
   /// `"<timestamp>_<sha1(timestamp + ' ' + sapisid + ' ' + origin)>"`,
@@ -93,6 +88,7 @@ class AuthSession {
     String origin = sapisidOrigin,
   ]) {
     final digest = sha1.convert(utf8.encode('$timestamp $sapisid $origin'));
+
     return digest.toString();
   }
 
@@ -104,17 +100,30 @@ class AuthSession {
       other.accessToken == accessToken &&
       other.sessionToken == sessionToken;
 
-  @override
-  int get hashCode =>
-      Object.hash(cookie, sapisidHash, accessToken, sessionToken);
+  /// Current Unix time in seconds (SAPISIDHASH timestamp).
+  static int _nowSecs() => DateTime.now().millisecondsSinceEpoch ~/ 1000;
+
+  /// Extracts one cookie value by name from a `;`-joined header.
+  static String? _cookieValue(String cookie, String name) {
+    for (final pair in cookie.split(';')) {
+      final idx = pair.indexOf('=');
+      if (idx < 0) continue;
+      if (pair.substring(0, idx).trim() == name) {
+        final v = pair.substring(idx + 1).trim();
+        if (v.isNotEmpty) return v;
+      }
+    }
+
+    return null;
+  }
 }
 
 /// Validates pasted cookie text for the login flow, returning a
 /// user-facing reason when it cannot yield a session.
 String? validateCookie(String rawCookie) {
   if (rawCookie.contains('…') || rawCookie.contains('...')) {
-    return 'The pasted cookie looks TRUNCATED (it contains \'…\'). '
-        'In DevTools, click \'view source\' next to Request Headers and copy '
+    return "The pasted cookie looks TRUNCATED (it contains '…'). "
+        "In DevTools, click 'view source' next to Request Headers and copy "
         'the full Cookie line, the pretty view cuts long values off.';
   }
   if (AuthSession.fromCookie(rawCookie) == null) {
@@ -125,17 +134,19 @@ String? validateCookie(String rawCookie) {
         final k = pair.substring(0, idx).trim();
         if (k.isNotEmpty && !names.contains(k)) {
           names.add(k);
-          if (names.length >= 12) break;
+          if (names.length >= _listedCookieNames) break;
         }
       }
     }
     if (names.isEmpty) {
       return 'The pasted text contains no cookies at all. '
-          'Copy the whole \'Cookie\' header value.';
+          "Copy the whole 'Cookie' header value.";
     }
+
     return 'Found cookies: ${names.join(', ')}. '
         'None is __Secure-3PAPISID/SAPISID. '
         'Copy the Cookie header of a music.youtube.com request while logged in.';
   }
+
   return null;
 }

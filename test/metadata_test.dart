@@ -40,12 +40,34 @@ void main() {
     });
   });
 
+  group('featured credits', () {
+    test('a credit is a word of its own', () {
+      expect(hasFeaturedCredit('Song (feat. X)'), isTrue);
+      expect(hasFeaturedCredit('Song ft. X'), isTrue);
+      expect(hasFeaturedCredit('Song w/ X'), isTrue);
+      // The letters inside another word are not a credit: "ft" in "left"
+      // and in "Soft" used to count.
+      expect(hasFeaturedCredit('You left me hanging.'), isFalse);
+      expect(hasFeaturedCredit('Soft Cell (Live)'), isFalse);
+    });
+
+    test('two different titles are not made equal by a stray ft', () {
+      // Both titles used to be cut down to "You le" before they were
+      // compared, so the credited candidate won over a title belonging to a
+      // different song.
+      expect(
+        preferredTrackTitle('You left me (feat. A)', 'You left home (feat. B)'),
+        'You left me (feat. A)',
+      );
+    });
+  });
+
   group('hasGenericReleaseArtist', () {
     test('flags empty and placeholder credits only', () {
       Track track(String id, List<String> artists) => Track(
         videoId: id,
         title: 'T',
-        artists: artists.map((n) => ArtistRef(n)).toList(),
+        artists: artists.map(ArtistRef.new).toList(),
       );
       expect(hasGenericReleaseArtist(track('a', [])), isTrue);
       expect(hasGenericReleaseArtist(track('b', ['Release'])), isTrue);
@@ -94,11 +116,17 @@ void main() {
   });
 
   group('isoDuration', () {
+    // What each ISO-8601 string comes to in seconds.
+    const pt4m13sSeconds = 253;
+    const pt1h2m3sSeconds = 3723;
+    const pt25sSeconds = 25;
+    const pt2mSeconds = 120;
+
     test('parses ISO-8601', () {
-      expect(isoDuration('PT4M13S'), 253);
-      expect(isoDuration('PT1H2M3S'), 3723);
-      expect(isoDuration('PT25S'), 25);
-      expect(isoDuration('PT2M'), 120);
+      expect(isoDuration('PT4M13S'), pt4m13sSeconds);
+      expect(isoDuration('PT1H2M3S'), pt1h2m3sSeconds);
+      expect(isoDuration('PT25S'), pt25sSeconds);
+      expect(isoDuration('PT2M'), pt2mSeconds);
       expect(isoDuration(null), 0);
       expect(isoDuration(''), 0);
       expect(isoDuration('bogus'), 0);

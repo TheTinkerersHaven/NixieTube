@@ -7,19 +7,19 @@ import 'dart:io';
 import 'package:flutter/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:provider/provider.dart';
-
-import 'fakes.dart';
-
 import 'package:nixietube/core/artwork/artwork_store.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/innertube/stream_resolver.dart';
 import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/core/player/player_controller.dart';
+import 'package:nixietube/sys/platform_features.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/screens/now_playing_screen.dart';
 import 'package:nixietube/ui/widgets/track_row.dart';
+import 'package:provider/provider.dart';
+
+import 'fakes.dart';
 
 /// InnerTube stub: no network, no retry timers outliving the test.
 class _QuietTube extends InnerTube {
@@ -100,6 +100,7 @@ Future<AppState> _bootUpNext(
   // Bounded pumps: a playing row keeps scheduling frames, so settling here
   // would only wait out the ticker.
   await tester.pump(const Duration(milliseconds: 400));
+
   return state;
 }
 
@@ -139,5 +140,23 @@ void main() {
       findsOneWidget,
     );
     expect(find.byIcon(Icons.drag_handle_rounded), findsWidgets);
+  });
+
+  testWidgets('sideways phone: the wide layout keeps the handle and the hold', (
+    tester,
+  ) async {
+    // The wide layout on a host with no mouse: the handle is not hover-
+    // revealed there, so it has to be on screen, and the row's menu has to
+    // open from a hold — a right-click never comes.
+    debugHostOverride = AppPlatform.android;
+    addTearDown(() => debugHostOverride = null);
+    await _bootUpNext(tester, size: const Size(1200, 800));
+
+    expect(find.byIcon(Icons.drag_handle_rounded), findsWidgets);
+
+    await tester.longPress(find.byType(TrackRow).first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Remove from queue'), findsOneWidget);
   });
 }

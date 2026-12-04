@@ -5,15 +5,10 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:material_ui/material_ui.dart';
-import 'package:m3e_core/m3e_core.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
-
-import 'fakes.dart';
-
-import 'package:provider/provider.dart';
-
+import 'package:m3e_core/m3e_core.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/artwork/artwork_store.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/innertube/stream_resolver.dart';
@@ -27,6 +22,30 @@ import 'package:nixietube/ui/widgets/artwork_image.dart';
 import 'package:nixietube/ui/widgets/player_bar.dart';
 import 'package:nixietube/ui/widgets/seek_slider.dart';
 import 'package:nixietube/ui/widgets/track_row.dart';
+import 'package:provider/provider.dart';
+
+import 'fakes.dart';
+
+/// What the fake engine reports for the length of whatever is playing.
+const _fakeDurationMs = 200000;
+
+/// Length of the tracks this suite builds, in seconds.
+const _trackDurationSec = 200;
+
+/// Ticker windows pumped at a still position, and the ticks they carry.
+const _positionTickWindows = 5;
+
+/// Height of the loading squiggle, and of the slot it is centred in.
+const _progressIndicatorHeight = 12;
+const _progressSlotHeight = 24;
+
+/// A position that moved: progress, not volume.
+const _movedPositionMs = 2000;
+
+/// The volume the drag is driven to — half, as the controller's int and as
+/// the slider's own double.
+const _volumePercent = 50;
+const _volumeSliderValue = 50.0;
 
 class _FakeEngine extends FakeEngine {
   bool playing = false;
@@ -34,6 +53,7 @@ class _FakeEngine extends FakeEngine {
   @override
   Future<String?> play(String url, {String? nextUrl}) async {
     playing = true;
+
     return null;
   }
 
@@ -55,7 +75,7 @@ class _FakeEngine extends FakeEngine {
   @override
   int positionMs() => 0;
   @override
-  int durationMs() => 200000;
+  int durationMs() => _fakeDurationMs;
   @override
   bool isPlaying() => playing;
 }
@@ -97,6 +117,7 @@ void main() {
           builder: (context) {
             context.watch<AppState>();
             builds++;
+
             return const SizedBox.shrink();
           },
         ),
@@ -110,10 +131,10 @@ void main() {
     expect(afterPlay, greaterThan(1));
 
     // Five ticker windows of pure position updates.
-    for (var i = 0; i < 5; i++) {
+    for (var i = 0; i < _positionTickWindows; i++) {
       await tester.pump(const Duration(milliseconds: 600));
     }
-    expect(ticks, greaterThanOrEqualTo(5));
+    expect(ticks, greaterThanOrEqualTo(_positionTickWindows));
     expect(
       builds,
       afterPlay,
@@ -156,6 +177,7 @@ void main() {
         openUrl: (_) async {},
       );
       addTearDown(state.dispose);
+
       return (state: state, player: player, tube: tube);
     }
 
@@ -173,7 +195,7 @@ void main() {
         videoId: id,
         title: 'Title $id',
         artists: [const ArtistRef('Uno')],
-        durationSec: 200,
+        durationSec: _trackDurationSec,
         explicit: explicit,
       );
       env.player.playTracks([song('v1', true)]);
@@ -266,24 +288,26 @@ void main() {
       final indRect = tester.getRect(
         find.byType(M3ELinearWavyProgressIndicator),
       );
-      expect(indRect.height, 12);
+      expect(indRect.height, _progressIndicatorHeight);
       tester
           .element(find.byType(M3ELinearWavyProgressIndicator))
           .visitAncestorElements((e) {
             final w = e.widget;
-            if (w is SizedBox && w.height == 24) {
+            if (w is SizedBox && w.height == _progressSlotHeight) {
               expect(
                 indRect.center.dy,
                 tester.getRect(find.byWidget(w)).center.dy,
               );
+
               return false;
             }
+
             return true;
           });
 
       // Resolved: the seek slider takes the same fixed slot,
       // so the bar must not move.
-      gate.complete(ResolvedStream(url: 'https://x/v1', bitrate: 1));
+      gate.complete(const ResolvedStream(url: 'https://x/v1', bitrate: 1));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 100));
       expect(find.byType(SeekSlider), findsOneWidget);
@@ -349,7 +373,8 @@ void main() {
 
       // Hold the background metadata merge back so the assertions
       // below run against a deterministic queue state.
-      env.tube.enrichGate = Completer<Track>();
+      final enrichGate = Completer<Track>();
+      env.tube.enrichGate = enrichGate;
       env.player.playTracks([
         const Track(
           videoId: 'v1',
@@ -366,7 +391,7 @@ void main() {
 
       // Release the enrichment with a fixed credit: the merge replaces
       // the track object, and the bar's track select must fire for it.
-      env.tube.enrichGate!.complete(
+      enrichGate.complete(
         const Track(
           videoId: 'v1',
           title: 'One',
@@ -483,6 +508,7 @@ void main() {
             home: StatefulBuilder(
               builder: (context, setState) {
                 setOuter = setState;
+
                 return Scaffold(body: ArtworkImage(url, size: 48));
               },
             ),
@@ -521,7 +547,6 @@ void main() {
       addTearDown(() => dir.deleteSync(recursive: true));
       final store = _CountingStore(
         cacheDirPath: '${dir.path}/art',
-        result: null,
       );
       final env = buildApp(art: store);
       String? url = 'https://x/missing.png';
@@ -533,6 +558,7 @@ void main() {
             home: StatefulBuilder(
               builder: (context, setState) {
                 setOuter = setState;
+
                 return Scaffold(body: ArtworkImage(url, size: 48));
               },
             ),
@@ -679,7 +705,7 @@ void main() {
       expect(rowMenu, findsNothing);
 
       final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
-      await mouse.addPointer(location: Offset.zero);
+      addTearDown(mouse.removePointer);
       await mouse.moveTo(tester.getCenter(row));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
@@ -702,17 +728,16 @@ void main() {
   group('volume isolation', () {
     test('volume-only detection', () {
       const track = Track(videoId: 'v', title: 'T');
-      final base = PlayerState(
+      const base = PlayerState(
         current: track,
         playing: true,
-        volume: 80,
         positionMs: 1000,
       );
       final quieter = base.copyWith(volume: 60);
       expect(isVolumeOnlyUpdate(base, quieter), isTrue);
       expect(isProgressOnlyUpdate(base, quieter), isFalse);
       // Position movement is progress, not volume.
-      final moved = base.copyWith(positionMs: 2000);
+      final moved = base.copyWith(positionMs: _movedPositionMs);
       expect(isVolumeOnlyUpdate(base, moved), isFalse);
       expect(isProgressOnlyUpdate(base, moved), isTrue);
       // Combined changes still take the full notify path.
@@ -759,6 +784,7 @@ void main() {
                     builder: (context) {
                       context.watch<AppState>();
                       builds++;
+
                       return const SizedBox.shrink();
                     },
                   ),
@@ -784,7 +810,7 @@ void main() {
       final afterPlay = builds;
       expect(afterPlay, greaterThan(1));
 
-      player.setVolume(50);
+      player.setVolume(_volumePercent);
       await tester.pump();
       expect(state.volumeTick.value, greaterThan(0));
       expect(
@@ -798,7 +824,7 @@ void main() {
           .widgetList<M3ESlider>(find.byType(M3ESlider))
           .map((s) => s.value)
           .toList();
-      expect(values, contains(50.0));
+      expect(values, contains(_volumeSliderValue));
       player.dispose();
       await tester.pump();
     });
@@ -889,6 +915,7 @@ class _QuietTube extends InnerTube {
   Future<Track> enrichTrack(Track track) async {
     final gate = enrichGate;
     if (gate != null) return gate.future;
+
     return track;
   }
 
@@ -906,6 +933,7 @@ class _CountingStore extends ArtworkStore {
   @override
   Future<File?> file(String url) {
     calls++;
+
     return Future.value(result);
   }
 

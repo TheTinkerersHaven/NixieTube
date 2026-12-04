@@ -19,6 +19,7 @@ SysConfig _config() {
   final config = SysConfig(configPath: '${dir.path}/config.properties');
   config.listenbrainzEnabled = true;
   config.listenbrainzToken = 'tok';
+
   return config;
 }
 
@@ -53,6 +54,7 @@ void main() {
         requests.add(
           jsonDecode(options.data as String) as Map<String, dynamic>,
         );
+
         return (200, '{}');
       }),
     );
@@ -65,7 +67,7 @@ void main() {
       album: AlbumRef('Rec'),
       durationSec: 200,
     );
-    await service.update(PlayerState(current: track, playing: true));
+    await service.update(const PlayerState(current: track, playing: true));
 
     expect(requests, hasLength(1));
     expect(requests.first['listen_type'], 'playing_now');
@@ -77,7 +79,7 @@ void main() {
 
     // Half of 200s is 100s: the threshold for this track.
     await service.update(
-      PlayerState(current: track, playing: true, positionMs: 100000),
+      const PlayerState(current: track, playing: true, positionMs: 100000),
     );
     expect(requests, hasLength(2));
     expect(requests[1]['listen_type'], 'single');
@@ -86,7 +88,7 @@ void main() {
 
     // No second scrobble for the same play.
     await service.update(
-      PlayerState(current: track, playing: true, positionMs: 150000),
+      const PlayerState(current: track, playing: true, positionMs: 150000),
     );
     expect(requests, hasLength(2));
   });
@@ -99,15 +101,16 @@ void main() {
         requests.add(
           jsonDecode(options.data as String) as Map<String, dynamic>,
         );
+
         return (200, '{}');
       }),
     );
     addTearDown(service.dispose);
 
     const short = Track(videoId: 's', title: 'Short', durationSec: 20);
-    await service.update(PlayerState(current: short, playing: true));
+    await service.update(const PlayerState(current: short, playing: true));
     await service.update(
-      PlayerState(current: short, playing: true, positionMs: 15000),
+      const PlayerState(current: short, playing: true, positionMs: 15000),
     );
     expect(requests, hasLength(1));
     expect(requests.first['listen_type'], 'playing_now');

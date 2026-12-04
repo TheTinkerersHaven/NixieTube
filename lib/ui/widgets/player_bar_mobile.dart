@@ -3,17 +3,18 @@
 // slim progress line.
 
 import 'package:material_ui/material_ui.dart';
+import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/theme.dart';
+import 'package:nixietube/ui/widgets/artwork_image.dart';
 import 'package:provider/provider.dart';
-
-import '../../core/models/models.dart';
-import '../app_state.dart';
-import '../theme.dart';
-import 'artwork_image.dart';
 
 /// Compact mini player bar for mobile / narrow layouts.
 class PlayerBarMobile extends StatefulWidget {
+  /// Creates the bar; [tappable] opens Now Playing when it is pressed.
   const PlayerBarMobile({super.key, this.tappable = true});
 
+  /// Whether pressing the bar opens Now Playing.
   final bool tappable;
 
   @override
@@ -21,14 +22,6 @@ class PlayerBarMobile extends StatefulWidget {
 }
 
 class _PlayerBarMobileState extends State<PlayerBarMobile> {
-  /// Live horizontal drag, in logical pixels, for the lean the card gives
-  /// under the finger. A notifier, so a drag repaints the card's offset
-  /// instead of rebuilding the bar and the labels inside it. It holds the
-  /// raw travel: the lean is `clamp`ed from it when painting, so the
-  /// decision at the end of the gesture still sees how far the finger went
-  /// once the card has stopped leaning.
-  final ValueNotifier<double> _drag = ValueNotifier(0);
-
   /// How far the card leans while a swipe is in progress, and how far the
   /// finger has to travel — or how fast it has to leave — for the gesture
   /// to count. The thresholds are deliberately generous: the bar is small
@@ -38,11 +31,13 @@ class _PlayerBarMobileState extends State<PlayerBarMobile> {
   static const double _minFlickTravel = 28;
   static const double _minFlickVelocity = 700;
 
-  @override
-  void dispose() {
-    _drag.dispose();
-    super.dispose();
-  }
+  /// Live horizontal drag, in logical pixels, for the lean the card gives
+  /// under the finger. A notifier, so a drag repaints the card's offset
+  /// instead of rebuilding the bar and the labels inside it. It holds the
+  /// raw travel: the lean is `clamp`ed from it when painting, so the
+  /// decision at the end of the gesture still sees how far the finger went
+  /// once the card has stopped leaning.
+  final ValueNotifier<double> _drag = ValueNotifier(0);
 
   void _onDragUpdate(DragUpdateDetails details) {
     _drag.value += details.delta.dx;
@@ -85,12 +80,16 @@ class _PlayerBarMobileState extends State<PlayerBarMobile> {
       shadowColor: Colors.black.withValues(alpha: 0.3),
       color: scheme.surfaceContainer,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(ExpressiveCorners.medium),
+        borderRadius: const BorderRadius.all(
+          Radius.circular(ExpressiveCorners.medium),
+        ),
         side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.4)),
       ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
-        borderRadius: BorderRadius.circular(ExpressiveCorners.medium),
+        borderRadius: const BorderRadius.all(
+          Radius.circular(ExpressiveCorners.medium),
+        ),
         onTap: !widget.tappable
             ? null
             : () {
@@ -217,6 +216,12 @@ class _PlayerBarMobileState extends State<PlayerBarMobile> {
       ),
     );
   }
+
+  @override
+  void dispose() {
+    _drag.dispose();
+    super.dispose();
+  }
 }
 
 class _MiniProgressBar extends StatelessWidget {
@@ -226,6 +231,7 @@ class _MiniProgressBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final state = context.read<AppState>();
     final scheme = Theme.of(context).colorScheme;
+
     // Playback progress arrives on its own notifier, not through
     // `notifyListeners`: a tick twice a second must not rebuild the app.
     // Reading the position with `select` instead would leave the bar
@@ -236,6 +242,7 @@ class _MiniProgressBar extends StatelessWidget {
         final pos = state.playerState.positionMs;
         final dur = state.playerState.durationMs;
         final progress = dur > 0 ? (pos / dur).clamp(0.0, 1.0) : 0.0;
+
         return SizedBox(
           height: 2.5,
           child: LinearProgressIndicator(

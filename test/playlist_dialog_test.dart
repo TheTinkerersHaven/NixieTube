@@ -7,23 +7,21 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:material_ui/material_ui.dart';
-import 'package:m3e_core/m3e_core.dart';
 import 'package:flutter_test/flutter_test.dart';
-
-import 'fakes.dart';
-
-import 'package:provider/provider.dart';
-
+import 'package:m3e_core/m3e_core.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/artwork/artwork_store.dart';
+import 'package:nixietube/core/innertube/account_library.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/innertube/stream_resolver.dart';
-import 'package:nixietube/core/innertube/account_library.dart';
 import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/core/player/player_controller.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/widgets/playlist_dialog.dart';
+import 'package:provider/provider.dart';
+
+import 'fakes.dart';
 
 class _FakeTube extends InnerTube {
   @override
@@ -84,12 +82,14 @@ class _FakeLibrary extends AccountLibrary {
   Future<String?> playlistItemId(String playlistId, String videoId) async {
     final gate = membershipGate;
     if (gate != null) await gate.future;
+
     return playlistId == 'pl1' ? 'item-1' : null;
   }
 
   @override
   Future<bool> addToPlaylist(String playlistId, String videoId) async {
     added.add('$playlistId:$videoId');
+
     return true;
   }
 
@@ -148,7 +148,8 @@ void main() {
 
     // Hold the membership checks: the dialog must show the
     // spinner while they are in flight…
-    fake.membershipGate = Completer<void>();
+    final gate = Completer<void>();
+    fake.membershipGate = gate;
     final fut = state.openPlaylistDialog(_track);
     await tester.pump();
     expect(find.byType(M3ELoadingIndicator), findsOneWidget);
@@ -157,7 +158,7 @@ void main() {
     // …and resolve into the rows once they land (before the
     // fix this second half never happened: the loading-flag
     // flip rebuilt nothing, so the spinner stayed forever).
-    fake.membershipGate!.complete();
+    gate.complete();
     await fut;
     await tester.pump();
     expect(find.byType(M3ELoadingIndicator), findsNothing);

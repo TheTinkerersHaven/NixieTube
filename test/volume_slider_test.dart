@@ -1,9 +1,8 @@
-import 'package:material_ui/material_ui.dart';
-import 'package:provider/provider.dart';
 import 'package:flutter_test/flutter_test.dart';
-
+import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/volume_slider.dart';
+import 'package:provider/provider.dart';
 
 import 'fakes.dart';
 
@@ -13,7 +12,7 @@ void main() {
   ) async {
     final tube = FakeTube();
     addTearDown(tube.close);
-    final state = await bootAppState(tester, tube: tube);
+    final state = await bootAppState(tube: tube);
     await tester.pumpWidget(
       MaterialApp(
         theme: buildTheme(),

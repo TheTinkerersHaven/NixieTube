@@ -5,15 +5,14 @@
 
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart' hide RepeatMode;
+import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/core/player/player_state.dart';
+import 'package:nixietube/sys/platform_features.dart';
+import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/format.dart';
+import 'package:nixietube/ui/widgets/seek_slider.dart';
+import 'package:nixietube/ui/widgets/volume_slider.dart';
 import 'package:provider/provider.dart';
-
-import '../../core/models/models.dart';
-import '../../core/player/player_state.dart';
-import '../../sys/platform_features.dart';
-import '../app_state.dart';
-import '../format.dart';
-import 'seek_slider.dart';
-import 'volume_slider.dart';
 
 /// Diameter / bounding box of the primary play/pause control.
 const double barPlaySize = 46.0;
@@ -28,6 +27,13 @@ const double thumbPillHeight = 40.0;
 /// bar's contents without moving it or the page above it.
 const double playerBarHeight = 96.0;
 
+/// Corner radius of the play control while it is playing; paused it is a
+/// circle, so the caller halves [barPlaySize] instead.
+const double _playingCornerRadius = 14.0;
+
+/// Inset that squares the thumb pill's button inside the pill.
+const int _thumbButtonInset = 8;
+
 /// A clock label rebuilt on progress ticks only, reading the live player
 /// snapshot instead of rebuilding the surrounding bar.
 class _Clock extends StatelessWidget {
@@ -38,6 +44,7 @@ class _Clock extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final state = context.read<AppState>();
+
     return ValueListenableBuilder<int>(
       valueListenable: state.progressTick,
       builder: (context, _, _) => buildText(state.player.state),
@@ -51,6 +58,7 @@ class _Clock extends StatelessWidget {
 /// The right clock displays total track length rather than remaining time so
 /// the two ends of the bar read as the song's own bounds.
 class PlayerProgress extends StatelessWidget {
+  /// Creates the line; [thumbHeight] sizes the seek bar's thumb.
   const PlayerProgress({
     super.key,
     required this.state,
@@ -59,7 +67,10 @@ class PlayerProgress extends StatelessWidget {
     this.loading = false,
   });
 
+  /// The app state the clocks and the seek bar read.
   final AppState state;
+
+  /// Height of the seek bar's thumb, so the bar matches the row it sits in.
   final double thumbHeight;
 
   /// False while nothing is loaded: the bar then renders an inert line.
@@ -76,6 +87,7 @@ class PlayerProgress extends StatelessWidget {
       color: theme.colorScheme.onSurfaceVariant,
       fontFeatures: const [FontFeature.tabularFigures()],
     );
+
     return Row(
       children: [
         _Clock(buildText: (s) => Text(formatClock(s.positionMs), style: style)),
@@ -104,12 +116,14 @@ class PlayerProgress extends StatelessWidget {
 /// playing and a circle when paused, matching the mobile player's tactile
 /// geometry inside a fixed [barPlaySize] footprint.
 class PlayerTransport extends StatelessWidget {
+  /// Creates the transport row for [state].
   const PlayerTransport({
     super.key,
     required this.state,
     this.showSecondaryActions = true,
   });
 
+  /// The app state the buttons drive.
   final AppState state;
 
   /// Whether to show Shuffle and Repeat alongside core transport controls.
@@ -137,7 +151,7 @@ class PlayerTransport extends StatelessWidget {
     final idle = track == null;
 
     // M3 Expressive shape morph: rounded square while playing, circle when paused.
-    final playRadius = playing ? 14.0 : barPlaySize / 2;
+    final playRadius = playing ? _playingCornerRadius : barPlaySize / 2;
 
     return Row(
       mainAxisSize: MainAxisSize.min,
@@ -163,7 +177,7 @@ class PlayerTransport extends StatelessWidget {
           child: loading
               // M3E loading shapes instead of a circular spinner, inside the
               // button's exact footprint so neighboring controls never shift.
-              ? Center(
+              ? const Center(
                   child: M3ELoadingIndicator(
                     constraints: BoxConstraints.tightFor(
                       width: barPlaySize * 0.8,
@@ -234,8 +248,10 @@ class PlayerTransport extends StatelessWidget {
 /// Playing control — using theme-adaptive surface tokens so it works across
 /// both dark and light color schemes.
 class PlayerThumbPair extends StatefulWidget {
+  /// Creates the pair; both buttons act on [state]'s current track.
   const PlayerThumbPair({super.key, required this.state});
 
+  /// The app state the ratings are read from and written to.
   final AppState state;
 
   @override
@@ -247,16 +263,6 @@ class _PlayerThumbPairState extends State<PlayerThumbPair> {
   /// taps can never race each other.
   RatingStatus? _pending;
   String? _pendingVideoId;
-
-  @override
-  void didUpdateWidget(PlayerThumbPair old) {
-    super.didUpdateWidget(old);
-    final id = widget.state.playerState.current?.videoId;
-    if (_pendingVideoId != null && id != _pendingVideoId) {
-      _pending = null;
-      _pendingVideoId = null;
-    }
-  }
 
   Future<void> _rate(RatingStatus rating) async {
     if (_pending != null) return;
@@ -276,6 +282,16 @@ class _PlayerThumbPairState extends State<PlayerThumbPair> {
   }
 
   @override
+  void didUpdateWidget(PlayerThumbPair old) {
+    super.didUpdateWidget(old);
+    final id = widget.state.playerState.current?.videoId;
+    if (_pendingVideoId != null && id != _pendingVideoId) {
+      _pending = null;
+      _pendingVideoId = null;
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     final signedIn = context.select<AppState, bool>((s) => s.account != null);
     final track = context.select<AppState, Track?>(
@@ -284,7 +300,7 @@ class _PlayerThumbPairState extends State<PlayerThumbPair> {
     if (!signedIn || track == null) return const SizedBox.shrink();
 
     final scheme = Theme.of(context).colorScheme;
-    final buttonSize = thumbPillHeight - 8;
+    const buttonSize = thumbPillHeight - _thumbButtonInset;
 
     Widget thumb({
       required RatingStatus status,
@@ -301,13 +317,14 @@ class _PlayerThumbPairState extends State<PlayerThumbPair> {
               size: 20,
               color: active ? scheme.primary : scheme.onSurface,
             );
+
       return IconButton(
         icon: icon,
         tooltip: active ? 'Remove ${label.toLowerCase()}' : label,
         visualDensity: VisualDensity.compact,
         style: IconButton.styleFrom(
-          fixedSize: Size(buttonSize, buttonSize),
-          minimumSize: Size(buttonSize, buttonSize),
+          fixedSize: const Size(buttonSize, buttonSize),
+          minimumSize: const Size(buttonSize, buttonSize),
           padding: EdgeInsets.zero,
           // No circle behind the thumb: the capsule is the only shape here,
           // and the icon's own accent tint already says which one is set.
@@ -326,7 +343,7 @@ class _PlayerThumbPairState extends State<PlayerThumbPair> {
       padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(
         color: scheme.onSurface.withValues(alpha: 0.08),
-        borderRadius: BorderRadius.circular(999),
+        borderRadius: const BorderRadius.all(Radius.circular(999)),
         border: Border.all(
           color: scheme.outlineVariant.withValues(alpha: 0.45),
         ),
@@ -358,13 +375,18 @@ class _PlayerThumbPairState extends State<PlayerThumbPair> {
 /// Desktop only: mobile devices use hardware volume keys, and the slider
 /// would take width away from the track title.
 class PlayerVolumeGroup extends StatelessWidget {
+  /// Creates the group; [sliderWidth] is the room the slider gets before
+  /// the track title starts losing any.
   const PlayerVolumeGroup({
     super.key,
     required this.state,
     this.sliderWidth = 96,
   });
 
+  /// The app state the slider reads and writes the volume on.
   final AppState state;
+
+  /// Width of the volume slider.
   final double sliderWidth;
 
   @override
@@ -373,6 +395,7 @@ class PlayerVolumeGroup extends StatelessWidget {
       return const SizedBox.shrink();
     }
     final scheme = Theme.of(context).colorScheme;
+
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [

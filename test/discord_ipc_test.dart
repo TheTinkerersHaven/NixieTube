@@ -9,17 +9,53 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:nixietube/sys/discord_ipc.dart';
 
+/// Every frame starts with two little-endian 32-bit words: the opcode, then
+/// the payload length. The length field therefore starts one opcode word in,
+/// at byte 4 of the [_headerBytes]-byte header.
+const _opcodeBytes = 4;
+const _headerBytes = 8;
+
+/// Where the reader tests cut a frame across chunks: part-way through the
+/// header, and one byte into the payload.
+const _headerCut = 6;
+const _payloadCut = 9;
+
+/// An opcode whose value needs all four bytes of the word.
+const _wideOpcode = 0x01020304;
+
+/// The process id a SET_ACTIVITY frame carries for the host.
+const _processId = 4242;
+
+/// The wire value Discord documents for a `competing` activity.
+const _competingActivity = 5;
+
+/// Text past the [_textLimit]-character clip on `details` and `state`.
+const _longText = 300;
+const _textLimit = 128;
+
+/// Buttons offered when the wire takes two, and the clips a button lands on.
+const _offeredButtons = 5;
+const _longUrl = 800;
+const _urlLimit = 512;
+const _labelLimit = 32;
+
+/// Sockets probed: the documented directories, and indices 0..9 in each.
+const _socketDirs = 5;
+const _socketsPerDir = 10;
+
 /// Decodes one frame back into (opcode, payload) for assertions.
 ({int opcode, String payload}) _decode(List<int> bytes) {
   final view = ByteData.view(Uint8List.fromList(bytes).buffer);
+
   return (
     opcode: view.getUint32(0, Endian.little),
-    payload: utf8.decode(bytes.sublist(8), allowMalformed: true),
+    payload: utf8.decode(bytes.sublist(_headerBytes), allowMalformed: true),
   );
 }
 
-int _length(List<int> bytes) =>
-    ByteData.view(Uint8List.fromList(bytes).buffer).getUint32(4, Endian.little);
+int _length(List<int> bytes) => ByteData.view(
+  Uint8List.fromList(bytes).buffer,
+).getUint32(_opcodeBytes, Endian.little);
 
 void main() {
   group('framing', () {
@@ -27,16 +63,16 @@ void main() {
       const payload = '{"v":1,"client_id":"123456789012345678"}';
       final frame = encodeRpcFrame(0, payload);
       // Opcode 0 as four little-endian zero bytes.
-      expect(frame.sublist(0, 4), [0, 0, 0, 0]);
+      expect(frame.sublist(0, _opcodeBytes), [0, 0, 0, 0]);
       // Length is the payload's UTF-8 byte count, little-endian.
       expect(_length(frame), utf8.encode(payload).length);
       expect(_decode(frame).payload, payload);
     });
 
     test('an opcode above 255 still spans four little-endian bytes', () {
-      final frame = encodeRpcFrame(0x01020304, 'x');
-      expect(frame.sublist(0, 4), [0x04, 0x03, 0x02, 0x01]);
-      expect(_decode(frame).opcode, 0x01020304);
+      final frame = encodeRpcFrame(_wideOpcode, 'x');
+      expect(frame.sublist(0, _opcodeBytes), [0x04, 0x03, 0x02, 0x01]);
+      expect(_decode(frame).opcode, _wideOpcode);
     });
 
     test('multi-byte payloads are measured in bytes, not characters', () {
@@ -49,9 +85,9 @@ void main() {
       final frame = encodeRpcFrame(1, '{"evt":"READY"}');
       final reader = RpcFrameReader();
       // Nothing is emitted until the last byte lands.
-      expect(reader.add(frame.sublist(0, 6)), isEmpty);
-      expect(reader.add(frame.sublist(6, 9)), isEmpty);
-      final frames = reader.add(frame.sublist(9));
+      expect(reader.add(frame.sublist(0, _headerCut)), isEmpty);
+      expect(reader.add(frame.sublist(_headerCut, _payloadCut)), isEmpty);
+      final frames = reader.add(frame.sublist(_payloadCut));
       expect(frames, hasLength(1));
       expect(frames.single.opcode, 1);
       expect(frames.single.payload, '{"evt":"READY"}');
@@ -71,9 +107,12 @@ void main() {
       final reader = RpcFrameReader();
       final one = encodeRpcFrame(1, 'one');
       final two = encodeRpcFrame(1, 'two');
-      final frames = reader.add([...one, ...two.sublist(0, 4)]);
+      final frames = reader.add([...one, ...two.sublist(0, _opcodeBytes)]);
       expect(frames.map((f) => f.payload), ['one']);
-      expect(reader.add(two.sublist(4)).map((f) => f.payload), ['two']);
+      expect(
+        reader.add(two.sublist(_opcodeBytes)).map((f) => f.payload),
+        ['two'],
+      );
     });
 
     test('an implausible length is rejected instead of buffering forever', () {
@@ -104,8 +143,8 @@ void main() {
       name: 'PROBE STATUS LINE',
       details: 'Song Title',
       state: 'Some Artist',
-      timestamps: DiscordTimestamps(start: 100, end: 300),
-      assets: DiscordAssets(
+      timestamps: const DiscordTimestamps(start: 100, end: 300),
+      assets: const DiscordAssets(
         largeImage: 'https://example.com/art.jpg',
         largeText: 'Some Album',
       ),
@@ -115,12 +154,11 @@ void main() {
           url: 'https://music.youtube.com/watch?v=abc',
         ),
       ],
-      type: DiscordActivityType.listening,
     );
 
     test('carries cmd, nonce, pid and the activity', () {
       final frame = encodeSetActivityFrame(
-        processId: 4242,
+        processId: _processId,
         activity: activity(),
         nonce: 'n1',
       );
@@ -131,7 +169,7 @@ void main() {
       expect(json['cmd'], 'SET_ACTIVITY');
       expect(json['nonce'], 'n1');
       final args = json['args'] as Map<String, dynamic>;
-      expect(args['pid'], 4242);
+      expect(args['pid'], _processId);
       final act = args['activity'] as Map<String, dynamic>;
       expect(act['type'], 2, reason: 'listening is type 2');
       // `name` is the status line Discord renders. Left out, the live
@@ -169,18 +207,21 @@ void main() {
       expect(DiscordActivityType.playing.value, 0);
       expect(DiscordActivityType.listening.value, 2);
       expect(DiscordActivityType.watching.value, 3);
-      expect(DiscordActivityType.competing.value, 5);
+      expect(DiscordActivityType.competing.value, _competingActivity);
     });
   });
 
   group('activity field limits', () {
     test('details and state clip at 128 characters', () {
-      final act = DiscordActivity(details: 'd' * 300, state: 's' * 300);
-      expect(act.details!.length, 128);
-      expect(act.state!.length, 128);
+      final act = DiscordActivity(
+        details: 'd' * _longText,
+        state: 's' * _longText,
+      );
+      expect(act.details?.length, _textLimit);
+      expect(act.state?.length, _textLimit);
       expect(
-        DiscordActivity(details: 'x' * 300).toJson()['details'],
-        'x' * 128,
+        DiscordActivity(details: 'x' * _longText).toJson()['details'],
+        'x' * _textLimit,
       );
     });
 
@@ -194,7 +235,7 @@ void main() {
     test('at most two buttons are sent', () {
       final act = DiscordActivity(
         buttons: [
-          for (var i = 0; i < 5; i++)
+          for (var i = 0; i < _offeredButtons; i++)
             DiscordButton(label: 'b$i', url: 'https://example.com/$i'),
         ],
       );
@@ -205,10 +246,10 @@ void main() {
     test('button label clips at 32 and url at 512', () {
       final button = DiscordButton(
         label: 'l' * 100,
-        url: 'https://example.com/${'u' * 800}',
+        url: 'https://example.com/${'u' * _longUrl}',
       );
-      expect(button.label.length, 32);
-      expect(button.url.length, 512);
+      expect(button.label.length, _labelLimit);
+      expect(button.url.length, _urlLimit);
     });
 
     test('an all-empty assets block is omitted', () {
@@ -240,7 +281,7 @@ void main() {
       expect(paths[10], '/tmp-custom/discord-ipc-0');
       // The documented fallback is last.
       expect(paths.last, '/tmp/discord-ipc-9');
-      expect(paths, hasLength(5 * 10));
+      expect(paths, hasLength(_socketDirs * _socketsPerDir));
     });
 
     test('empty and unset directories are skipped', () {
@@ -248,7 +289,7 @@ void main() {
         'XDG_RUNTIME_DIR': '',
         'TMPDIR': '/only',
       });
-      expect(paths, hasLength(2 * 10));
+      expect(paths, hasLength(2 * _socketsPerDir));
       expect(paths.first, '/only/discord-ipc-0');
       expect(paths.last, '/tmp/discord-ipc-9');
     });

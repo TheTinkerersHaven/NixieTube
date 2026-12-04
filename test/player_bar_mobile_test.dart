@@ -4,12 +4,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-
-import 'fakes.dart';
-
 import 'package:material_ui/material_ui.dart';
-import 'package:provider/provider.dart';
-
 import 'package:nixietube/core/artwork/artwork_store.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/player/player_controller.dart';
@@ -18,6 +13,9 @@ import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/player_bar_mobile.dart';
 import 'package:nixietube/ui/widgets/volume_slider.dart';
+import 'package:provider/provider.dart';
+
+import 'fakes.dart';
 
 /// Boots an [AppState] and pumps [child] under it at phone width.
 Future<AppState> _pumpBar(WidgetTester tester, Widget child) async {
@@ -51,6 +49,7 @@ Future<AppState> _pumpBar(WidgetTester tester, Widget child) async {
     ),
   );
   await tester.pump();
+
   return state;
 }
 

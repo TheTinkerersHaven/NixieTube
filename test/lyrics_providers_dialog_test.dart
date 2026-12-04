@@ -4,12 +4,11 @@
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:provider/provider.dart';
-
 import 'package:nixietube/core/innertube/lyrics.dart';
 import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/widgets/lyrics_providers_dialog.dart';
+import 'package:provider/provider.dart';
 
 import 'fakes.dart';
 
@@ -20,17 +19,28 @@ const _track = Track(
   durationSec: 200,
 );
 
+/// How long one demo word lasts: the first line's word runs from 0 to it,
+/// and the second line's word ends 400 ms after its 1000 ms stamp.
+const _wordDurationMs = 400;
+const _secondLineWordEndMs = 1400;
+
+/// How many 20 ms pumps [_settle] gives the app to finish.
+const _settlePumps = 40;
+
+/// How far [_scrollTo] scrolls the sheet at a time.
+const _scrollStepPx = 80.0;
+
 List<LyricLine> _duet(String text) => [
   LyricLine(
     timeMs: 0,
     text: text,
-    words: [LyricWord(startMs: 0, endMs: 400, text: text)],
+    words: [LyricWord(startMs: 0, endMs: _wordDurationMs, text: text)],
     singer: 'v1',
   ),
   LyricLine(
     timeMs: 1000,
     text: '$text again',
-    words: [LyricWord(startMs: 1000, endMs: 1400, text: text)],
+    words: [LyricWord(startMs: 1000, endMs: _secondLineWordEndMs, text: text)],
     singer: 'v2',
   ),
 ];
@@ -39,7 +49,7 @@ List<LyricLine> _words(String text) => [
   LyricLine(
     timeMs: 0,
     text: text,
-    words: [LyricWord(startMs: 0, endMs: 400, text: text)],
+    words: [LyricWord(startMs: 0, endMs: _wordDurationMs, text: text)],
   ),
 ];
 
@@ -48,7 +58,6 @@ List<LyricLine> _timed(String text) => [LyricLine(timeMs: 0, text: text)];
 /// Boots a track whose providers each offer something different.
 Future<AppState> _boot(WidgetTester tester) async {
   final state = await bootAppState(
-    tester,
     tube: FakeTube(),
     lrclibLyrics: (track) async => (lines: _timed('timed line'), album: null),
     ytmLyrics: (track) async => const <LyricLine>[],
@@ -67,12 +76,13 @@ Future<AppState> _boot(WidgetTester tester) async {
   ]);
   state.player.playTracks([_track]);
   await _settle(tester);
+
   return state;
 }
 
 Future<void> _settle(WidgetTester tester) async {
   await tester.pump();
-  for (var i = 0; i < 40; i++) {
+  for (var i = 0; i < _settlePumps; i++) {
     await tester.pump(const Duration(milliseconds: 20));
   }
 }
@@ -102,7 +112,7 @@ Future<void> _open(WidgetTester tester, AppState state) async {
 Future<void> _scrollTo(WidgetTester tester, String label) async {
   await tester.scrollUntilVisible(
     find.text(label),
-    80,
+    _scrollStepPx,
     scrollable: find.byType(Scrollable).last,
   );
   await _settle(tester);

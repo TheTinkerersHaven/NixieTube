@@ -21,8 +21,8 @@ String? _mobileSupportRoot;
 /// the app can fetch again, and keeps them out of the user's data quota.
 String? _mobileCacheRoot;
 
-/// Resolves the writable roots for Android/iOS. Call from [main] after
-/// [WidgetsFlutterBinding.ensureInitialized] and before any service asks
+/// Resolves the writable roots for Android/iOS. Call from `main` after
+/// `WidgetsFlutterBinding.ensureInitialized` and before any service asks
 /// for a directory. Desktop keeps its XDG roots and needs no setup.
 Future<void> initPlatformPaths() async {
   if (!Platform.isAndroid && !Platform.isIOS) return;
@@ -49,19 +49,19 @@ void _dropLegacyCache() {
   if (legacy.absolute.path == Directory(cache).absolute.path) return;
   try {
     legacy.deleteSync(recursive: true);
-  } catch (_) {}
+  } on Object catch (_) {}
 }
 
 Future<String?> _resolveSupportRoot() async {
   try {
     return (await getApplicationSupportDirectory()).path;
-  } catch (_) {
+  } on Object catch (_) {
     // No plugin (a unit test) or an unmounted sandbox: documents is the
     // next best persistent store.
   }
   try {
     return (await getApplicationDocumentsDirectory()).path;
-  } catch (_) {
+  } on Object catch (_) {
     return null;
   }
 }
@@ -69,10 +69,11 @@ Future<String?> _resolveSupportRoot() async {
 Future<String?> _resolveCacheRoot() async {
   try {
     return (await getApplicationCacheDirectory()).path;
-  } catch (_) {}
+  } on Object catch (_) {}
   try {
     return (await getTemporaryDirectory()).path;
-  } catch (_) {}
+  } on Object catch (_) {}
+
   // Never cached rather than crashed: a sandbox with no writable cache
   // still plays, it just re-downloads everything.
   return null;
@@ -86,6 +87,7 @@ Directory _xdgDir(String envKey, String fallback, String leaf) {
   final base = (configured != null && configured.isNotEmpty)
       ? configured
       : '${Platform.environment['HOME'] ?? '.'}/$fallback';
+
   return Directory('$base/$leaf')..createSync(recursive: true);
 }
 
@@ -96,6 +98,7 @@ Directory configDir() {
   if (root != null) {
     return Directory('$root/config')..createSync(recursive: true);
   }
+
   return _xdgDir('XDG_CONFIG_HOME', '.config', 'nixietube');
 }
 
@@ -115,6 +118,7 @@ String cacheDirPath() {
   final base = (configured != null && configured.isNotEmpty)
       ? configured
       : '${Platform.environment['HOME'] ?? '.'}/.cache';
+
   return '$base/nixietube';
 }
 
@@ -127,5 +131,6 @@ String cacheDirPath() {
 Directory logDir() {
   final root = _mobileSupportRoot;
   if (root != null) return Directory('$root/logs')..createSync(recursive: true);
+
   return Directory('${cacheDir().path}/logs')..createSync(recursive: true);
 }

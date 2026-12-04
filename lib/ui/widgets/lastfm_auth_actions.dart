@@ -5,15 +5,16 @@
 // (the pending token, the in-flight flag and the failure notice), so
 // both screens stay free of duplicated bookkeeping.
 
-import 'package:material_ui/material_ui.dart';
 import 'package:m3e_core/m3e_core.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:nixietube/sys/lastfm.dart';
+import 'package:nixietube/ui/app_state.dart';
 import 'package:provider/provider.dart';
-
-import '../../sys/lastfm.dart';
-import '../app_state.dart';
 
 /// The Last.fm sign-in actions, including the failure notice.
 class LastFmAuthActions extends StatefulWidget {
+  /// Creates the sign-in actions, which read the service and the app state
+  /// from the widgets above them.
   const LastFmAuthActions({super.key});
 
   @override
@@ -45,13 +46,13 @@ class _LastFmAuthActionsState extends State<LastFmAuthActions> {
   }
 
   /// Confirms the token the user approved in the browser.
-  Future<void> _complete() async {
+  Future<void> _complete(String token) async {
     setState(() {
       _failed = false;
       _busy = true;
     });
     final lastfm = context.read<LastFmService>();
-    final ok = await lastfm.completeAuth(_token!);
+    final ok = await lastfm.completeAuth(token);
     if (!mounted) return;
     if (ok) {
       setState(() => _token = null);
@@ -61,33 +62,8 @@ class _LastFmAuthActionsState extends State<LastFmAuthActions> {
     setState(() => _busy = false);
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        if (_failed) ...[
-          Text(
-            'Sign-in failed or was denied. Check the key/secret and try '
-            'again.',
-            style: TextStyle(color: scheme.error),
-          ),
-          const SizedBox(height: 8),
-        ],
-        if (_token == null)
-          M3EFilledButton(
-            onPressed: _busy ? null : _requestToken,
-            child: Text(_busy ? 'Requesting…' : 'Connect with last.fm'),
-          )
-        else
-          _approvalActions(context),
-      ],
-    );
-  }
-
   /// The actions shown while a token waits for the browser approval.
-  Widget _approvalActions(BuildContext context) {
+  Widget _approvalActions(BuildContext context, String token) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -103,7 +79,7 @@ class _LastFmAuthActionsState extends State<LastFmAuthActions> {
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             M3EFilledButton(
-              onPressed: _busy ? null : _complete,
+              onPressed: _busy ? null : () => _complete(token),
               child: Text(_busy ? 'Verifying…' : "I've authorized it"),
             ),
             // The token is short-lived: if it expired before the
@@ -115,12 +91,41 @@ class _LastFmAuthActionsState extends State<LastFmAuthActions> {
             ),
             M3ETextButton(
               onPressed: () => context.read<AppState>().openUrl(
-                context.read<LastFmService>().authorizeUrl(_token!),
+                context.read<LastFmService>().authorizeUrl(token),
               ),
               child: const Text('Reopen browser'),
             ),
           ],
         ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    // The token outlives this build, so read it once: the approval
+    // actions only exist while it is present.
+    final token = _token;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (_failed) ...[
+          Text(
+            'Sign-in failed or was denied. Check the key/secret and try '
+            'again.',
+            style: TextStyle(color: scheme.error),
+          ),
+          const SizedBox(height: 8),
+        ],
+        if (token == null)
+          M3EFilledButton(
+            onPressed: _busy ? null : _requestToken,
+            child: Text(_busy ? 'Requesting…' : 'Connect with last.fm'),
+          )
+        else
+          _approvalActions(context, token),
       ],
     );
   }

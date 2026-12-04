@@ -12,9 +12,9 @@ import 'dart:io' show pid;
 
 import 'package:flutter/services.dart';
 
-import '../core/player/player_state.dart';
-import 'discord.dart';
-import 'log.dart';
+import 'package:nixietube/core/player/player_state.dart';
+import 'package:nixietube/sys/discord.dart';
+import 'package:nixietube/sys/log.dart';
 
 const _log = TaggedLog('discord-sdk');
 
@@ -43,6 +43,8 @@ const discordSdkRetryInterval = Duration(seconds: 10);
 /// Android implementation of [DiscordPresenceBase] on top of the Discord
 /// app's RPC service, reached through the Social SDK AAR's AIDL interfaces.
 class DiscordSdkPresence extends DiscordPresenceBase {
+  /// Publishes presence as `appId`; `enabled` turns it on from the start and
+  /// `supported` false marks the feature as missing on this build.
   DiscordSdkPresence({
     required String appId,
     bool enabled = false,
@@ -58,15 +60,17 @@ class DiscordSdkPresence extends DiscordPresenceBase {
     if (!supported) _status = discordUnsupportedStatus;
   }
 
+  @override
+  Duration pauseHideAfter;
+
+  /// How long to wait before another attempt at binding the Discord app's RPC
+  /// service after one failed.
+  final Duration retryInterval;
+
   late final String _appId;
   late bool _enabled;
   late DiscordStatusText _statusText;
   late final bool _supported;
-
-  @override
-  Duration pauseHideAfter;
-
-  final Duration retryInterval;
 
   String _status = 'disabled';
   bool _connected = false;
@@ -76,6 +80,9 @@ class DiscordSdkPresence extends DiscordPresenceBase {
   String? _lastFrame;
   DateTime? _pausedAt;
   PlayerState? _last;
+
+  /// Handshakes tried in this run, so only the first one is immediate.
+  int _connectAttempts = 0;
 
   @override
   bool get supported => _supported;
@@ -92,98 +99,12 @@ class DiscordSdkPresence extends DiscordPresenceBase {
   @override
   DiscordStatusText get statusText => _statusText;
 
-  void _setStatus(String value) {
-    if (_status != value) {
-      _status = value;
-      notifyListeners();
-    }
-  }
-
   @override
   Future<void> start() async {
     if (_started) return;
     _started = true;
     _eventsChannel.setMethodCallHandler(_onEvent);
     if (_enabled) await _connect();
-  }
-
-  Future<dynamic> _onEvent(MethodCall call) async {
-    final event = call.arguments;
-    if (event is! List || event.isEmpty) return null;
-    switch (event[0]) {
-      case 'connected':
-        _connected = true;
-        _retryTimer?.cancel();
-        _retryTimer = null;
-        _setStatus('connected');
-        // Re-push the current track on the fresh link.
-        if (_last != null) unawaited(update(_last!));
-        break;
-      case 'closed':
-        _connected = false;
-        _setStatus('Discord app closed the link');
-        _scheduleRetry();
-        break;
-      case 'frame':
-        // READY / events from the app are not needed for presence.
-        break;
-    }
-    return null;
-  }
-
-  Future<void> _connect() async {
-    if (_connected) return;
-    _connectAttempts++;
-    final installed =
-        await _methodChannel.invokeMethod<bool>('isInstalled') ?? false;
-    if (!installed) {
-      _setStatus('Discord app not installed');
-      _scheduleRetry();
-      return;
-    }
-    _setStatus('connecting');
-    final ok = await _methodChannel.invokeMethod<bool>('connect', {
-      'appId': _appId,
-    });
-    if (ok == true) {
-      _connected = true;
-      _setStatus('connected');
-      // The frame goes out here rather than through [update]: a bare
-      // update would see the link up and push the state, but the retry
-      // path has to re-push even when the state itself did not change.
-      final last = _last;
-      if (last != null) unawaited(update(last));
-    } else {
-      _connected = false;
-      _setStatus('Discord app not running');
-      _scheduleRetry();
-    }
-  }
-
-  /// Handshakes tried in this run, so only the first one is immediate.
-  int _connectAttempts = 0;
-
-  void _scheduleRetry() {
-    if (!_enabled || _connected || _retryTimer != null) return;
-    _retryTimer = Timer(retryInterval, () {
-      _retryTimer = null;
-      unawaited(_connect());
-    });
-  }
-
-  Future<void> _send(DiscordActivity? activity) async {
-    final frame = setActivityFrameJson(
-      processId: pid,
-      activity: activity,
-      nonce: '$pid-${_nonce++}',
-    );
-    if (frame == _lastFrame) return;
-    _lastFrame = frame;
-    try {
-      await _methodChannel.invokeMethod('sendFrame', {'json': frame});
-    } catch (e) {
-      _log.w('sendFrame failed: $e');
-    }
   }
 
   @override
@@ -202,19 +123,23 @@ class DiscordSdkPresence extends DiscordPresenceBase {
       } else {
         _scheduleRetry();
       }
+
       return;
     }
     final track = s.current;
     if (track == null) {
       await _send(null);
+
       return;
     }
+    final pausedAt = _pausedAt;
     if (s.playing) {
       _pausedAt = null;
-    } else if (_pausedAt == null) {
+    } else if (pausedAt == null) {
       _pausedAt = DateTime.now();
-    } else if (DateTime.now().difference(_pausedAt!) > pauseHideAfter) {
+    } else if (DateTime.now().difference(pausedAt) > pauseHideAfter) {
       await _send(null);
+
       return;
     }
     final activity = presenceActivity(s, _statusText);
@@ -225,6 +150,7 @@ class DiscordSdkPresence extends DiscordPresenceBase {
   void setEnabled(bool value) {
     if (!supported) {
       _setStatus(discordUnsupportedStatus);
+
       return;
     }
     if (_enabled == value) return;
@@ -280,5 +206,89 @@ class DiscordSdkPresence extends DiscordPresenceBase {
     _eventsChannel.setMethodCallHandler(null);
     unawaited(_methodChannel.invokeMethod('disconnect'));
     super.dispose();
+  }
+
+  void _setStatus(String value) {
+    if (_status != value) {
+      _status = value;
+      notifyListeners();
+    }
+  }
+
+  Future<dynamic> _onEvent(MethodCall call) async {
+    final event = call.arguments;
+    if (event is! List || event.isEmpty) return null;
+    switch (event[0]) {
+      case 'connected':
+        _connected = true;
+        _retryTimer?.cancel();
+        _retryTimer = null;
+        _setStatus('connected');
+        // Re-push the current track on the fresh link.
+        final last = _last;
+        if (last != null) unawaited(update(last));
+      case 'closed':
+        _connected = false;
+        _setStatus('Discord app closed the link');
+        _scheduleRetry();
+      case 'frame':
+        // READY / events from the app are not needed for presence.
+        break;
+    }
+
+    return null;
+  }
+
+  Future<void> _connect() async {
+    if (_connected) return;
+    _connectAttempts++;
+    final installed =
+        await _methodChannel.invokeMethod<bool>('isInstalled') ?? false;
+    if (!installed) {
+      _setStatus('Discord app not installed');
+      _scheduleRetry();
+
+      return;
+    }
+    _setStatus('connecting');
+    final ok = await _methodChannel.invokeMethod<bool>('connect', {
+      'appId': _appId,
+    });
+    if (ok == true) {
+      _connected = true;
+      _setStatus('connected');
+      // The frame goes out here rather than through [update]: a bare
+      // update would see the link up and push the state, but the retry
+      // path has to re-push even when the state itself did not change.
+      final last = _last;
+      if (last != null) unawaited(update(last));
+    } else {
+      _connected = false;
+      _setStatus('Discord app not running');
+      _scheduleRetry();
+    }
+  }
+
+  void _scheduleRetry() {
+    if (!_enabled || _connected || _retryTimer != null) return;
+    _retryTimer = Timer(retryInterval, () {
+      _retryTimer = null;
+      unawaited(_connect());
+    });
+  }
+
+  Future<void> _send(DiscordActivity? activity) async {
+    final frame = setActivityFrameJson(
+      processId: pid,
+      activity: activity,
+      nonce: '$pid-${_nonce++}',
+    );
+    if (frame == _lastFrame) return;
+    _lastFrame = frame;
+    try {
+      await _methodChannel.invokeMethod('sendFrame', {'json': frame});
+    } on Object catch (e) {
+      _log.w('sendFrame failed: $e');
+    }
   }
 }

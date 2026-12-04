@@ -23,6 +23,9 @@ import 'dart:io';
 
 import 'package:dio/dio.dart';
 
+/// Exit status for a usage error: 64 is sysexits' EX_USAGE.
+const _exitUsage = 64;
+
 const _baseUrl = 'https://musicbrainz.org/ws/2/';
 // MusicBrainz requires a descriptive User-Agent with contact details.
 const _userAgent =
@@ -52,14 +55,14 @@ Future<void> main(List<String> args) async {
       default:
         stderr.writeln('Unknown argument: $arg');
         _usage();
-        exit(64);
+        exit(_exitUsage);
     }
   }
 
   final uri = _buildUri(options);
   if (uri == null) {
     _usage();
-    exit(64);
+    exit(_exitUsage);
   }
 
   final dio = Dio(
@@ -80,6 +83,7 @@ Future<void> main(List<String> args) async {
     final decoded = jsonDecode(body);
     if (options.raw) {
       stdout.writeln(const JsonEncoder.withIndent('  ').convert(decoded));
+
       return;
     }
     _printSummary(decoded, options.group);
@@ -105,8 +109,9 @@ class _Options {
 
 Uri? _buildUri(_Options options) {
   final kind = options.group ? 'release-group' : 'release';
-  if (options.id != null && options.id!.trim().isNotEmpty) {
-    return Uri.parse('$_baseUrl$kind/${options.id!.trim()}').replace(
+  final id = options.id?.trim() ?? '';
+  if (id.isNotEmpty) {
+    return Uri.parse('$_baseUrl$kind/$id').replace(
       queryParameters: {
         'inc': options.group ? 'artists' : 'labels+release-groups',
         'fmt': 'json',
@@ -117,6 +122,7 @@ Uri? _buildUri(_Options options) {
   final album = options.album?.trim() ?? '';
   if (artist.isEmpty || album.isEmpty) return null;
   final field = options.group ? 'releasegroup' : 'release';
+
   return Uri.parse('$_baseUrl$kind/').replace(
     queryParameters: {
       'query': '$field:"${_escape(album)}" AND artist:"${_escape(artist)}"',
@@ -127,7 +133,7 @@ Uri? _buildUri(_Options options) {
 }
 
 String _escape(String value) =>
-    value.replaceAll('\\', r'\\').replaceAll('"', r'\"');
+    value.replaceAll(r'\', r'\\').replaceAll('"', r'\"');
 
 void _usage() {
   stdout.writeln(
@@ -144,6 +150,7 @@ void _printSummary(Object? decoded, bool group) {
   final error = decoded['error'];
   if (error is String && error.isNotEmpty) {
     stdout.writeln('error: $error');
+
     return;
   }
   final count = decoded['count'];
@@ -153,6 +160,7 @@ void _printSummary(Object? decoded, bool group) {
     for (var i = 0; i < list.length; i++) {
       _printOne(list[i], group, i + 1);
     }
+
     return;
   }
   // Direct lookup: the response is the object itself.
@@ -201,6 +209,7 @@ String _s(Object? value) => value is String ? value : '';
 
 List<String> _strings(Object? value) {
   if (value is! List) return const [];
+
   return value.whereType<String>().where((s) => s.isNotEmpty).toList();
 }
 
@@ -215,5 +224,6 @@ List<String> _labels(Object? value) {
       if (name.isNotEmpty) out.add(name);
     }
   }
+
   return out;
 }

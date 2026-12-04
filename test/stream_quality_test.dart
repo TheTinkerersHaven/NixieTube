@@ -5,6 +5,9 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:nixietube/core/models/stream_quality.dart';
 
+/// The bitrate an AAC profile is reported at.
+const _aacBitrate = 128000;
+
 void main() {
   test('an Opus stream names the codec and the rounded bitrate', () {
     const quality = StreamQuality(bitrate: 160000, codec: 'opus');
@@ -19,7 +22,7 @@ void main() {
   test('every AAC profile reads as AAC', () {
     for (final codec in ['mp4a.40.2', 'mp4a.40.5', 'mp4a.40.34']) {
       expect(
-        StreamQuality(bitrate: 128000, codec: codec).codecLabel,
+        StreamQuality(bitrate: _aacBitrate, codec: codec).codecLabel,
         'AAC',
         reason: codec,
       );
@@ -28,7 +31,7 @@ void main() {
 
   test('an unknown codec is shown as the response named it', () {
     expect(
-      StreamQuality(bitrate: 96000, codec: 'flac').label,
+      const StreamQuality(bitrate: 96000, codec: 'flac').label,
       'FLAC · 96 kbps',
     );
   });

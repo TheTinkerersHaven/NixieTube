@@ -11,7 +11,7 @@
 import 'dart:convert';
 import 'dart:io' show ZLibDecoder;
 
-import '../models/models.dart';
+import 'package:nixietube/core/models/models.dart';
 
 // ---------- LRC ----------
 
@@ -58,8 +58,12 @@ List<LyricLine> parseLrc(String lrc) {
       }
     }
   }
+
   return _sealEnds(out);
 }
+
+/// Milliseconds in a minute: the minutes field of an LRC stamp.
+const _msPerMinute = 60000;
 
 int? _stampMs(Match m) {
   final min = int.tryParse(m.group(1) ?? '');
@@ -67,7 +71,8 @@ int? _stampMs(Match m) {
   final fracStr = (m.group(3) ?? '').padRight(3, '0').substring(0, 3);
   final frac = int.tryParse(fracStr) ?? 0;
   if (min == null || sec == null) return null;
-  return min * 60000 + sec * 1000 + frac;
+
+  return min * _msPerMinute + sec * 1000 + frac;
 }
 
 final _lrcWordRe = RegExp(r'<(\d+):(\d+)(?:[.:](\d+))?>');
@@ -90,6 +95,7 @@ List<LyricWord> _lrcWords(String rest) {
     i = end;
   }
   if (stamps.isEmpty) return const [];
+
   return [
     for (var w = 0; w < stamps.length; w++)
       LyricWord(
@@ -105,6 +111,7 @@ List<LyricWord> _lrcWords(String rest) {
 List<LyricWord> _absolutize(List<LyricWord> words, int lineMs) {
   final absolute = words.first.startMs >= lineMs;
   if (absolute) return words;
+
   return [
     for (final w in words)
       LyricWord(
@@ -148,14 +155,17 @@ List<LyricLine> inSongOrder(List<LyricLine> lines) {
         }
       }
       if (wordsOrdered) return lines;
+
       return [for (final line in timed) _wordsInOrder(line)];
     }
   }
   final indexed = [for (var i = 0; i < timed.length; i++) (i, timed[i])]
     ..sort((a, b) {
       final byTime = a.$2.timeMs.compareTo(b.$2.timeMs);
+
       return byTime != 0 ? byTime : a.$1.compareTo(b.$1);
     });
+
   return [
     for (final entry in indexed) _wordsInOrder(entry.$2),
     for (final line in untimed) _wordsInOrder(line),
@@ -179,8 +189,10 @@ LyricLine _wordsInOrder(LyricLine line) {
       [for (var i = 0; i < line.words.length; i++) (i, line.words[i])]
         ..sort((a, b) {
           final byStart = a.$2.startMs.compareTo(b.$2.startMs);
+
           return byStart != 0 ? byStart : a.$1.compareTo(b.$1);
         });
+
   return LyricLine(
     timeMs: line.timeMs,
     text: line.text,
@@ -208,12 +220,12 @@ List<LyricLine> withoutEmptyTiming(List<LyricLine> lines) {
     stamps.add(line.timeMs);
   }
   if (timed < 2 || stamps.length > 1) return lines;
+
   return [
     for (final line in lines)
       LyricLine(
         timeMs: -1,
         text: line.text,
-        endMs: -1,
         singer: line.singer,
         singerName: line.singerName,
       ),
@@ -227,10 +239,10 @@ List<LyricLine> withoutEmptyTiming(List<LyricLine> lines) {
 /// below it, so sealing an unsorted answer gives a line an end before its
 /// own start.
 List<LyricLine> _sealEnds(List<LyricLine> lines) {
-  lines = withoutEmptyTiming(inSongOrder(lines));
-  for (var i = 0; i < lines.length; i++) {
-    final line = lines[i];
-    final next = i + 1 < lines.length ? lines[i + 1].timeMs : -1;
+  final ordered = withoutEmptyTiming(inSongOrder(lines));
+  for (var i = 0; i < ordered.length; i++) {
+    final line = ordered[i];
+    final next = i + 1 < ordered.length ? ordered[i + 1].timeMs : -1;
     final words = [
       for (var w = 0; w < line.words.length; w++)
         LyricWord(
@@ -243,7 +255,7 @@ List<LyricLine> _sealEnds(List<LyricLine> lines) {
           text: line.words[w].text,
         ),
     ];
-    lines[i] = LyricLine(
+    ordered[i] = LyricLine(
       timeMs: line.timeMs,
       text: line.text,
       words: words,
@@ -254,7 +266,8 @@ List<LyricLine> _sealEnds(List<LyricLine> lines) {
       singerName: line.singerName,
     );
   }
-  return lines;
+
+  return ordered;
 }
 
 // ---------- TTML ----------
@@ -312,11 +325,13 @@ List<LyricLine> parseTtml(String xml) {
     if (inAgentName) {
       final id = agentId;
       if (id != null) agentNames[id] = (agentNames[id] ?? '') + text;
+
       return;
     }
     final w = word;
     if (w != null) {
       w.text += text;
+
       return;
     }
     final l = line;
@@ -326,6 +341,7 @@ List<LyricLine> parseTtml(String xml) {
     // before it, or the line text stops matching its words.
     if (l.words.isNotEmpty) {
       l.words.last.text += text;
+
       return;
     }
     l.text += text;
@@ -386,6 +402,7 @@ List<LyricLine> parseTtml(String xml) {
     }
   }
   flushLine();
+
   // Documents are normally in order, but the view's "current line" walk
   // assumes it: sort rather than trust the provider.
   return [
@@ -445,6 +462,7 @@ String? _attr(String tag, String name) {
     '\\b${RegExp.escape(name)}\\s*=\\s*(?:"([^"]*)"|\'([^\']*)\')',
   ).firstMatch(tag);
   if (m == null) return null;
+
   return m.group(1) ?? m.group(2);
 }
 
@@ -455,6 +473,7 @@ int _ttmlMs(String? value) {
   final parts = v.split(':');
   if (parts.length == 1) {
     final sec = double.tryParse(parts.first);
+
     return sec == null ? -1 : (sec * 1000).round();
   }
   var ms = 0.0;
@@ -463,6 +482,7 @@ int _ttmlMs(String? value) {
     if (n == null) return -1;
     ms = ms * 60 + n;
   }
+
   return (ms * 1000).round();
 }
 
@@ -475,18 +495,28 @@ const _entities = {
   'nbsp': ' ',
 };
 
+/// Radices a `&#...;` entity is written in: hex after `#x`, decimal after
+/// a bare `#`.
+const _hexRadix = 16;
+const _decimalRadix = 10;
+
 String _decodeEntities(String text) =>
-    text.replaceAllMapped(RegExp(r'&(#x?[0-9a-fA-F]+|[a-zA-Z]+);'), (m) {
+    text.replaceAllMapped(RegExp('&(#x?[0-9a-fA-F]+|[a-zA-Z]+);'), (m) {
       final body = m.group(1) ?? '';
+      // The whole match, taken from the input: group 0 always exists once
+      // the pattern matched, but its type says otherwise.
+      final whole = text.substring(m.start, m.end);
       if (body.startsWith('#')) {
         final hex = body.startsWith('#x') || body.startsWith('#X');
         final code = int.tryParse(
           body.substring(hex ? 2 : 1),
-          radix: hex ? 16 : 10,
+          radix: hex ? _hexRadix : _decimalRadix,
         );
-        return code == null ? m.group(0)! : String.fromCharCode(code);
+
+        return code == null ? whole : String.fromCharCode(code);
       }
-      return _entities[body.toLowerCase()] ?? m.group(0)!;
+
+      return _entities[body.toLowerCase()] ?? whole;
     });
 
 // ---------- KuGou KRC ----------
@@ -511,18 +541,21 @@ const _krcKey = [
   105,
 ];
 
+/// Bytes of the `krc1` magic a KRC payload opens with.
+const _krcMagicLength = 4;
+
 /// Base64 → `krc1` magic → XOR → zlib → text. Returns no lines rather than
 /// throwing: a body that does not decode is a provider miss, not a crash.
 List<LyricLine> decodeKrcContent(String base64Content) {
   List<int> bytes;
   try {
     bytes = base64Decode(base64Content.trim());
-  } catch (_) {
+  } on Object catch (_) {
     return const [];
   }
-  if (bytes.length <= 4) return const [];
-  final magic = String.fromCharCodes(bytes.take(4));
-  final body = bytes.sublist(4);
+  if (bytes.length <= _krcMagicLength) return const [];
+  final magic = String.fromCharCodes(bytes.take(_krcMagicLength));
+  final body = bytes.sublist(_krcMagicLength);
   if (magic == 'krc1') {
     for (var i = 0; i < body.length; i++) {
       body[i] ^= _krcKey[i % _krcKey.length];
@@ -531,9 +564,10 @@ List<LyricLine> decodeKrcContent(String base64Content) {
   List<int> plain;
   try {
     plain = ZLibDecoder().convert(body);
-  } catch (_) {
+  } on Object catch (_) {
     return const [];
   }
+
   return parseKrc(utf8.decode(plain, allowMalformed: true));
 }
 
@@ -589,6 +623,7 @@ List<LyricLine> parseKrc(String text) {
       ),
     );
   }
+
   return _sealEnds(out);
 }
 
@@ -656,6 +691,7 @@ List<LyricLine> parseLyricsPlusJson(dynamic json) {
       ),
     );
   }
+
   return _sealEnds(out);
 }
 
@@ -668,7 +704,7 @@ String lyricCreditKey(String text) =>
 /// Agent display names from a LyricsPlus payload (`metadata.agents`), keyed
 /// by the id its rows point at. The records Apple backs usually name them;
 /// the Deezer- and QQ-backed ones ship an empty name or no agents at all.
-Map<String, String> _lyricsPlusAgentNames(Map json) {
+Map<String, String> _lyricsPlusAgentNames(Map<dynamic, dynamic> json) {
   final meta = json['metadata'];
   if (meta is! Map) return const {};
   final agents = meta['agents'];
@@ -681,6 +717,7 @@ Map<String, String> _lyricsPlusAgentNames(Map json) {
     final name = agent['name'];
     if (name is String && name.trim().isNotEmpty) out[id] = name.trim();
   }
+
   return out;
 }
 
@@ -688,6 +725,7 @@ int? _int(dynamic v) {
   if (v is int) return v;
   if (v is num) return v.round();
   if (v is String) return int.tryParse(v.trim());
+
   return null;
 }
 
@@ -707,6 +745,9 @@ const _creditLabels = [
   '發行', '词', '詞', '曲', '작사', '작곡', '편곡',
 ];
 
+/// Highest code unit of ASCII: a label above it carries CJK characters.
+const _asciiMaxCodeUnit = 0x7f;
+
 /// True when [text] names the people behind the song rather than being sung.
 ///
 /// The label has to be followed by a separator or `by`, so an actual line
@@ -724,12 +765,13 @@ bool isLyricCredit(String text) {
     // "Lyrics by : X", "Arranged by：X": a `by` on its own boundary, however
     // the provider spaces it.
     if (RegExp(r'^by\b').hasMatch(rest)) return true;
-    final cjk = label.codeUnits.any((c) => c > 0x7f);
+    final cjk = label.codeUnits.any((c) => c > _asciiMaxCodeUnit);
     // CJK credits put the name straight after the label, a space apart
     // (`編曲 林邁可`). One-character labels are common lyric openings too
     // (`曲终人散`), so they still need the separator.
     if (cjk && label.length > 1) return true;
   }
+
   return false;
 }
 
@@ -756,10 +798,15 @@ List<LyricLine> withoutLeadingCredits(
     if (!isHeader && !isLyricCredit(line.text)) break;
     start++;
   }
+
   return start == 0 ? lines : lines.sublist(start);
 }
 
 // ---------- Who sings what ----------
+
+/// Share of the lines a voice may sing and still count as the guest: below
+/// this the provider's two ids are the lead and a featured artist.
+const _minorShareThreshold = 0.4;
 
 /// Fills in the singer of each line when the provider only gave ids.
 ///
@@ -806,44 +853,56 @@ List<LyricLine> withSingerNames(
       final major = sorted.last;
       final total = linesBy.values.fold(0, (sum, n) => sum + n);
       final minorShare = total == 0 ? 1.0 : (linesBy[minor] ?? 0) / total;
-      if (minorShare < 0.4) {
+      if (minorShare < _minorShareThreshold) {
         names = {major: credited.first, minor: guest};
       }
     }
   }
   if (names.isEmpty) return lines;
+
   return [
     for (final line in lines)
-      line.singerName != null || line.singer == null
-          ? line
-          : LyricLine(
-              timeMs: line.timeMs,
-              text: line.text,
-              words: line.words,
-              endMs: line.endMs,
-              singer: line.singer,
-              singerName: names[line.singer],
-            ),
+      if (line.singerName != null || line.singer == null)
+        line
+      else
+        LyricLine(
+          timeMs: line.timeMs,
+          text: line.text,
+          words: line.words,
+          endMs: line.endMs,
+          singer: line.singer,
+          singerName: names[line.singer],
+        ),
   ];
 }
 
 /// The guest named in a title — `Song (feat. Guest)`, `Song ft. Guest`,
 /// `Song with Guest` — or null when the title names nobody extra.
+///
+/// The marker has to start a word of its own: an unbounded `ft` read the
+/// "left" of "You left me hanging" as a credit and handed the rest of the
+/// title back as the guest's name.
 String? _featuredName(String? title) {
   if (title == null) return null;
   final match = RegExp(
-    r'(?:feat\.?|ft\.?|with)\s+([^\)\]\}]+)',
+    r'\b(?:feat\.?|ft\.?|with)\s+([^\)\]\}]+)',
     caseSensitive: false,
   ).firstMatch(title);
   if (match == null) return null;
   final name = match.group(1)?.trim();
   if (name == null || name.isEmpty) return null;
   // Two guests cannot be told apart by voice count, so leave those alone.
-  if (RegExp(r'[,&/]').hasMatch(name)) return null;
+  if (RegExp('[,&/]').hasMatch(name)) return null;
+
   return name;
 }
 
 // ---------- LRCLIB `lyricsfile` ----------
+
+/// Length of the `- text:` key a lines row opens with, and the indent that
+/// puts a `text` one level deeper, inside a line's `words` block.
+const _yamlTextPrefixLength = 7;
+const _yamlWordIndent = 4;
 
 /// Parses LRCLIB's word-sync document. It is a small YAML subset:
 ///
@@ -866,9 +925,10 @@ List<LyricLine> parseLyricsFile(String yaml) {
 
   void flushWord() {
     final w = word;
+    final line = current;
     word = null;
-    if (w == null || current == null) return;
-    current!.words.add(LyricWord(startMs: w.startMs, endMs: -1, text: w.text));
+    if (w == null || line == null) return;
+    line.words.add(LyricWord(startMs: w.startMs, endMs: -1, text: w.text));
   }
 
   void flushLine() {
@@ -902,7 +962,7 @@ List<LyricLine> parseLyricsFile(String yaml) {
     }
     if (t == 'words:') continue;
     if (t.startsWith('- text:')) {
-      final text = _yamlScalar(t.substring(7));
+      final text = _yamlScalar(t.substring(_yamlTextPrefixLength));
       if (indent == 0) {
         flushLine();
         current = _YamlLine(text: text);
@@ -914,7 +974,7 @@ List<LyricLine> parseLyricsFile(String yaml) {
     }
     final at = _yamlKeyMs(t, 'start_ms:');
     if (at != null) {
-      if (indent >= 4) {
+      if (indent >= _yamlWordIndent) {
         final w = word;
         if (w != null) w.startMs = at;
       } else {
@@ -930,11 +990,13 @@ List<LyricLine> parseLyricsFile(String yaml) {
     }
   }
   flushLine();
+
   return _sealEnds(out);
 }
 
 int? _yamlKeyMs(String line, String key) {
   if (!line.startsWith(key)) return null;
+
   return int.tryParse(line.substring(key.length).trim());
 }
 
@@ -966,5 +1028,6 @@ String _yamlScalar(String value) {
         .replaceAll(r'\"', '"')
         .replaceAll(r'\\', r'\');
   }
+
   return v;
 }

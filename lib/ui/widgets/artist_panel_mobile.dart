@@ -3,26 +3,28 @@
 // the bio right after the songs and the rails last, all in the page's
 // single scroll view.
 
-import 'package:material_ui/material_ui.dart';
 import 'package:m3e_core/m3e_core.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/theme.dart';
+import 'package:nixietube/ui/widgets/about_card.dart';
+import 'package:nixietube/ui/widgets/artist_action_group.dart';
+import 'package:nixietube/ui/widgets/rails.dart';
+import 'package:nixietube/ui/widgets/track_row.dart';
 import 'package:provider/provider.dart';
-
-import '../../core/models/models.dart';
-import '../app_state.dart';
-import '../theme.dart';
-import 'about_card.dart';
-import 'artist_action_group.dart';
-import 'rails.dart';
-import 'track_row.dart';
 
 /// How many top songs the phone page previews (one column of five).
 const int _topSongsCap = 5;
 
 /// Compact stacked content for the artist page on phones, rendered
-/// under the banner hero by [ArtistScreen].
+/// under the banner hero by `ArtistScreen`.
 class ArtistPanelMobile extends StatelessWidget {
+  /// Builds the panel for `artist`, reading the playing track from the app
+  /// state above it.
   const ArtistPanelMobile({super.key, required this.artist});
 
+  /// The artist whose actions, top songs, bio and rails the panel lays out.
   final ArtistDetail artist;
 
   @override
@@ -34,13 +36,14 @@ class ArtistPanelMobile extends StatelessWidget {
     final hasSongs = artist.topSongs.isNotEmpty;
     final hasBio = artist.description.trim().isNotEmpty;
 
-    final seeAll = artist.songsPlaylistId == null
+    final songsPlaylistId = artist.songsPlaylistId;
+    final seeAll = songsPlaylistId == null
         ? null
         : () {
             final item = BrowseItem(
               title: 'Top songs',
               subtitle: artist.name,
-              browseId: artist.songsPlaylistId!,
+              browseId: songsPlaylistId,
               browseParams: artist.songsPlaylistParams,
               thumbnails: artist.thumbnails,
             );

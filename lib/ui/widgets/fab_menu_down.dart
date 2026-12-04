@@ -21,6 +21,9 @@ import 'package:motor/motor.dart';
 /// Reuses the package's item model, decoration and color roles so
 /// call sites read exactly like the upward original.
 class M3EFabMenuDown extends StatefulWidget {
+  /// Creates the trigger and the items it reveals below itself; every
+  /// parameter means what it means in [M3EFabMenu], and [items] must hold
+  /// at least one entry.
   const M3EFabMenuDown({
     super.key,
     required this.items,
@@ -75,26 +78,6 @@ class M3EFabMenuDown extends StatefulWidget {
 
 class _M3EFabMenuDownState extends State<M3EFabMenuDown>
     with TickerProviderStateMixin {
-  final OverlayPortalController _portal = OverlayPortalController();
-  final LayerLink _link = LayerLink();
-
-  /// Mirrors the portal: `show()`/`hide()` while already shown/hidden
-  /// trips framework asserts, and reopen-mid-collapse hits exactly that.
-  bool _portalShown = false;
-
-  late List<SingleMotionController> _itemCtrls;
-  late List<bool> _itemVisible;
-  final List<Timer> _staggerTimers = [];
-
-  late final SingleMotionController _fabShapeCtrl;
-  bool _open = false;
-
-  /// True while the collapse animation runs; superseded by reopening.
-  bool _closing = false;
-
-  /// Invalidates in-flight close timers when a reopen supersedes them.
-  int _closeGen = 0;
-
   /// Settle budget for one pill's collapse spring before the overlay drops.
   static const int _closeSettleMs = 300;
 
@@ -106,6 +89,11 @@ class _M3EFabMenuDownState extends State<M3EFabMenuDown>
   bool get _isRight => widget.position == M3EFabMenuPosition.right;
   Alignment get _menuItemAlign =>
       _isRight ? Alignment.centerRight : Alignment.centerLeft;
+  final OverlayPortalController _portal = OverlayPortalController();
+  final LayerLink _link = LayerLink();
+  final List<Timer> _staggerTimers = [];
+
+  late final SingleMotionController _fabShapeCtrl;
 
   @override
   void initState() {
@@ -118,30 +106,19 @@ class _M3EFabMenuDownState extends State<M3EFabMenuDown>
     );
   }
 
-  @override
-  void didUpdateWidget(covariant M3EFabMenuDown oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.items.length != widget.items.length) {
-      _closeGen++;
-      _closing = false;
-      _disposeItemControllers();
-      _itemCtrls = _createControllers(widget.items.length);
-      _itemVisible = List<bool>.filled(widget.items.length, _open);
-      if (_open) {
-        for (final c in _itemCtrls) {
-          c.value = 1.0;
-        }
-      }
-    }
-  }
+  /// Mirrors the portal: `show()`/`hide()` while already shown/hidden
+  /// trips framework asserts, and reopen-mid-collapse hits exactly that.
+  bool _portalShown = false;
 
-  @override
-  void dispose() {
-    _cancelStagger();
-    _disposeItemControllers();
-    _fabShapeCtrl.dispose();
-    super.dispose();
-  }
+  late List<SingleMotionController> _itemCtrls;
+  late List<bool> _itemVisible;
+  bool _open = false;
+
+  /// True while the collapse animation runs; superseded by reopening.
+  bool _closing = false;
+
+  /// Invalidates in-flight close timers when a reopen supersedes them.
+  int _closeGen = 0;
 
   List<SingleMotionController> _createControllers(int count) {
     return List<SingleMotionController>.generate(
@@ -261,61 +238,13 @@ class _M3EFabMenuDownState extends State<M3EFabMenuDown>
     unawaited(_fabShapeCtrl.animateTo(0.0));
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final cs = theme.colorScheme;
-    final dec = _dec;
-
-    final fabMetrics = _getFabMetrics(widget.size);
-    final double closedRadius = fabMetrics.radius;
-    final double targetClosedSize = dec.closedFabSize ?? fabMetrics.container;
-    final double targetOpenSize =
-        dec.openFabSize ?? dec.closedFabSize ?? fabMetrics.container;
-    final double openRadius = targetOpenSize / 2;
-
-    return OverlayPortal(
-      controller: _portal,
-      overlayChildBuilder: (context) => _buildOverlay(context, cs, dec),
-      child: CompositedTransformTarget(
-        link: _link,
-        child: AnimatedBuilder(
-          animation: _fabShapeCtrl,
-          builder: (context, child) {
-            final t = _fabShapeCtrl.value.clamp(0.0, 1.0);
-            final radius = lerpDouble(closedRadius, openRadius, t)!;
-            final fabSize = lerpDouble(targetClosedSize, targetOpenSize, t)!;
-
-            return SizedBox(
-              width: targetClosedSize,
-              height: targetClosedSize,
-              child: Center(
-                child: SizedBox(
-                  width: fabSize,
-                  height: fabSize,
-                  child: M3EFab(
-                    icon: _open ? _resolvedCollapseIcon : _resolvedExpandIcon,
-                    color: widget.color,
-                    size: widget.size,
-                    cornerRadius: radius,
-                    tooltip: widget.tooltip,
-                    onPressed: _toggle,
-                  ),
-                ),
-              ),
-            );
-          },
-        ),
-      ),
-    );
-  }
-
   Widget _buildOverlay(
     BuildContext context,
     ColorScheme cs,
     M3EFabMenuDecoration dec,
   ) {
     final right = _isRight;
+
     return Stack(
       clipBehavior: Clip.none,
       children: [
@@ -368,6 +297,7 @@ class _M3EFabMenuDownState extends State<M3EFabMenuDown>
     for (var i = index + 1; i < _itemVisible.length; i++) {
       if (_itemVisible[i]) return false;
     }
+
     return true;
   }
 
@@ -395,6 +325,7 @@ class _M3EFabMenuDownState extends State<M3EFabMenuDown>
         // trigger edge, so the label never clips through an
         // icon-only flash. The spring overshoot past 1.0 is the pop.
         final scale = ctrl.value.clamp(0.0, 1.25);
+
         return Align(
           alignment: _menuItemAlign,
           child: Transform.scale(
@@ -465,6 +396,83 @@ class _M3EFabMenuDownState extends State<M3EFabMenuDown>
         M3EFabColor.tertiary => scheme.onTertiaryContainer,
         M3EFabColor.surface => scheme.onSurface,
       };
+
+  @override
+  void didUpdateWidget(covariant M3EFabMenuDown oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.items.length != widget.items.length) {
+      _closeGen++;
+      _closing = false;
+      _disposeItemControllers();
+      _itemCtrls = _createControllers(widget.items.length);
+      _itemVisible = List<bool>.filled(widget.items.length, _open);
+      if (_open) {
+        for (final c in _itemCtrls) {
+          c.value = 1.0;
+        }
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final dec = _dec;
+
+    final fabMetrics = _getFabMetrics(widget.size);
+    final double closedRadius = fabMetrics.radius;
+    final double targetClosedSize = dec.closedFabSize ?? fabMetrics.container;
+    final double targetOpenSize =
+        dec.openFabSize ?? dec.closedFabSize ?? fabMetrics.container;
+    final double openRadius = targetOpenSize / 2;
+
+    return OverlayPortal(
+      controller: _portal,
+      overlayChildBuilder: (context) => _buildOverlay(context, cs, dec),
+      child: CompositedTransformTarget(
+        link: _link,
+        child: AnimatedBuilder(
+          animation: _fabShapeCtrl,
+          builder: (context, child) {
+            final t = _fabShapeCtrl.value.clamp(0.0, 1.0);
+            final radius =
+                lerpDouble(closedRadius, openRadius, t) ?? closedRadius;
+            final fabSize =
+                lerpDouble(targetClosedSize, targetOpenSize, t) ??
+                targetClosedSize;
+
+            return SizedBox(
+              width: targetClosedSize,
+              height: targetClosedSize,
+              child: Center(
+                child: SizedBox(
+                  width: fabSize,
+                  height: fabSize,
+                  child: M3EFab(
+                    icon: _open ? _resolvedCollapseIcon : _resolvedExpandIcon,
+                    color: widget.color,
+                    size: widget.size,
+                    cornerRadius: radius,
+                    tooltip: widget.tooltip,
+                    onPressed: _toggle,
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    _cancelStagger();
+    _disposeItemControllers();
+    _fabShapeCtrl.dispose();
+    super.dispose();
+  }
 }
 
 class _FabMetrics {

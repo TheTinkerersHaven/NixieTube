@@ -17,10 +17,10 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math' show min;
 
-import '../../sys/log.dart';
-import '../../sys/paths.dart';
+import 'package:nixietube/sys/log.dart';
+import 'package:nixietube/sys/paths.dart';
 
-final _log = TaggedLog('cache');
+const _log = TaggedLog('cache');
 
 /// One in-flight capture of a proxied playback stream.
 class CacheCapture {
@@ -37,7 +37,7 @@ class CacheCapture {
     if (_closed) return;
     try {
       _sink.add(chunk);
-    } catch (_) {}
+    } on Object catch (_) {}
   }
 
   /// Promotes the file to a cache hit when the whole track went through.
@@ -53,14 +53,14 @@ class CacheCapture {
     try {
       await _sink.flush();
       await _sink.close();
-    } catch (_) {}
+    } on Object catch (_) {}
     final total = _total;
     try {
       final length = await _part.length();
       if (total != null && total > 0 && length == total) {
         await _cache._promote(_part);
       }
-    } catch (error) {
+    } on Object catch (error) {
       _log.d('capture close failed: $error');
     }
   }
@@ -69,6 +69,8 @@ class CacheCapture {
 /// Downloads and serves the audio of tracks that have already been played
 /// or are about to be.
 class AudioCache {
+  /// Creates the cache around `resolveUrl`, with `isEnabled`, `dirPath` and
+  /// `maxBytes` overridable for tests and for a host that keeps its own files.
   AudioCache({
     required this.resolveUrl,
     this.isEnabled,
@@ -76,7 +78,7 @@ class AudioCache {
     this.maxBytes,
   });
 
-  /// Resolves a raw (unproxied) media URL for [videoId], under a fresh
+  /// Resolves a raw (unproxied) media URL for `videoId`, under a fresh
   /// visitor so the download is not sharing the playback URL's budget.
   final Future<String?> Function(String videoId) resolveUrl;
 
@@ -85,25 +87,8 @@ class AudioCache {
   /// the app runs. Null means [defaultMaxBytes].
   final int Function()? maxBytes;
 
-  static const defaultMaxBytes = 512 * 1024 * 1024;
-
-  /// Bytes per upstream request. The per-URL budget on the stricter media
-  /// URLs is about a megabyte, so a half-megabyte chunk leaves room for
-  /// the request that follows it.
-  static const _chunkSize = 512 * 1024;
-
-  /// How many times one download may re-resolve its URL before giving up.
-  static const _maxResolves = 6;
-
-  /// Longest gap between two bytes of a download before the socket is
-  /// treated as dead, so one stalled connection cannot pin a chunk loop
-  /// (and its `.part` file) open for the rest of the session.
-  static const _readIdleTimeout = Duration(seconds: 20);
-
-  static const _extension = '.audio';
-
-  /// Extension of an in-progress file; never served.
-  static const _partial = '.part';
+  /// The ceiling the cache falls back on when `maxBytes` is not given: 512 MiB.
+  static const defaultMaxBytes = _defaultMaxMebibytes * 1024 * 1024;
 
   /// Whether caching is on, consulted per call: the setting can flip at
   /// runtime from Settings.
@@ -112,15 +97,39 @@ class AudioCache {
   /// Where the files live. Defaults to `audio` under the app cache dir.
   final String? dirPath;
 
-  /// Video ids with a download running, so a capture does not fight one
-  /// for the same file.
-  final Set<String> _downloading = {};
-
   /// Paths with a capture open. The capture file is a contiguous run
   /// from byte 0, so a second writer would interleave into it: a seek
   /// that lands on the same offset as an in-flight request gets no
   /// capture rather than two.
   final Set<String> _capturing = {};
+
+  /// [defaultMaxBytes] in mebibytes, so the cap reads as the 512 MiB it is.
+  static const _defaultMaxMebibytes = 512;
+
+  static const _extension = '.audio';
+
+  /// Extension of an in-progress file; never served.
+  static const _partial = '.part';
+
+  /// Bytes per upstream request, in kibibytes: about half a megabyte. The
+  /// per-URL budget on the stricter media URLs is about a megabyte, so a
+  /// half-megabyte chunk leaves room for the request that follows it.
+  static const _chunkKib = 512;
+
+  /// Bytes per upstream request: [_chunkKib] turned into a byte count.
+  static const _chunkSize = _chunkKib * 1024;
+
+  /// How many times one download may re-resolve its URL before giving up.
+  static const _maxResolves = 6;
+
+  /// Video ids with a download running, so a capture does not fight one
+  /// for the same file.
+  final Set<String> _downloading = {};
+
+  /// Longest gap between two bytes of a download before the socket is
+  /// treated as dead, so one stalled connection cannot pin a chunk loop
+  /// (and its `.part` file) open for the rest of the session.
+  static const _readIdleTimeout = Duration(seconds: 20);
 
   /// Partials this run wrote bytes into, so a seek is only ever answered
   /// from what this session already pulled down — never from a leftover
@@ -130,17 +139,137 @@ class AudioCache {
   /// Active downloads, so asking twice for the same track is free.
   final Map<String, Future<void>> _active = {};
 
+  /// The client every download goes through, opened on the first one.
+  ///
+  /// One client rather than one per track: `next` is prefetched while the
+  /// current track plays, so a fresh client per download meant a fresh TCP
+  /// and TLS handshake per track — a queue of songs off the same edge should
+  /// never pay that twice. Idle sockets close themselves
+  /// (`HttpClient.idleTimeout`), so a paused app holds none.
+  HttpClient? _client;
+
   /// Whether caching is on. Consulted per call: the setting can flip at
   /// runtime from Settings.
   bool get enabled => isEnabled?.call() ?? true;
 
-  /// The directory, created on demand so a run that never caches leaves
-  /// nothing behind.
-  Directory _directory() => Directory(_dirPath())..createSync(recursive: true);
+  /// Drops every cached track.
+  Future<void> clear() async {
+    final dir = Directory(_dirPath());
+    if (!dir.existsSync()) return;
+    try {
+      await for (final entity in dir.list(followLinks: false)) {
+        if (entity is File) {
+          try {
+            await entity.delete();
+          } on Object catch (_) {}
+        }
+      }
+    } on Object catch (error) {
+      _log.d('clear failed: $error');
+    }
+  }
 
-  String _dirPath() => dirPath ?? '${cacheDirPath()}/audio';
+  /// Drops the download client; an in-flight download is cut off with it.
+  ///
+  /// Downloads re-open the next one on demand, so this only ever costs a
+  /// handshake — which is why quitting is the place it belongs.
+  void close() {
+    _client?.close(force: true);
+    _client = null;
+  }
 
-  String _pathOf(String videoId) => '${_dirPath()}/$videoId$_extension';
+  /// Deletes the oldest cached files until the cache fits the cap.
+  Future<void> trim() async {
+    final cap = maxBytes?.call() ?? defaultMaxBytes;
+    final dir = Directory(_dirPath());
+    if (!dir.existsSync()) return;
+    try {
+      final entries = <({File file, DateTime at, int size})>[];
+      var total = 0;
+      await for (final entity in dir.list(followLinks: false)) {
+        if (entity is! File) continue;
+        // A partial capture counts too: it is on the same disk budget
+        // and is only worth keeping while its track is the one playing.
+        if (_capturing.contains(entity.path)) continue;
+        // A download that is still writing must not have its file pulled
+        // out from under it: the byte count would never match, the entry
+        // would be dropped, and the whole track re-fetched.
+        final name = entity.uri.pathSegments.last;
+        if (name.endsWith(_partial) &&
+            _downloading.contains(_trackOfPartial(name))) {
+          continue;
+        }
+        final stat = await entity.stat();
+        total += stat.size;
+        entries.add((file: entity, at: stat.modified, size: stat.size));
+      }
+      if (total <= cap) return;
+      entries.sort((a, b) => a.at.compareTo(b.at));
+      for (final entry in entries) {
+        if (total <= cap) break;
+        try {
+          await entry.file.delete();
+          total -= entry.size;
+        } on Object catch (_) {}
+      }
+    } on Object catch (error) {
+      _log.d('trim failed: $error');
+    }
+  }
+
+  /// Starts capturing a proxied playback stream at [startOffset].
+  ///
+  /// Returns null when there is nothing worth capturing: caching off, the
+  /// track already complete, a download already running for it, or a
+  /// request that does not continue where the captured file ends (a seek,
+  /// which would leave a hole in the file).
+  CacheCapture? beginCapture(String videoId, int startOffset, {int? total}) {
+    if (!enabled || videoId.isEmpty) return null;
+    if (_downloading.contains(videoId)) return null;
+    if (File(_pathOf(videoId)).existsSync()) return null;
+    try {
+      final dir = _directory();
+      final part = File('${dir.path}/$videoId$_extension$_partial');
+      // Already being written by another request: touch nothing.
+      if (_capturing.contains(part.path)) return null;
+      final captured = part.existsSync() ? part.lengthSync() : 0;
+      if (startOffset == 0) {
+        if (captured > 0) part.deleteSync();
+      } else if (startOffset != captured) {
+        return null;
+      }
+      if (!_capturing.add(part.path)) return null;
+      _written.add(part.path);
+      try {
+        return CacheCapture._(
+          this,
+          part,
+          part.openWrite(mode: FileMode.append),
+          total,
+        );
+      } catch (_) {
+        _capturing.remove(part.path);
+        rethrow;
+      }
+    } on Object catch (error) {
+      _log.d('capture $videoId unavailable: $error');
+
+      return null;
+    }
+  }
+
+  /// Downloads [videoId] into the cache. Never throws; one download per
+  /// track at a time, and a track already cached is not fetched again.
+  Future<void> download(String videoId) {
+    if (!enabled || videoId.isEmpty) return Future.value();
+    if (completeFile(videoId) != null) return Future.value();
+    final running = _active[videoId];
+    if (running != null) return running;
+    final done = _download(videoId);
+    _active[videoId] = done;
+
+    return done.whenComplete(() => _active.remove(videoId));
+  }
 
   /// The complete cached file for [videoId], or null when there is none.
   /// Touches the file so a replay keeps it out of the eviction order.
@@ -150,8 +279,9 @@ class AudioCache {
     try {
       if (!file.existsSync()) return null;
       file.setLastModifiedSync(DateTime.now());
+
       return file;
-    } catch (_) {
+    } on Object catch (_) {
       return null;
     }
   }
@@ -174,8 +304,9 @@ class AudioCache {
       // Longer than the stream it would be spliced into: leftovers of a
       // different one, not a prefix of this track.
       if (total != null && total > 0 && length > total) return null;
+
       return (file: file, length: length);
-    } catch (_) {
+    } on Object catch (_) {
       return null;
     }
   }
@@ -199,9 +330,9 @@ class AudioCache {
         if (_downloading.contains(_trackOfPartial(name))) continue;
         try {
           entity.deleteSync();
-        } catch (_) {}
+        } on Object catch (_) {}
       }
-    } catch (error) {
+    } on Object catch (error) {
       _log.d('capture sweep failed: $error');
     }
   }
@@ -209,22 +340,13 @@ class AudioCache {
   /// The video id a partial file name belongs to.
   static String _trackOfPartial(String name) {
     final base = name.substring(0, name.length - _partial.length);
+
     return base.endsWith(_extension)
         ? base.substring(0, base.length - _extension.length)
         : base;
   }
 
-  /// Downloads [videoId] into the cache. Never throws; one download per
-  /// track at a time, and a track already cached is not fetched again.
-  Future<void> download(String videoId) {
-    if (!enabled || videoId.isEmpty) return Future.value();
-    if (completeFile(videoId) != null) return Future.value();
-    final running = _active[videoId];
-    if (running != null) return running;
-    final done = _download(videoId);
-    _active[videoId] = done;
-    return done.whenComplete(() => _active.remove(videoId));
-  }
+  String _pathOf(String videoId) => '${_dirPath()}/$videoId$_extension';
 
   Future<void> _download(String videoId) async {
     if (_downloading.contains(videoId)) return;
@@ -235,23 +357,22 @@ class AudioCache {
     // (bytes the play already pulled down) finish first.
     if (_capturing.contains(part.path)) {
       _downloading.remove(videoId);
+
       return;
     }
     IOSink? sink;
-    HttpClient? client;
     try {
       _directory();
       sink = part.openWrite();
-      client = HttpClient()
-        ..autoUncompress = false
-        ..connectionTimeout = const Duration(seconds: 20);
+      final client = _downloadClient();
       final String? source = await resolveUrl(videoId);
       if (source == null) {
         await sink.close();
         sink = null;
         try {
           await part.delete();
-        } catch (_) {}
+        } on Object catch (_) {}
+
         return;
       }
       var total = _lengthOf(source);
@@ -311,16 +432,15 @@ class AudioCache {
       } else {
         await part.delete();
       }
-    } catch (error) {
+    } on Object catch (error) {
       _log.d('download $videoId failed: $error');
       try {
         await sink?.close();
-      } catch (_) {}
+      } on Object catch (_) {}
       try {
         await part.delete();
-      } catch (_) {}
+      } on Object catch (_) {}
     } finally {
-      client?.close(force: true);
       _downloading.remove(videoId);
     }
   }
@@ -332,48 +452,11 @@ class AudioCache {
     for (var i = 0; i < tag.length; i++) {
       if (chunk[i] != tag.codeUnitAt(i)) return false;
     }
+
     return true;
   }
 
-  /// Starts capturing a proxied playback stream at [startOffset].
-  ///
-  /// Returns null when there is nothing worth capturing: caching off, the
-  /// track already complete, a download already running for it, or a
-  /// request that does not continue where the captured file ends (a seek,
-  /// which would leave a hole in the file).
-  CacheCapture? beginCapture(String videoId, int startOffset, {int? total}) {
-    if (!enabled || videoId.isEmpty) return null;
-    if (_downloading.contains(videoId)) return null;
-    if (File(_pathOf(videoId)).existsSync()) return null;
-    try {
-      final dir = _directory();
-      final part = File('${dir.path}/$videoId$_extension$_partial');
-      // Already being written by another request: touch nothing.
-      if (_capturing.contains(part.path)) return null;
-      final captured = part.existsSync() ? part.lengthSync() : 0;
-      if (startOffset == 0) {
-        if (captured > 0) part.deleteSync();
-      } else if (startOffset != captured) {
-        return null;
-      }
-      if (!_capturing.add(part.path)) return null;
-      _written.add(part.path);
-      try {
-        return CacheCapture._(
-          this,
-          part,
-          part.openWrite(mode: FileMode.append),
-          total,
-        );
-      } catch (_) {
-        _capturing.remove(part.path);
-        rethrow;
-      }
-    } catch (error) {
-      _log.d('capture $videoId unavailable: $error');
-      return null;
-    }
-  }
+  String _dirPath() => dirPath ?? '${cacheDirPath()}/audio';
 
   /// Makes [part] the cache entry for its track and trims the cache.
   Future<void> _promote(File part) async {
@@ -383,67 +466,25 @@ class AudioCache {
     try {
       if (await target.exists()) await target.delete();
       await part.rename(target.path);
-    } catch (error) {
+    } on Object catch (error) {
       _log.d('promote failed: $error');
+
       return;
     }
     await trim();
   }
 
-  /// Deletes the oldest cached files until the cache fits the cap.
-  Future<void> trim() async {
-    final cap = maxBytes?.call() ?? defaultMaxBytes;
-    final dir = Directory(_dirPath());
-    if (!dir.existsSync()) return;
-    try {
-      final entries = <({File file, DateTime at, int size})>[];
-      var total = 0;
-      await for (final entity in dir.list(followLinks: false)) {
-        if (entity is! File) continue;
-        // A partial capture counts too: it is on the same disk budget
-        // and is only worth keeping while its track is the one playing.
-        if (_capturing.contains(entity.path)) continue;
-        // A download that is still writing must not have its file pulled
-        // out from under it: the byte count would never match, the entry
-        // would be dropped, and the whole track re-fetched.
-        final name = entity.uri.pathSegments.last;
-        if (name.endsWith(_partial) &&
-            _downloading.contains(_trackOfPartial(name))) {
-          continue;
-        }
-        final stat = await entity.stat();
-        total += stat.size;
-        entries.add((file: entity, at: stat.modified, size: stat.size));
-      }
-      if (total <= cap) return;
-      entries.sort((a, b) => a.at.compareTo(b.at));
-      for (final entry in entries) {
-        if (total <= cap) break;
-        try {
-          await entry.file.delete();
-          total -= entry.size;
-        } catch (_) {}
-      }
-    } catch (error) {
-      _log.d('trim failed: $error');
-    }
-  }
+  /// The directory, created on demand so a run that never caches leaves
+  /// nothing behind.
+  Directory _directory() => Directory(_dirPath())..createSync(recursive: true);
 
-  /// Drops every cached track.
-  Future<void> clear() async {
-    final dir = Directory(_dirPath());
-    if (!dir.existsSync()) return;
-    try {
-      await for (final entity in dir.list(followLinks: false)) {
-        if (entity is File) {
-          try {
-            await entity.delete();
-          } catch (_) {}
-        }
-      }
-    } catch (error) {
-      _log.d('clear failed: $error');
-    }
+  HttpClient _downloadClient() {
+    final existing = _client;
+    if (existing != null) return existing;
+
+    return _client = HttpClient()
+      ..autoUncompress = false
+      ..connectionTimeout = const Duration(seconds: 20);
   }
 
   Future<HttpClientResponse> _get(
@@ -462,6 +503,7 @@ class AudioCache {
       HttpHeaders.rangeHeader,
       end == null ? 'bytes=$start-' : 'bytes=$start-$end',
     );
+
     return request.close();
   }
 
@@ -472,6 +514,7 @@ class AudioCache {
       Uri.tryParse(url)?.queryParameters['clen'] ?? '',
     );
     if (value == null || value <= 0) return null;
+
     return value;
   }
 
@@ -484,12 +527,13 @@ class AudioCache {
       if (total != null && total > 0) return total;
     }
     final length = response.contentLength;
+
     return length > 0 ? length : null;
   }
 
   static Future<void> _drain(HttpClientResponse response) async {
     try {
       await response.drain<void>();
-    } catch (_) {}
+    } on Object catch (_) {}
   }
 }

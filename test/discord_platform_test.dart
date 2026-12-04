@@ -33,7 +33,7 @@ class _CountingRpc implements DiscordRpc {
   Future<void> disconnect() async => isConnected = false;
 }
 
-const _playing = PlayerState(current: null, playing: true);
+const _playing = PlayerState(playing: true);
 
 void main() {
   test('an unsupported host never talks to a socket', () async {
@@ -72,7 +72,7 @@ void main() {
 
   test('a supported host is unaffected', () async {
     final rpc = _CountingRpc();
-    final presence = DiscordPresence(supported: true, rpc: rpc);
+    final presence = DiscordPresence(rpc: rpc);
     addTearDown(presence.dispose);
 
     expect(presence.status, 'disabled');

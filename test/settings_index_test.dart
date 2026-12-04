@@ -5,13 +5,8 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-
-import 'package:material_ui/material_ui.dart';
 import 'package:m3e_core/m3e_core.dart';
-import 'package:provider/provider.dart';
-
-import 'fakes.dart';
-
+import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/artwork/artwork_store.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/player/player_controller.dart';
@@ -21,6 +16,14 @@ import 'package:nixietube/sys/mpris.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/screens/settings_screen.dart';
+import 'package:provider/provider.dart';
+
+import 'fakes.dart';
+
+/// A tap this far inside the segment's right edge, on a window at least
+/// [_wideLayoutMinWidth] logical pixels wide (the wide layout).
+const _hitInsetPx = 6;
+const _wideLayoutMinWidth = 600;
 
 void main() {
   late Directory dir;
@@ -56,7 +59,7 @@ void main() {
           ChangeNotifierProvider.value(value: discord),
           ChangeNotifierProvider.value(value: lastfm),
         ],
-        child: MaterialApp(home: Scaffold(body: SettingsScreen())),
+        child: const MaterialApp(home: Scaffold(body: SettingsScreen())),
       ),
     );
     await tester.pump();
@@ -85,7 +88,7 @@ void main() {
         .ancestor(of: find.text('Playback'), matching: find.byType(InkWell))
         .first;
     final rect = tester.getRect(segment);
-    await tester.tapAt(Offset(rect.right - 6, rect.center.dy));
+    await tester.tapAt(Offset(rect.right - _hitInsetPx, rect.center.dy));
     await tester.pumpAndSettle();
 
     expect(find.text('Keep audio on disk'), findsOneWidget);
@@ -97,5 +100,32 @@ void main() {
     final list = tester.widget<M3ESegmentedList>(find.byType(M3ESegmentedList));
     expect(list.onTap, isNotNull);
     expect(list.itemCount, greaterThan(3));
+  });
+
+  testWidgets('a category carries its own way back on a wide window', (
+    tester,
+  ) async {
+    // 800x600 is the wide layout: no top bar of its own, so the arrow
+    // has to live on the title's line or a category strands the user.
+    await pumpIndex(tester);
+    expect(
+      tester.view.physicalSize.width / tester.view.devicePixelRatio,
+      greaterThanOrEqualTo(_wideLayoutMinWidth),
+      reason: 'the phone layout already had its arrow',
+    );
+    expect(find.byIcon(Icons.arrow_back_rounded), findsNothing);
+
+    await tester.tap(find.text('Playback'));
+    await tester.pumpAndSettle();
+    expect(find.text('Keep audio on disk'), findsOneWidget);
+    expect(find.byIcon(Icons.arrow_back_rounded), findsOneWidget);
+
+    await tester.tap(find.byIcon(Icons.arrow_back_rounded));
+    await tester.pumpAndSettle();
+
+    // Back on the index: the category's controls are gone and the
+    // list is whole again.
+    expect(find.text('Keep audio on disk'), findsNothing);
+    expect(find.text('Connections'), findsOneWidget);
   });
 }

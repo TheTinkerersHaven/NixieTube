@@ -23,11 +23,18 @@ const _track = Track(
   durationSec: 200,
 );
 
+/// Where the fixture playback sits, and how long the track runs.
+const _positionMs = 30000;
+const _durationMs = 200000;
+
+/// The process id the presence frame carries for the host.
+const _processId = 42;
+
 PlayerState _playing({bool playing = true}) => PlayerState(
   current: _track,
   playing: playing,
-  positionMs: 30000,
-  durationMs: 200000,
+  positionMs: _positionMs,
+  durationMs: _durationMs,
   queue: const [_track],
   index: 0,
 );
@@ -75,18 +82,27 @@ void main() {
   });
 
   test('the SET_ACTIVITY frame mirrors the desktop RPC payload', () {
-    final activity = presenceActivity(_playing())!;
+    final activity = presenceActivity(_playing());
+    if (activity == null) fail('the playing state produced no presence');
     final frame = jsonDecode(
-      setActivityFrameJson(processId: 42, activity: activity, nonce: 'n1'),
+      setActivityFrameJson(
+        processId: _processId,
+        activity: activity,
+        nonce: 'n1',
+      ),
     );
     expect(frame['cmd'], 'SET_ACTIVITY');
     expect(frame['nonce'], 'n1');
-    expect(frame['args']['pid'], 42);
+    expect(frame['args']['pid'], _processId);
     expect(frame['args']['activity']['details'], 'Song One');
     expect(frame['args']['activity']['type'], 2);
     // A null activity clears presence.
     final clear = jsonDecode(
-      setActivityFrameJson(processId: 42, activity: null, nonce: 'n2'),
+      setActivityFrameJson(
+        processId: _processId,
+        activity: null,
+        nonce: 'n2',
+      ),
     );
     expect(clear['args']['activity'], isNull);
   });
@@ -95,12 +111,13 @@ void main() {
     final presence = DiscordSdkPresence(appId: _appId, enabled: true);
     addTearDown(presence.dispose);
     await presence.start();
-    expect(calls['isInstalled']!.length, 1);
-    expect(calls['connect']!.single['appId'], _appId);
+    expect(calls['isInstalled']?.length, 1);
+    expect(calls['connect']?.single['appId'], _appId);
     expect(presence.status, 'connected');
 
     await presence.update(_playing());
-    final frames = calls['sendFrame']!;
+    final frames = calls['sendFrame'];
+    if (frames == null) fail('no presence frame was sent');
     expect(frames, hasLength(1));
     final frame = jsonDecode(frames.single['json'] as String);
     expect(frame['cmd'], 'SET_ACTIVITY');
@@ -114,20 +131,22 @@ void main() {
     await presence.start();
 
     await presence.update(
-      PlayerState(current: null, playing: false, queue: const [], index: -1),
+      const PlayerState(),
     );
-    var frame = jsonDecode(calls['sendFrame']!.last['json'] as String);
+    final sent = calls['sendFrame'];
+    if (sent == null) fail('no presence frame was sent');
+    var frame = jsonDecode(sent.last['json'] as String);
     expect(frame['args']['activity'], isNull);
 
     await presence.update(_playing(playing: false));
     await Future<void>.delayed(const Duration(milliseconds: 10));
     await presence.update(_playing(playing: false));
-    frame = jsonDecode(calls['sendFrame']!.last['json'] as String);
+    frame = jsonDecode(sent.last['json'] as String);
     expect(frame['args']['activity'], isNull);
   });
 
   test('disabled presence sends nothing and disconnects', () async {
-    final presence = DiscordSdkPresence(appId: _appId, enabled: false);
+    final presence = DiscordSdkPresence(appId: _appId);
     addTearDown(presence.dispose);
     await presence.start();
     await presence.update(_playing());
@@ -150,6 +169,7 @@ void main() {
           const MethodChannel('nixietube/discord_sdk'),
           (call) async {
             if (call.method == 'isInstalled') return false;
+
             return null;
           },
         );

@@ -12,17 +12,39 @@ import 'package:nixietube/core/player/player_controller.dart';
 
 import 'fakes.dart';
 
+/// How long the fixture tracks run.
+const _trackDurationSec = 200;
+
+/// Turns the settling wait gets before it gives up: about a second at 20 ms
+/// a turn.
+const _untilTurns = 50;
+
+/// Bitrate the fake stream resolver answers with.
+const _streamBitrate = 128000;
+
+/// Queue lengths the tests play: one longer than the window, one short, and
+/// a long one for the runaway count.
+const _queueTracks = 10;
+const _shortQueueTracks = 4;
+const _longQueueTracks = 20;
+
+/// Download-ahead counts the tests set in Settings, and the ceiling the
+/// controller stops a runaway one at (the slider's own limit).
+const _aheadRows = 5;
+const _runawayAheadRows = 40;
+const _aheadCeilingRows = 10;
+
 Track _track(String id) => Track(
   videoId: id,
   title: 'Song $id',
   artists: const [ArtistRef('Artist')],
   album: const AlbumRef('Album'),
-  durationSec: 200,
+  durationSec: _trackDurationSec,
 );
 
 /// Waits until [check] holds, up to about a second.
 Future<void> _until(bool Function() check) async {
-  for (var i = 0; i < 50 && !check(); i++) {
+  for (var i = 0; i < _untilTurns && !check(); i++) {
     await Future<void>.delayed(const Duration(milliseconds: 20));
   }
 }
@@ -40,7 +62,7 @@ void main() {
       engine: FakeEngine(),
       tube: FakeTube(),
       resolveStream: (id) async =>
-          ResolvedStream(url: 'https://x/$id', bitrate: 128000),
+          ResolvedStream(url: 'https://x/$id', bitrate: _streamBitrate),
       downloadTrack: (videoId) async {
         downloads.add(videoId);
       },
@@ -58,11 +80,11 @@ void main() {
     'the setting decides how many rows past the current one download',
     () async {
       build();
-      ahead = 5;
+      ahead = _aheadRows;
 
-      controller.playTracks(queue(10));
+      controller.playTracks(queue(_queueTracks));
 
-      await _until(() => downloads.length >= 5);
+      await _until(() => downloads.length >= _aheadRows);
       // Never the track being played: the proxy captures that one.
       expect(downloads, ['v2', 'v3', 'v4', 'v5', 'v6']);
     },
@@ -72,7 +94,7 @@ void main() {
     build();
     ahead = 0;
 
-    controller.playTracks(queue(4));
+    controller.playTracks(queue(_shortQueueTracks));
 
     await _until(() => downloads.isNotEmpty);
     expect(downloads, ['v2']);
@@ -80,13 +102,13 @@ void main() {
 
   test('a runaway count stops at the slider ceiling', () async {
     build();
-    ahead = 40;
+    ahead = _runawayAheadRows;
 
-    controller.playTracks(queue(20));
+    controller.playTracks(queue(_longQueueTracks));
 
-    await _until(() => downloads.length >= 10);
+    await _until(() => downloads.length >= _aheadCeilingRows);
     await Future<void>.delayed(const Duration(milliseconds: 60));
-    expect(downloads, hasLength(10));
+    expect(downloads, hasLength(_aheadCeilingRows));
     expect(downloads.last, 'v11');
   });
 }

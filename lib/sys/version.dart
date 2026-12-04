@@ -9,3 +9,9 @@ const String appVersion = String.fromEnvironment(
 
 /// Human-readable short form for display in settings.
 String get appVersionLabel => 'NixieTube $appVersion';
+
+/// User-Agent the public metadata services are called with: MusicBrainz
+/// and Wikipedia both ask for a descriptive one that names the app and a
+/// way to reach whoever runs it.
+const String appUserAgent =
+    'NixieTube/$appVersion (https://github.com/TheTinkerersHaven/NixieTube)';

@@ -13,6 +13,7 @@ bool isYouTubeDomain(String domain) {
   for (final base in bases) {
     if (d == base || d.endsWith('.$base')) return true;
   }
+
   return false;
 }
 
@@ -54,6 +55,7 @@ class BrowserCookies {
         return true;
       }
     }
+
     return false;
   }
 
@@ -67,6 +69,7 @@ class BrowserCookies {
       byName.putIfAbsent(c.name, () => c.value);
     }
     if (byName.isEmpty) return null;
+
     return byName.entries.map((e) => '${e.key}=${e.value}').join('; ');
   }
 
@@ -95,6 +98,7 @@ class BrowserCookies {
       });
     }
     if (!hasSignedInSession(cookies)) return null;
+
     return buildYouTubeHeader(cookies);
   }
 }

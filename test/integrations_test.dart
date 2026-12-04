@@ -17,12 +17,26 @@ const _track = Track(
   thumbnails: [Thumbnail('https://lh3.googleusercontent.com/x=w60-h60-l90-rj')],
 );
 
+/// The track's length, as the seconds a `Track` carries, the milliseconds a
+/// `PlayerState` carries and the microseconds MPRIS wants.
+const _trackDurationSec = 200;
+const _durationMs = 200000;
+const _lengthUs = 200000000;
+
+/// How far into the track the fixture's playhead sits.
+const _positionMs = 30000;
+
+/// A string well past the Discord field cap, so the builder has to cut it.
+const _overlongChars = 200;
+
+/// Discord's cap on a presence field, in characters.
+const _discordFieldCap = 128;
+
 PlayerState _state({bool playing = true}) => PlayerState(
   current: _track,
   playing: playing,
-  positionMs: 30000,
-  durationMs: 200000,
-  volume: 80,
+  positionMs: _positionMs,
+  durationMs: _durationMs,
   queue: const [_track],
   index: 0,
 );
@@ -50,21 +64,27 @@ void main() {
 
   group('metadata', () {
     test('shapes the MPRIS dict', () {
-      final meta = mprisMetadata(_track, 200000000, 'file:///x.png');
+      final meta = mprisMetadata(_track, _lengthUs, 'file:///x.png');
+      T typed<T extends DBusValue>(String key) {
+        final value = meta[key] ?? fail('$key should be in the dict');
+
+        return value as T;
+      }
+
       expect(
-        (meta['mpris:trackid'] as DBusObjectPath).value,
+        typed<DBusObjectPath>('mpris:trackid').value,
         trackObjectPath('dQw4w9WgXcQ'),
       );
-      expect((meta['mpris:length'] as DBusInt64).value, 200000000);
+      expect(typed<DBusInt64>('mpris:length').value, _lengthUs);
       expect(
-        (meta['xesam:title'] as DBusString).value,
+        typed<DBusString>('xesam:title').value,
         'Song Title That Is Not Too Long',
       );
-      expect((meta['xesam:artist'] as DBusArray).children.length, 1);
-      expect((meta['xesam:album'] as DBusString).value, 'Some Album');
-      expect((meta['mpris:artUrl'] as DBusString).value, 'file:///x.png');
+      expect(typed<DBusArray>('xesam:artist').children.length, 1);
+      expect(typed<DBusString>('xesam:album').value, 'Some Album');
+      expect(typed<DBusString>('mpris:artUrl').value, 'file:///x.png');
       expect(
-        (meta['xesam:url'] as DBusString).value,
+        typed<DBusString>('xesam:url').value,
         'https://music.youtube.com/watch?v=dQw4w9WgXcQ',
       );
     });
@@ -98,15 +118,20 @@ void main() {
 
   group('presence activity', () {
     test('playing presence fields', () {
-      final activity = presenceActivity(_state(), DiscordStatusText.song)!;
+      final activity =
+          presenceActivity(_state(), DiscordStatusText.song) ??
+          fail('expected an activity');
       expect(activity.name, 'Song Title That Is Not Too Long');
       expect(activity.details, 'Song Title That Is Not Too Long');
       expect(activity.state, 'Some Artist');
       expect(activity.type, DiscordActivityType.listening);
-      expect(activity.timestamps!.end! - activity.timestamps!.start!, 200);
-      expect(activity.assets!.largeText, 'Some Album');
+      final timestamps = activity.timestamps ?? fail('expected timestamps');
+      final start = timestamps.start ?? fail('expected a start');
+      final end = timestamps.end ?? fail('expected an end');
+      expect(end - start, _trackDurationSec);
+      expect(activity.assets?.largeText, 'Some Album');
       expect(
-        activity.assets!.largeImage,
+        activity.assets?.largeImage,
         'https://lh3.googleusercontent.com/x=w540-h540-l90-rj',
       );
       expect(activity.buttons.single.label, 'Listen on YouTube Music');
@@ -117,12 +142,12 @@ void main() {
     });
 
     test('paused state prefixes the secondary credit', () {
-      final activity = presenceActivity(
-        _state(playing: false),
-        DiscordStatusText.song,
-      )!;
+      final activity =
+          presenceActivity(_state(playing: false), DiscordStatusText.song) ??
+          fail('expected an activity');
       expect(activity.state, '⏸ Some Artist');
-      expect(activity.timestamps!.end, isNull);
+      final timestamps = activity.timestamps ?? fail('expected timestamps');
+      expect(timestamps.end, isNull);
     });
 
     test('no track yields no activity', () {
@@ -132,40 +157,49 @@ void main() {
     test('details truncate at 128 chars', () {
       final long = Track(
         videoId: 'v',
-        title: 'x' * 200,
+        title: 'x' * _overlongChars,
         artists: const [ArtistRef('A')],
       );
-      final activity = presenceActivity(
-        PlayerState(current: long, playing: true),
-        DiscordStatusText.song,
-      )!;
-      expect(activity.name!.length, 128);
-      expect(activity.details!.length, 128);
+      final activity =
+          presenceActivity(
+            PlayerState(current: long, playing: true),
+            DiscordStatusText.song,
+          ) ??
+          fail('expected an activity');
+      expect(activity.name?.length, _discordFieldCap);
+      expect(activity.details?.length, _discordFieldCap);
     });
 
     test('the picked mode becomes the status line', () {
       // The status line is the activity's `name`. Left unset, Discord
       // substitutes the application name, which is why omitting it made
       // every mode read as "NixieTube" (verified on the live client).
-      final app = presenceActivity(_state(), DiscordStatusText.app)!;
+      final app = presenceActivity(_state()) ?? fail('expected an activity');
       expect(app.name, 'NixieTube');
       expect(app.details, 'Song Title That Is Not Too Long');
       expect(app.state, 'Some Artist');
 
-      final song = presenceActivity(_state(), DiscordStatusText.song)!;
+      final song =
+          presenceActivity(_state(), DiscordStatusText.song) ??
+          fail('expected an activity');
       expect(song.name, 'Song Title That Is Not Too Long');
       expect(song.state, 'Some Artist');
 
-      final artist = presenceActivity(_state(), DiscordStatusText.artists)!;
+      final artist =
+          presenceActivity(_state(), DiscordStatusText.artists) ??
+          fail('expected an activity');
       expect(artist.name, 'Some Artist');
 
-      final album = presenceActivity(_state(), DiscordStatusText.album)!;
+      final album =
+          presenceActivity(_state(), DiscordStatusText.album) ??
+          fail('expected an activity');
       expect(album.name, 'Some Album');
 
       // Every mode keeps the song and artist underneath, so the card is
       // useful whatever the user picks.
       for (final mode in DiscordStatusText.values) {
-        final activity = presenceActivity(_state(), mode)!;
+        final activity =
+            presenceActivity(_state(), mode) ?? fail('expected an activity');
         expect(activity.details, 'Song Title That Is Not Too Long');
         expect(activity.state, 'Some Artist');
         expect(activity.name, isNotNull, reason: mode.name);
@@ -175,21 +209,23 @@ void main() {
     test('every status line stays under the 128-char cap', () {
       final long = Track(
         videoId: 'v',
-        title: 't' * 200,
-        artists: [ArtistRef('a' * 200)],
-        album: AlbumRef('b' * 200),
+        title: 't' * _overlongChars,
+        artists: [ArtistRef('a' * _overlongChars)],
+        album: AlbumRef('b' * _overlongChars),
       );
       final s = PlayerState(current: long, playing: true);
       for (final mode in DiscordStatusText.values) {
-        final activity = presenceActivity(s, mode)!;
-        expect(activity.name!.length, lessThanOrEqualTo(128));
-        expect(activity.details!.length, lessThanOrEqualTo(128));
-        expect(activity.state!.length, lessThanOrEqualTo(128));
+        final activity =
+            presenceActivity(s, mode) ?? fail('expected an activity');
+        expect(activity.name?.length, lessThanOrEqualTo(_discordFieldCap));
+        expect(activity.details?.length, lessThanOrEqualTo(_discordFieldCap));
+        expect(activity.state?.length, lessThanOrEqualTo(_discordFieldCap));
       }
     });
 
     test('app mode is the default when no mode is given', () {
-      final activity = presenceActivity(_state())!;
+      final activity =
+          presenceActivity(_state()) ?? fail('expected an activity');
       expect(activity.name, 'NixieTube');
     });
   });

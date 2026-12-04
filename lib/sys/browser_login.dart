@@ -3,7 +3,7 @@
 // then reuse the shared YouTube-session builders.
 // Pure functions so cookie handling stays unit-testable.
 
-import 'browser_cookies.dart';
+import 'package:nixietube/sys/browser_cookies.dart';
 
 /// Flattens raw webview cookie payloads into `{domain, name, value}` maps,
 /// tolerating both `{domain: {name: value}}` and `[{name, value,
@@ -41,6 +41,7 @@ List<Map<String, String>> normalizeWebviewCookies(dynamic raw) {
       if (c is Map) add(c['domain'], c['name'], c['value']);
     }
   }
+
   return out;
 }
 
@@ -59,6 +60,7 @@ List<Map<String, String>> parseDocumentCookie(String cookieStr) {
       });
     }
   }
+
   return out;
 }
 
@@ -67,5 +69,6 @@ List<Map<String, String>> parseDocumentCookie(String cookieStr) {
 String? youTubeCookieHeader(dynamic raw) {
   final cookies = normalizeWebviewCookies(raw);
   if (!BrowserCookies.hasSignedInSession(cookies)) return null;
+
   return BrowserCookies.buildYouTubeHeader(cookies);
 }

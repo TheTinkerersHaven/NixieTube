@@ -13,6 +13,8 @@
 migrate_working_dir/
 # Dart/Flutter agent skills, fetched by `dart run skills@ get`.
 .agents/
+# Syncthing conflict copies: stale duplicates, never built or run.
+*sync-conflict*
 
 # IntelliJ related
 *.iml

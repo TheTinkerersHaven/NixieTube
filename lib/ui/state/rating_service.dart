@@ -3,7 +3,7 @@
 // Owns the local rating cache, the liked-id set and the stamping of
 // known like-state onto tracks, shelves and search sections.
 
-import '../../core/models/models.dart';
+import 'package:nixietube/core/models/models.dart';
 
 /// Reports whether [videoId] belongs to the signed-in liked tracks.
 typedef LikesTrack = bool Function(String videoId);
@@ -20,12 +20,16 @@ class RatingService {
   final Map<String, RatingStatus> _ratingCache = {};
   Set<String> _likedIds = {};
 
+  /// The known liked ids.
+  Set<String> get likedIds => _likedIds;
+
   /// The like-status of [videoId] from the liked ids and liked tracks,
   /// or null when the video is not known as liked.
   RatingStatus? likedStatus(String videoId) {
     if (_likedIds.contains(videoId) || likesTrack(videoId)) {
       return RatingStatus.like;
     }
+
     return null;
   }
 
@@ -51,9 +55,6 @@ class RatingService {
   void clearCachedRatings() {
     _ratingCache.clear();
   }
-
-  /// The known liked ids.
-  Set<String> get likedIds => _likedIds;
 
   /// Replaces the known liked ids.
   void setLikedIds(Set<String> ids) {
@@ -83,6 +84,7 @@ class RatingService {
       return true;
     }
     if (fetched != RatingStatus.indifferent) return false;
+
     return knownRating(videoId) != RatingStatus.like;
   }
 
@@ -93,6 +95,7 @@ class RatingService {
   Track stampKnownRating(Track track) {
     final known = knownRating(track.videoId);
     if (known == null || known == track.rating) return track;
+
     return track.copyWith(rating: known);
   }
 
@@ -103,10 +106,17 @@ class RatingService {
   /// Maps [stampKnownRating] over the song items of every shelf.
   List<Shelf> stampShelves(List<Shelf> shelves) => [
     for (final shelf in shelves)
-      Shelf(shelf.title, [
-        for (final item in shelf.items)
-          item is SongItem ? SongItem(stampKnownRating(item.track)) : item,
-      ], continuation: shelf.continuation),
+      Shelf(
+        shelf.title,
+        [
+          for (final item in shelf.items)
+            if (item is SongItem)
+              SongItem(stampKnownRating(item.track))
+            else
+              item,
+        ],
+        continuation: shelf.continuation,
+      ),
   ];
 
   /// Maps [stampKnownRating] over the song items of search sections.

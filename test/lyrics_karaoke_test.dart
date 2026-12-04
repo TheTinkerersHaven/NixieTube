@@ -5,12 +5,23 @@
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:provider/provider.dart';
-
 import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/ui/widgets/lyrics_list.dart';
+import 'package:provider/provider.dart';
 
 import 'fakes.dart';
+
+/// Each fixture word covers this many characters of the line, and the
+/// progress clock moves 30 ms per character, so a position is derivable
+/// from the text's length.
+const _wordChunkChars = 4;
+const _msPerCharacter = 30;
+
+/// A position past the end of the last word: every word is sung.
+const _pastEndMs = 999999;
+
+/// Alpha the voices that are not singing wait at.
+const _restingAlpha = 0.55;
 
 const _track = Track(
   videoId: 'v1',
@@ -48,6 +59,7 @@ List<TextSpan> _leafSpans(RichText rich) {
     final children = span.children;
     if (children == null || children.isEmpty) {
       leaves.add(span);
+
       return;
     }
     for (final child in children) {
@@ -56,6 +68,7 @@ List<TextSpan> _leafSpans(RichText rich) {
   }
 
   walk(rich.text);
+
   return leaves;
 }
 
@@ -87,7 +100,6 @@ Future<void> _settle(WidgetTester tester) async {
 void main() {
   testWidgets('words light up as the clock reaches them', (tester) async {
     final state = await bootAppState(
-      tester,
       tube: FakeTube(),
       engine: _PlayingEngine(),
     );
@@ -157,6 +169,54 @@ void main() {
     await tester.pump();
   });
 
+  testWidgets('a tick inside a word rebuilds nothing', (tester) async {
+    // The row paints a pure function of which words are sung, so a position
+    // that lands inside the same word changes nothing on screen — and the
+    // row must not rebuild, or the paragraph is re-shaped every frame.
+    final state = await bootAppState(
+      tube: FakeTube(),
+      engine: _PlayingEngine(),
+    );
+    state.player.playTracks([_track]);
+    await _settle(tester);
+
+    final ctrl = ScrollController();
+    addTearDown(ctrl.dispose);
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: state,
+        child: MaterialApp(
+          home: Scaffold(
+            body: LyricsList(
+              ctrl: ctrl,
+              lyrics: const [_sung],
+              positionMs: 0,
+              state: state,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    final before = _richTexts(tester, 'one two three');
+    expect(before.length, 2, reason: 'fill and outline passes');
+
+    // 150 ms in: still inside the first word (it ends at 400).
+    await tester.pump(const Duration(milliseconds: 150));
+    final after = _richTexts(tester, 'one two three');
+    expect(identical(before[0], after[0]), isTrue);
+    expect(identical(before[1], after[1]), isTrue);
+
+    // Crossing into the next word does rebuild the row.
+    await tester.pump(const Duration(milliseconds: 400));
+    final crossed = _richTexts(tester, 'one two three');
+    expect(identical(after[0], crossed[0]), isFalse);
+
+    state.player.dispose();
+    await tester.pump();
+  });
+
   testWidgets('the line changes on the clock, not on the next report', (
     tester,
   ) async {
@@ -164,7 +224,6 @@ void main() {
     // position: without a clock of its own the list would sit on line one
     // until the next report, half a second after line two started.
     final state = await bootAppState(
-      tester,
       tube: FakeTube(),
       engine: _PlayingEngine(),
     );
@@ -225,8 +284,8 @@ void main() {
         'I keep on runnin through the city with the lights down low and I '
         'never stop to think about the way it was before we met tonight';
     final words = <LyricWord>[];
-    for (var i = 0; i < text.length; i += 4) {
-      final end = (i + 4).clamp(0, text.length);
+    for (var i = 0; i < text.length; i += _wordChunkChars) {
+      final end = (i + _wordChunkChars).clamp(0, text.length);
       words.add(
         LyricWord(
           startMs: i * 100,
@@ -237,7 +296,7 @@ void main() {
     }
     final line = LyricLine(timeMs: 0, text: text, words: words);
 
-    final state = await bootAppState(tester, tube: FakeTube());
+    final state = await bootAppState(tube: FakeTube());
     final ctrl = ScrollController();
     addTearDown(ctrl.dispose);
     Future<Size> sizeAt(int positionMs) async {
@@ -257,12 +316,13 @@ void main() {
         ),
       );
       await tester.pump();
+
       return tester.getSize(find.byWidget(_richTexts(tester, text).first));
     }
 
     final idle = await sizeAt(0);
-    final half = await sizeAt(text.length * 30);
-    final sung = await sizeAt(999999);
+    final half = await sizeAt(text.length * _msPerCharacter);
+    final sung = await sizeAt(_pastEndMs);
     expect(half.height, idle.height);
     expect(sung.height, idle.height);
     expect(sung.width, idle.width);
@@ -275,7 +335,7 @@ void main() {
     // The karaoke row is drawn as two stacked paragraphs, and a Stack left
     // to itself aligns them to the start: the line used to jump left the
     // moment it became the active one.
-    final state = await bootAppState(tester, tube: FakeTube());
+    final state = await bootAppState(tube: FakeTube());
     final ctrl = ScrollController();
     addTearDown(ctrl.dispose);
     await tester.pumpWidget(
@@ -312,7 +372,7 @@ void main() {
   testWidgets('a duet names each singer once, above their first line', (
     tester,
   ) async {
-    final state = await bootAppState(tester, tube: FakeTube());
+    final state = await bootAppState(tube: FakeTube());
     final ctrl = ScrollController();
     addTearDown(ctrl.dispose);
     await tester.pumpWidget(
@@ -354,7 +414,7 @@ void main() {
   });
 
   testWidgets('each voice is drawn in its own theme colour', (tester) async {
-    final state = await bootAppState(tester, tube: FakeTube());
+    final state = await bootAppState(tube: FakeTube());
     final ctrl = ScrollController();
     addTearDown(ctrl.dispose);
     await tester.pumpWidget(
@@ -398,8 +458,14 @@ void main() {
     // Each voice keeps its hue whether or not it is singing; the line being
     // sung wears it at full strength and the rest wait at 55%.
     expect(rowColor('verse a'), scheme.primary);
-    expect(rowColor('verse b'), scheme.primary.withValues(alpha: 0.55));
-    expect(rowColor('hook a'), scheme.secondary.withValues(alpha: 0.55));
+    expect(
+      rowColor('verse b'),
+      scheme.primary.withValues(alpha: _restingAlpha),
+    );
+    expect(
+      rowColor('hook a'),
+      scheme.secondary.withValues(alpha: _restingAlpha),
+    );
 
     // The second voice takes over: its hue is now the full-strength one.
     await tester.pumpWidget(
@@ -427,7 +493,10 @@ void main() {
     );
     await tester.pump();
     expect(rowColor('hook a'), scheme.secondary);
-    expect(rowColor('verse a'), scheme.primary.withValues(alpha: 0.55));
+    expect(
+      rowColor('verse a'),
+      scheme.primary.withValues(alpha: _restingAlpha),
+    );
 
     state.player.dispose();
     await _settle(tester);
@@ -436,7 +505,7 @@ void main() {
   testWidgets('unnamed voices still get their own hue', (tester) async {
     // Apple's records name their agents only sometimes: the ids alone have
     // to be enough for the view to tell two singers apart.
-    final state = await bootAppState(tester, tube: FakeTube());
+    final state = await bootAppState(tube: FakeTube());
     final ctrl = ScrollController();
     addTearDown(ctrl.dispose);
     await tester.pumpWidget(
@@ -473,7 +542,10 @@ void main() {
     final scheme = Theme.of(tester.element(find.byType(LyricsList)))
         .colorScheme;
     expect(rowColor('verse a'), scheme.primary);
-    expect(rowColor('hook a'), scheme.secondary.withValues(alpha: 0.55));
+    expect(
+      rowColor('hook a'),
+      scheme.secondary.withValues(alpha: _restingAlpha),
+    );
     // No names, so no labels: the provider never said who they are.
     expect(find.text('v1'), findsNothing);
     expect(find.text('v2'), findsNothing);
@@ -483,7 +555,7 @@ void main() {
   });
 
   testWidgets('a single named voice stays unlabelled', (tester) async {
-    final state = await bootAppState(tester, tube: FakeTube());
+    final state = await bootAppState(tube: FakeTube());
     final ctrl = ScrollController();
     addTearDown(ctrl.dispose);
     await tester.pumpWidget(
@@ -519,7 +591,7 @@ void main() {
     // Disposed in the body, not through addTearDown: the semantics check
     // runs before teardowns do.
     final handle = tester.ensureSemantics();
-    final state = await bootAppState(tester, tube: FakeTube());
+    final state = await bootAppState(tube: FakeTube());
     final ctrl = ScrollController();
     addTearDown(ctrl.dispose);
     await tester.pumpWidget(
@@ -552,7 +624,6 @@ void main() {
     tester,
   ) async {
     final state = await bootAppState(
-      tester,
       tube: FakeTube(),
       engine: _PlayingEngine(),
     );

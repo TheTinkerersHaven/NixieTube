@@ -105,9 +105,75 @@ jobs:
           path: ./*.AppImage
           if-no-files-found: error
 
+  build-android:
+    needs: analyze
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-read-only: false
+
+      - name: Fetch Discord AAR from PrivateFiles
+        env:
+          PRIVATE_FILES_PAT: ${{ secrets.PRIVATE_FILES_PAT }}
+        if: env.PRIVATE_FILES_PAT != ''
+        run: |
+          mkdir -p android/app/libs
+          curl -fsSL \
+            -H "Authorization: Bearer ${PRIVATE_FILES_PAT}" \
+            -H "Accept: application/vnd.github.raw+json" \
+            "https://api.github.com/repos/TheTinkerersHaven/PrivateFiles/contents/discord_partner_sdk.aar?ref=master" \
+            -o android/app/libs/discord_partner_sdk.aar
+
+      - run: flutter pub get
+
+      # Keep version resolution identical to build-linux so PRs and tags
+      # produce consistent release and dev artifact names.
+      - name: Resolve version
+        run: |
+          LINE=$(grep -E '^version:[[:space:]]*' pubspec.yaml)
+          RAW=$(echo "${LINE#*:}" | xargs)
+          BUILD_NAME=$(printf '%s' "$RAW" | cut -d+ -f1)
+
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [[ "$GITHUB_REF_NAME" == v* ]]; then
+            TAG_VER="${GITHUB_REF_NAME#v}"
+            if [ "$TAG_VER" != "$BUILD_NAME" ]; then
+              echo "::error::tag version $TAG_VER != pubspec version $BUILD_NAME; bump pubspec before tagging"
+              exit 1
+            fi
+            FILE_VERSION="$BUILD_NAME"
+          else
+            FILE_VERSION="${BUILD_NAME}-dev-${GITHUB_SHA::7}"
+          fi
+
+          {
+            echo "APP_VERSION=$RAW"
+            echo "BUILD_NAME=$BUILD_NAME"
+            echo "FILE_VERSION=$FILE_VERSION"
+          } >> "$GITHUB_ENV"
+
+      - name: Build APKs
+        run: |
+          flutter build apk --release --split-per-abi --build-name="${BUILD_NAME}" --dart-define=APP_VERSION="${APP_VERSION}"
+          for f in build/app/outputs/flutter-apk/app-*-release.apk; do
+            arch=$(echo "$f" | sed 's/.*app-\(.*\)-release.apk/\1/')
+            cp "$f" "NixieTube-${FILE_VERSION}-${arch}.apk"
+          done
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: apk
+          path: NixieTube-*.apk
+          if-no-files-found: error
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build-linux]
+    needs: [build-linux, build-android]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -116,19 +182,23 @@ jobs:
       # checkout's default clean would otherwise wipe the dist/ directory
       # we download right after it.
       - uses: actions/checkout@v7
-      # Flat, explicit: pattern + path + merge-multiple means the file
-      # lands at dist/<name>.AppImage no matter how the extractor
-      # nests it (v8 without `path` left the glob below empty, which
-      # is how v0.1.0 shipped an AppImage-less release).
+      # Flat, explicit: pattern + path + merge-multiple means the files
+      # land at dist/<name> no matter how the extractor nests them.
       - uses: actions/download-artifact@v8
         with:
           pattern: appimage
+          path: dist
+          merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: apk
           path: dist
           merge-multiple: true
       - name: List staged files
         run: |
           ls -laR dist
           test -n "$(find dist -name '*.AppImage' -print -quit)"
+          test -n "$(find dist -name '*.apk' -print -quit)"
       - name: Extract changelog section for this release
         id: changelog
         run: |
@@ -150,11 +220,12 @@ jobs:
             exit 1
           fi
           echo "body_path=release-notes.md" >> "$GITHUB_OUTPUT"
-      # Recursive glob: matches dist/x.AppImage and dist/appimage/x.AppImage.
+      # Recursive glob: matches dist/x and dist/<subdir>/x.
       # fail_on_unmatched_files: an empty release must fail, never ship.
       - uses: softprops/action-gh-release@v3
         with:
           files: |
             dist/**/*.AppImage
+            dist/**/*.apk
           fail_on_unmatched_files: true
           body_path: ${{ steps.changelog.outputs.body_path }}

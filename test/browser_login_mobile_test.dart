@@ -6,9 +6,8 @@
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:m3e_core/m3e_core.dart';
-
+import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/sys/browser_cookies.dart';
 import 'package:nixietube/ui/widgets/browser_login_mobile.dart';
 
@@ -91,6 +90,7 @@ void main() {
                   page: const ColoredBox(color: Colors.black),
                   readCookies: () async {
                     reads++;
+
                     return _signedInCookie;
                   },
                 );

@@ -10,14 +10,16 @@
 import 'dart:async';
 import 'dart:io' show Platform, Process, pid;
 
-import '../core/player/player_controller.dart';
-import '../core/player/player_state.dart';
+import 'package:nixietube/core/player/player_controller.dart';
+import 'package:nixietube/core/player/player_state.dart';
 
 /// Async factory for the lock holder, injectable for tests.
 typedef SleepInhibitRunner = Future<SleepInhibitHandle> Function();
 
 /// One held sleep lock.
 abstract interface class SleepInhibitHandle {
+  /// Lets the lock go, so the host may sleep again; calling it twice is
+  /// harmless.
   Future<void> release();
 }
 
@@ -31,10 +33,10 @@ class _SystemdHandle implements SleepInhibitHandle {
   Future<void> release() async {
     try {
       _proc.kill();
-    } catch (_) {}
+    } on Object catch (_) {}
     try {
       await _proc.exitCode.timeout(const Duration(seconds: 2));
-    } catch (_) {}
+    } on Object catch (_) {}
   }
 }
 
@@ -43,6 +45,7 @@ class _SystemdHandle implements SleepInhibitHandle {
 /// [start]; [dispose] tears down (also releases any held lock, so
 /// quitting never leaves sleep blocked).
 class SleepInhibitService {
+  /// Watches `controller`, taking locks through `runner` once [start] runs.
   SleepInhibitService({
     required PlayerController controller,
     SleepInhibitRunner? runner,
@@ -66,6 +69,11 @@ class SleepInhibitService {
   Future<void> _chain = Future<void>.value();
   bool _started = false;
 
+  PlayerState _lastState = const PlayerState();
+
+  /// Begins following the player, so the current playback state decides
+  /// whether a lock is held; a second call does nothing. Off Linux it returns
+  /// without subscribing.
   Future<void> start() async {
     if (_started) return;
     _started = true;
@@ -74,7 +82,20 @@ class SleepInhibitService {
     await _onState(_controller.state);
   }
 
-  PlayerState _lastState = const PlayerState();
+  /// Stops following the player and releases any held lock, so quitting never
+  /// leaves sleep blocked.
+  Future<void> dispose() async {
+    await _sub?.cancel();
+    _sub = null;
+    // Any acquisition already queued must not hand out a lock after
+    // we let go: the drained handler now sees a paused player and
+    // releases instead.
+    _lastState = const PlayerState();
+    try {
+      await _chain.timeout(const Duration(seconds: 5));
+    } on Object catch (_) {}
+    await _releaseLock();
+  }
 
   Future<void> _onState(PlayerState s) async {
     _lastState = s;
@@ -92,7 +113,7 @@ class SleepInhibitService {
         _lock = await _runner();
         // A pause landed while the lock was being taken: release now.
         if (!_lastState.playing) await _releaseLock();
-      } catch (_) {
+      } on Object catch (_) {
         _lock = null;
       }
     } else {
@@ -107,20 +128,7 @@ class SleepInhibitService {
     if (lock == null) return;
     try {
       await lock.release();
-    } catch (_) {}
-  }
-
-  Future<void> dispose() async {
-    await _sub?.cancel();
-    _sub = null;
-    // Any acquisition already queued must not hand out a lock after
-    // we let go: the drained handler now sees a paused player and
-    // releases instead.
-    _lastState = const PlayerState();
-    try {
-      await _chain.timeout(const Duration(seconds: 5));
-    } catch (_) {}
-    await _releaseLock();
+    } on Object catch (_) {}
   }
 
   /// Spawns `systemd-inhibit` holding a sleep lock for as long as the
@@ -134,12 +142,13 @@ class SleepInhibitService {
       '--mode=block',
       'sh',
       '-c',
-      'while kill -0 "\$1" 2>/dev/null; do sleep 10; done',
+      r'while kill -0 "$1" 2>/dev/null; do sleep 10; done',
       'sh',
       pid.toString(),
     ]);
     // Reap (and observe) the child; release() kills it first.
     unawaited(proc.exitCode.then((_) {}));
+
     return _SystemdHandle(proc);
   }
 }

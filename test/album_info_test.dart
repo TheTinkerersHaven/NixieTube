@@ -1,68 +1,89 @@
-// Tests for the album info dialog: the facts it lists (year, type,
-// tracks, artist) and the empty state when an album carries nothing.
+// Tests for the album info dialog: the facts it lists (year, type, tracks,
+// artist), the article and genres the metadata sources add, the release
+// details, and the empty state when an album carries nothing.
 
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/models/models.dart';
-import 'package:nixietube/sys/lastfm.dart';
+import 'package:nixietube/sys/cache_store.dart';
+import 'package:nixietube/sys/deezer.dart';
+import 'package:nixietube/sys/facts.dart';
 import 'package:nixietube/sys/musicbrainz.dart';
-import 'package:nixietube/sys/sys_config.dart';
+import 'package:nixietube/sys/theaudiodb.dart';
+import 'package:nixietube/sys/wikipedia.dart';
 import 'package:nixietube/ui/widgets/album_info.dart';
 import 'package:provider/provider.dart';
 
 import 'mock_dio.dart';
 
-/// A config in a temp dir with no credentials, so every lookup the
-/// service attempts is scripted by [mockDio].
-SysConfig _emptyConfig() {
+/// Pumps spent letting a chain of lookups settle.
+const _settlePumps = 4;
+
+/// Milliseconds one of those pumps advances.
+const _settleStepMs = 20;
+
+/// A facts service whose four sources all answer through one scripted Dio,
+/// with its cache in a fresh temp dir.
+FactsService _facts(Future<(int, Object)> Function(RequestOptions) onRequest) {
   final dir = Directory.systemTemp.createTempSync('nixie_album_info');
   addTearDown(() => dir.deleteSync(recursive: true));
-  return SysConfig(configPath: '${dir.path}/config.properties');
+  final dio = mockDio(onRequest);
+
+  return FactsService(
+    musicbrainz: MusicBrainzService(dio: dio, minInterval: Duration.zero),
+    wikipedia: WikipediaService(dio: dio),
+    audioDb: TheAudioDbService(dio: dio),
+    deezer: DeezerService(dio: dio),
+    cache: CacheStore(dir: dir.path),
+  );
+}
+
+/// A facts service whose sources all answer 404: the dialog renders what the
+/// album page itself carries.
+FactsService _silentFacts() => _facts((_) async => (404, ''));
+
+/// Pumps until every lookup the dialog started has settled.
+Future<void> _settle(WidgetTester tester) async {
+  for (var i = 0; i < _settlePumps; i++) {
+    await tester.pump(const Duration(milliseconds: _settleStepMs));
+  }
+}
+
+Widget _host(Widget view, {FactsService? facts}) {
+  final app = MaterialApp(home: Scaffold(body: view));
+  if (facts == null) return app;
+
+  return Provider<FactsService>.value(value: facts, child: app);
 }
 
 void main() {
-  final album = AlbumDetail(
+  const album = AlbumDetail(
     title: 'Random Access Memories',
     subtitle: 'Album · Daft Punk · 2013',
     description: 'The fourth studio album by Daft Punk.',
-    thumbnails: const [],
-    tracks: const [
+    thumbnails: [],
+    tracks: [
       Track(videoId: 'a', title: 'One', durationSec: 60),
       Track(videoId: 'b', title: 'Two', durationSec: 90),
     ],
     kind: ReleaseKind.album,
     year: '2013',
-    artist: const ArtistRef('Daft Punk', browseId: 'UCdaft'),
+    artist: ArtistRef('Daft Punk', browseId: 'UCdaft'),
   );
 
   testWidgets('album facts render', (tester) async {
-    // A LastFmService with no config/session: the lookup returns null,
-    // so the dialog renders its facts without any real network.
-    final dir = Directory.systemTemp.createTempSync('nixie_album_info');
-    addTearDown(() => dir.deleteSync(recursive: true));
-    final lastfm = LastFmService(
-      config: SysConfig(configPath: '${dir.path}/config.properties'),
-      dio: mockDio((options) async => (404, '')),
-    );
-    addTearDown(lastfm.dispose);
-
     await tester.pumpWidget(
-      ChangeNotifierProvider<LastFmService>.value(
-        value: lastfm,
-        child: MaterialApp(
-          home: Scaffold(
-            body: AlbumInfoView(album: album, artist: album.artist),
-          ),
-        ),
+      _host(
+        AlbumInfoView(album: album, artist: album.artist),
+        facts: _silentFacts(),
       ),
     );
-    await tester.pump();
-    // Let the (failing) Last.fm lookup settle.
-    await tester.pump(const Duration(milliseconds: 50));
+    await _settle(tester);
 
     // YouTube Music description as the About section.
     expect(find.text('About'), findsOneWidget);
@@ -78,33 +99,21 @@ void main() {
     expect(find.text('Daft Punk'), findsOneWidget);
   });
 
-  testWidgets('facts render once when the Last.fm lookup completes', (
-    tester,
-  ) async {
+  testWidgets('facts render once when the sources answer', (tester) async {
     // A Dio whose handler blocks until the test unblocks it: the album
     // facts render while the lookup is pending, then the rebuild that
-    // applies the (empty) Last.fm snapshot must not re-append them.
+    // applies the answer must not re-append them.
     final pending = Completer<void>();
-    final dio = mockDio((options) async {
+    final facts = _facts((options) async {
       await pending.future;
-      return (200, '{}');
+
+      return (404, '');
     });
-    final dir = Directory.systemTemp.createTempSync('nixie_album_info');
-    addTearDown(() => dir.deleteSync(recursive: true));
-    final lastfm = LastFmService(
-      config: SysConfig(configPath: '${dir.path}/config.properties'),
-      dio: dio,
-    );
-    addTearDown(lastfm.dispose);
 
     await tester.pumpWidget(
-      ChangeNotifierProvider<LastFmService>.value(
-        value: lastfm,
-        child: MaterialApp(
-          home: Scaffold(
-            body: AlbumInfoView(album: album, artist: album.artist),
-          ),
-        ),
+      _host(
+        AlbumInfoView(album: album, artist: album.artist),
+        facts: facts,
       ),
     );
     await tester.pump();
@@ -115,8 +124,7 @@ void main() {
 
     // Unblock the lookup; the rebuild must not duplicate the facts.
     pending.complete();
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 50));
+    await _settle(tester);
     expect(find.text('Year'), findsOneWidget);
     expect(find.text('Type'), findsOneWidget);
     expect(find.text('Tracks'), findsOneWidget);
@@ -128,15 +136,15 @@ void main() {
     tester,
   ) async {
     await tester.pumpWidget(
-      MaterialApp(
+      const MaterialApp(
         home: Scaffold(
           body: AlbumInfoView(
             album: AlbumDetail(
               title: 'Mystery',
               subtitle: '',
               description: '',
-              thumbnails: const [],
-              tracks: const [],
+              thumbnails: [],
+              tracks: [],
             ),
           ),
         ),
@@ -146,63 +154,90 @@ void main() {
     expect(find.text('No info available.'), findsOneWidget);
   });
 
-  testWidgets('Last.fm summary and tags render once the lookup lands', (
+  testWidgets('the article and genres render once the sources answer', (
     tester,
   ) async {
-    // An album with no YouTube Music description relies on Last.fm for
-    // its About section; the summary and tags must appear exactly once
-    // after the snapshot lands, not once per rebuild.
-    final lastfm = LastFmService(
-      config: _emptyConfig(),
-      dio: mockDio((options) async {
-        return (
-          200,
-          jsonEncode({
-            'album': {
-              'wiki': {'summary': 'A landmark record.'},
-              'tags': {
-                'tag': [
-                  {'name': 'electronic'},
-                  {'name': 'disco'},
-                ],
-              },
-            },
-          }),
-        );
-      }),
-    );
-    addTearDown(lastfm.dispose);
-
-    final bare = AlbumDetail(
+    // An album with no YouTube Music description relies on the sources for
+    // its About section: Wikipedia writes it, Deezer files the genres. Both
+    // must appear exactly once after the answer lands.
+    const bare = AlbumDetail(
       title: 'Random Access Memories',
       subtitle: 'Album · Daft Punk · 2013',
       description: '',
-      thumbnails: const [],
-      tracks: const [Track(videoId: 'a', title: 'One', durationSec: 60)],
+      thumbnails: [],
+      tracks: [Track(videoId: 'a', title: 'One', durationSec: 60)],
       kind: ReleaseKind.album,
       year: '2013',
-      artist: const ArtistRef('Daft Punk', browseId: 'UCdaft'),
+      artist: ArtistRef('Daft Punk', browseId: 'UCdaft'),
     );
+    final facts = _facts((options) async {
+      final host = options.uri.host;
+      if (host == 'api.deezer.com') {
+        if (options.uri.path.endsWith('/search/album')) {
+          return (
+            200,
+            jsonEncode({
+              'data': [
+                {'id': 7, 'title': 'Random Access Memories'},
+              ],
+            }),
+          );
+        }
+
+        return (
+          200,
+          jsonEncode({
+            'title': 'Random Access Memories',
+            'genres': {
+              'data': [
+                {'name': 'Electronic'},
+                {'name': 'Disco'},
+              ],
+            },
+          }),
+        );
+      }
+      if (host == 'en.wikipedia.org' && options.uri.path == '/w/api.php') {
+        return (
+          200,
+          jsonEncode({
+            'query': {
+              'search': [
+                {'title': 'Random Access Memories'},
+              ],
+            },
+          }),
+        );
+      }
+      if (host == 'en.wikipedia.org') {
+        return (
+          200,
+          jsonEncode({
+            'type': 'standard',
+            'title': 'Random Access Memories',
+            'extract': 'A landmark record.',
+            'content_urls': {
+              'desktop': {'page': 'https://en.wikipedia.org/wiki/RAM'},
+            },
+          }),
+        );
+      }
+
+      return (404, '');
+    });
 
     await tester.pumpWidget(
-      ChangeNotifierProvider<LastFmService>.value(
-        value: lastfm,
-        child: MaterialApp(
-          home: Scaffold(
-            body: AlbumInfoView(album: bare, artist: bare.artist),
-          ),
-        ),
+      _host(
+        AlbumInfoView(album: bare, artist: bare.artist),
+        facts: facts,
       ),
     );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 50));
+    await _settle(tester);
 
-    // The Last.fm summary is the About section, and both it and the tag
-    // row appear exactly once.
     expect(find.text('A landmark record.'), findsOneWidget);
     expect(find.text('About'), findsOneWidget);
-    expect(find.text('Tags'), findsOneWidget);
-    expect(find.text('electronic, disco'), findsOneWidget);
+    expect(find.text('Genres'), findsOneWidget);
+    expect(find.text('Electronic, Disco'), findsOneWidget);
     // The facts are still single after the rebuild.
     expect(find.text('Year'), findsOneWidget);
     expect(find.text('Type'), findsOneWidget);
@@ -210,51 +245,40 @@ void main() {
     expect(find.text('Artist'), findsOneWidget);
   });
 
-  testWidgets('MusicBrainz facts render once the lookup lands', (tester) async {
-    final lastfm = LastFmService(
-      config: _emptyConfig(),
-      dio: mockDio((_) async => (404, '')),
-    );
-    addTearDown(lastfm.dispose);
-    final musicbrainz = MusicBrainzService(
-      dio: mockDio(
-        (_) async => (
-          200,
-          jsonEncode({
-            'releases': [
-              {'title': 'Random Access Memories', 'date': '2023-05-12'},
-              {
-                'title': 'Random Access Memories',
-                'date': '2013-05-17',
-                'country': 'GB',
-                'label-info': [
-                  {
-                    'label': {'name': 'Columbia'},
-                  },
-                ],
-                'release-group': {'primary-type': 'Album'},
-              },
-            ],
-          }),
-        ),
-      ),
-    );
+  testWidgets('release details render once the catalogue answers', (
+    tester,
+  ) async {
+    final facts = _facts((options) async {
+      if (options.uri.host != 'musicbrainz.org') return (404, '');
+
+      return (
+        200,
+        jsonEncode({
+          'releases': [
+            {'title': 'Random Access Memories', 'date': '2023-05-12'},
+            {
+              'title': 'Random Access Memories',
+              'date': '2013-05-17',
+              'country': 'GB',
+              'label-info': [
+                {
+                  'label': {'name': 'Columbia'},
+                },
+              ],
+              'release-group': {'primary-type': 'Album'},
+            },
+          ],
+        }),
+      );
+    });
 
     await tester.pumpWidget(
-      MultiProvider(
-        providers: [
-          ChangeNotifierProvider<LastFmService>.value(value: lastfm),
-          Provider<MusicBrainzService>.value(value: musicbrainz),
-        ],
-        child: MaterialApp(
-          home: Scaffold(
-            body: AlbumInfoView(album: album, artist: album.artist),
-          ),
-        ),
+      _host(
+        AlbumInfoView(album: album, artist: album.artist),
+        facts: facts,
       ),
     );
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 50));
+    await _settle(tester);
 
     expect(find.text('Released'), findsOneWidget);
     expect(find.text('17 May 2013'), findsOneWidget);

@@ -9,8 +9,8 @@ import 'package:flutter/scheduler.dart' show Ticker;
 import 'package:m3e_core/m3e_core.dart' hide Cubic;
 import 'package:material_ui/material_ui.dart';
 
-import '../app_state.dart';
-import '../format.dart';
+import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/format.dart';
 
 /// Seek slider with local drag state, a glide when a
 /// point is tapped, and an end-to-start sweep when the
@@ -18,6 +18,8 @@ import '../format.dart';
 /// itself still fires on release so playback never
 /// stutters mid-drag.
 class SeekSlider extends StatefulWidget {
+  /// Takes the app state whose position the bar shows, and the optional thumb
+  /// height and loading flag.
   const SeekSlider({
     super.key,
     required this.state,
@@ -26,6 +28,7 @@ class SeekSlider extends StatefulWidget {
     this.loading = false,
   });
 
+  /// The app state the bar reads the position from and hands a seek to.
   final AppState state;
 
   /// Whether seeking is allowed (a track must be loaded).
@@ -46,51 +49,18 @@ class SeekSlider extends StatefulWidget {
 }
 
 class _SeekSliderState extends State<SeekSlider> with TickerProviderStateMixin {
-  // Drag value (ms) while the finger is down.
-  double? _dragValue;
-
-  // Last value of the current gesture. M3ESlider reports
-  // the slider's current value (not the gesture target) in
-  // onChangeEnd, and the glide delays that rebuild — so the
-  // seek target is tracked here instead.
-  double? _gestureValue;
-
-  // Tap-to-seek glide: the first onChanged of a gesture
-  // (a tap) animates toward the point; drag continuations
-  // snap to the finger instantly (their next update
-  // cancels the glide within a frame or two).
-  late final AnimationController _slideCtrl;
-  Tween<double>? _slide;
-
-  // End-to-start sweep: a non-user backward jump in the
-  // live position (song finished, repeat) sweeps the thumb
-  // back instead of teleporting it.
-  late final AnimationController _sweepCtrl;
-  Tween<double>? _sweep;
-
-  double _lastFraction = 0.0;
-  int _changesThisGesture = 0;
-
-  /// The fraction the thumb is drawn at, owned here rather than read off the
-  /// player on every frame.
-  ///
-  /// It follows the reported position while the bar is following playback.
-  /// When a skip or a track ending makes the player report zero, the bar
-  /// instead travels back from where it was — driven by [_resetTicker], so
-  /// the movement does not depend on what the player says — and only once it
-  /// has arrived does the reported progress take over again.
-  double _displayFraction = 0.0;
-
-  /// The track epoch [_displayFraction] belongs to.
-  int? _displayEpoch;
-
-  /// Runs while the bar is travelling back to the start.
-  Ticker? _resetTicker;
-  double _resetFrom = 0.0;
-  bool _resetting = false;
-
   /// How long the bar takes to travel back to the start of a new track.
   static const _resetDuration = 800;
+
+  /// The fraction too small to be a movement of its own: below it the bar
+  /// reads as being at the start of the track, and a drop smaller than it is
+  /// not a song ending.
+  static const _fractionEpsilon = 0.001;
+
+  /// The tap-to-seek glide: a base cost, plus what a full-length seek adds,
+  /// in milliseconds.
+  static const _glideBaseMs = 90;
+  static const _glideSpanMs = 300;
 
   /// The curve that motion follows: Material's standard easing, written out
   /// as the cubic bezier it is — a slow start, the bulk of the distance in
@@ -99,10 +69,19 @@ class _SeekSliderState extends State<SeekSlider> with TickerProviderStateMixin {
   /// ends) share it, so the two read as the same gesture.
   static const _barCurve = Cubic(0.4, 0.0, 0.2, 1.0);
 
-  // Track the sweep belongs to. A new track starts at the start, so
-  // whatever the previous one was showing is dropped rather than glided
-  // across: the bar belongs to one song at a time.
-  String? _trackKey;
+  // Tap-to-seek glide: the first onChanged of a gesture
+  // (a tap) animates toward the point; drag continuations
+  // snap to the finger instantly (their next update
+  // cancels the glide within a frame or two).
+  late final AnimationController _slideCtrl;
+
+  // End-to-start sweep: a non-user backward jump in the
+  // live position (song finished, repeat) sweeps the thumb
+  // back instead of teleporting it.
+  late final AnimationController _sweepCtrl;
+
+  /// Runs while the bar is travelling back to the start.
+  late final Ticker _resetTicker;
 
   @override
   void initState() {
@@ -121,46 +100,77 @@ class _SeekSliderState extends State<SeekSlider> with TickerProviderStateMixin {
     widget.state.addListener(_onStateChanged);
   }
 
+  // Drag value (ms) while the finger is down.
+  double? _dragValue;
+
+  // Last value of the current gesture. M3ESlider reports
+  // the slider's current value (not the gesture target) in
+  // onChangeEnd, and the glide delays that rebuild — so the
+  // seek target is tracked here instead.
+  double? _gestureValue;
+  Tween<double>? _slide;
+  Tween<double>? _sweep;
+
+  double _lastFraction = 0.0;
+  int _changesThisGesture = 0;
+
+  /// The fraction the thumb is drawn at, owned here rather than read off the
+  /// player on every frame.
+  ///
+  /// It follows the reported position while the bar is following playback.
+  /// When a skip or a track ending makes the player report zero, the bar
+  /// instead travels back from where it was — driven by [_resetTicker], so
+  /// the movement does not depend on what the player says — and only once it
+  /// has arrived does the reported progress take over again.
+  double _displayFraction = 0.0;
+
+  /// The track epoch [_displayFraction] belongs to.
+  int? _displayEpoch;
+  double _resetFrom = 0.0;
+  bool _resetting = false;
+
+  // Track the sweep belongs to. A new track starts at the start, so
+  // whatever the previous one was showing is dropped rather than glided
+  // across: the bar belongs to one song at a time.
+  String? _trackKey;
+
   /// Rebuilds when the app changes something the slider's range depends on.
   void _onStateChanged() {
     if (!mounted) return;
     setState(() {});
   }
 
-  @override
-  void dispose() {
-    widget.state.progressTick.removeListener(_onProgress);
-    widget.state.removeListener(_onStateChanged);
-    _slideCtrl.dispose();
-    _sweepCtrl.dispose();
-    _resetTicker?.dispose();
-    super.dispose();
-  }
-
   double _currentMax() {
     final s = widget.state.player.state;
+
     return s.durationMs > 0 ? s.durationMs.toDouble() : 1.0;
   }
 
   double _liveFraction() {
     final max = _currentMax();
     final s = widget.state.player.state;
+
     return s.positionMs.toDouble().clamp(0, max) / max;
   }
 
   /// Fraction of the track the thumb shows, honouring the
   /// drag value and whichever animation is running.
   double _displayedFraction(double liveFraction) {
-    if (_dragValue != null) {
+    final drag = _dragValue;
+    if (drag != null) {
       final max = _currentMax();
-      return (_dragValue! / max).clamp(0.0, 1.0);
+
+      return (drag / max).clamp(0.0, 1.0);
     }
-    if (_slide != null && _slideCtrl.isAnimating) {
-      return _slide!.evaluate(_slideCtrl).clamp(0.0, 1.0);
+    final slide = _slide;
+    if (slide != null && _slideCtrl.isAnimating) {
+      return slide.evaluate(_slideCtrl).clamp(0.0, 1.0);
     }
-    if (_sweep != null && _sweepCtrl.isAnimating) {
-      return _sweep!.evaluate(_sweepCtrl).clamp(0.0, 1.0);
+    final sweep = _sweep;
+    if (sweep != null && _sweepCtrl.isAnimating) {
+      return sweep.evaluate(_sweepCtrl).clamp(0.0, 1.0);
     }
+
     return liveFraction;
   }
 
@@ -173,7 +183,7 @@ class _SeekSliderState extends State<SeekSlider> with TickerProviderStateMixin {
     _resetting = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_resetting) return;
-      _resetTicker!
+      _resetTicker
         ..stop()
         ..start();
     });
@@ -196,7 +206,7 @@ class _SeekSliderState extends State<SeekSlider> with TickerProviderStateMixin {
       _resetting = false;
       _displayFraction = 0;
       _lastFraction = 0;
-      _resetTicker!.stop();
+      _resetTicker.stop();
     }
   }
 
@@ -215,6 +225,7 @@ class _SeekSliderState extends State<SeekSlider> with TickerProviderStateMixin {
       _sweepCtrl.stop();
       _dragValue = null;
       _lastFraction = fraction;
+
       return;
     }
     // A non-user backward jump = the song ended (or a
@@ -224,7 +235,7 @@ class _SeekSliderState extends State<SeekSlider> with TickerProviderStateMixin {
     if (!_resetting &&
         _dragValue == null &&
         !_slideCtrl.isAnimating &&
-        fraction < _lastFraction - 0.001) {
+        fraction < _lastFraction - _fractionEpsilon) {
       _sweep = Tween(begin: _lastFraction, end: fraction);
       _sweepCtrl
         ..stop()
@@ -250,7 +261,9 @@ class _SeekSliderState extends State<SeekSlider> with TickerProviderStateMixin {
       ..value = 0.0
       ..animateTo(
         1.0,
-        duration: Duration(milliseconds: (90 + 300 * dist).round()),
+        duration: Duration(
+          milliseconds: (_glideBaseMs + _glideSpanMs * dist).round(),
+        ),
         curve: Curves.fastOutSlowIn,
       );
   }
@@ -266,13 +279,14 @@ class _SeekSliderState extends State<SeekSlider> with TickerProviderStateMixin {
     // *between* tracks keeps the bar on screen instead — that is the travel
     // back to the start, and swapping it for a squiggle is what made a skip
     // look like it teleported.
-    if (widget.loading && _displayFraction <= 0.001) {
+    if (widget.loading && _displayFraction <= _fractionEpsilon) {
       // Same slot and same 12dp squiggle the bar used to host itself, so the
       // swap does not move anything.
       return const Center(
         child: SizedBox(height: 12, child: M3ELinearWavyProgressIndicator()),
       );
     }
+
     // Rebuilds on progress ticks and on either animation
     // controller, so the glide and the sweep repaint
     // smoothly without rebuilding the rest of the bar.
@@ -297,7 +311,7 @@ class _SeekSliderState extends State<SeekSlider> with TickerProviderStateMixin {
             _cancelSlide();
             _sweep = null;
             _sweepCtrl.stop();
-            if (previous > 0.001) {
+            if (previous > _fractionEpsilon) {
               _startReset(previous);
             } else {
               _displayFraction = 0;
@@ -312,6 +326,7 @@ class _SeekSliderState extends State<SeekSlider> with TickerProviderStateMixin {
           _displayFraction = live;
         }
         final shown = _displayFraction * max;
+
         return RepaintBoundary(
           child: M3ESlider(
             value: shown,
@@ -365,5 +380,15 @@ class _SeekSliderState extends State<SeekSlider> with TickerProviderStateMixin {
         );
       },
     );
+  }
+
+  @override
+  void dispose() {
+    widget.state.progressTick.removeListener(_onProgress);
+    widget.state.removeListener(_onStateChanged);
+    _slideCtrl.dispose();
+    _sweepCtrl.dispose();
+    _resetTicker.dispose();
+    super.dispose();
   }
 }

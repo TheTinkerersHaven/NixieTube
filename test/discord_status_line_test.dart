@@ -6,12 +6,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-
-import 'fakes.dart';
-
 import 'package:material_ui/material_ui.dart';
-import 'package:provider/provider.dart';
-
 import 'package:nixietube/core/artwork/artwork_store.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/models/models.dart';
@@ -24,6 +19,9 @@ import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/screens/settings_screen.dart';
 import 'package:nixietube/ui/theme.dart';
+import 'package:provider/provider.dart';
+
+import 'fakes.dart';
 
 /// Records every activity pushed, so the test can assert what Discord
 /// would actually be sent.
@@ -60,12 +58,12 @@ const _track = Track(
   durationSec: 200,
 );
 
-PlayerState _playing() => PlayerState(
+PlayerState _playing() => const PlayerState(
   current: _track,
   playing: true,
   positionMs: 30000,
   durationMs: 200000,
-  queue: const [_track],
+  queue: [_track],
   index: 0,
 );
 
@@ -107,7 +105,6 @@ _pumpSettings(WidgetTester tester) async {
   // session the chip can re-push.
   final DiscordPresenceBase discord = DiscordPresence(
     enabled: true,
-    statusText: DiscordStatusText.app,
     rpc: rpc,
     retryInterval: const Duration(days: 1),
   );
@@ -133,8 +130,13 @@ _pumpSettings(WidgetTester tester) async {
   await openSettingsCategory(tester, 'Connections');
 
   await discord.update(_playing());
+
   return (state: state, discord: discord, rpc: rpc, configPath: dir.path);
 }
+
+/// How far one scroll step moves the settings list while it looks for the
+/// Discord row.
+const _scrollStepPx = 250.0;
 
 /// The cog on the Discord toggle row.
 final _discordCog = find.descendant(
@@ -146,7 +148,7 @@ final _discordCog = find.descendant(
 Future<void> _openDialog(WidgetTester tester) async {
   await tester.scrollUntilVisible(
     find.text('Discord Rich Presence'),
-    250,
+    _scrollStepPx,
     scrollable: find.byType(Scrollable).first,
   );
   await tester.pumpAndSettle();

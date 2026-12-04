@@ -7,24 +7,36 @@
 // so returning to it shows what the user left.
 
 import 'package:material_ui/material_ui.dart';
+import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/motion.dart';
+import 'package:nixietube/ui/screens/detail_screen.dart';
+import 'package:nixietube/ui/screens/home_screen.dart';
+import 'package:nixietube/ui/screens/library_screen.dart';
+import 'package:nixietube/ui/screens/search_screen.dart';
+import 'package:nixietube/ui/screens/settings_screen.dart';
 import 'package:provider/provider.dart';
-
-import 'app_state.dart';
-import 'screens/detail_screen.dart';
-import 'screens/home_screen.dart';
-import 'screens/library_screen.dart';
-import 'screens/search_screen.dart';
-import 'screens/settings_screen.dart';
 
 /// The [Page] for one navigation entry.
 ///
 /// The [Navigator] keys the route on [NavEntry.id] and reports a pop of a
 /// page-based route through `onDidRemovePage`, which is how a system back
 /// press gets back into the navigation stack.
-class NavScreenPage extends Page<void> {
+class NavScreenPage extends Page<void> implements MotionRouteSettings {
+  /// Creates the page for a single navigation entry.
   const NavScreenPage({required super.key, required this.entry});
 
+  /// The entry this page shows, which is also where the route's key and its
+  /// motion pattern come from.
   final NavEntry entry;
+
+  /// A detail page is one level down the hierarchy, so it arrives along the
+  /// shared axis — in from the end, the way a forward-and-backward move goes
+  /// — while a root screen has no relationship with the one before it and
+  /// fades through instead.
+  @override
+  MotionPattern get motionPattern => entry.screen == Screen.detail
+      ? MotionPattern.forwardBackward
+      : MotionPattern.fadeThrough;
 
   @override
   Route<void> createRoute(BuildContext context) => MaterialPageRoute<void>(
@@ -42,8 +54,10 @@ class NavScreenPage extends Page<void> {
 /// it a back gesture would throw away the page the user is still looking
 /// past, and the overlay would outlive its screen.
 class NavScreenView extends StatelessWidget {
+  /// Creates the view of a single navigation entry.
   const NavScreenView({super.key, required this.entry});
 
+  /// The entry whose screen is built inside this page.
   final NavEntry entry;
 
   @override
@@ -56,6 +70,7 @@ class NavScreenView extends StatelessWidget {
     // it: shimmering skeletons and scroll physics would burn frames on
     // something nobody can see.
     final onTop = ModalRoute.of(context)?.isCurrent ?? true;
+
     return PopScope(
       canPop: !covered,
       child: TickerMode(
@@ -79,6 +94,7 @@ class NavScreenView extends StatelessWidget {
 
 bool _overlayCovers(AppState state, NavEntry entry) {
   if (state.nowOpen || state.lyricsFull) return true;
+
   return entry.screen == Screen.library && state.openedPlaylist != null;
 }
 

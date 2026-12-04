@@ -5,10 +5,6 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-
-import 'fakes.dart';
-import 'mock_dio.dart';
-
 import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/main.dart';
@@ -18,6 +14,9 @@ import 'package:nixietube/sys/mpris.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/screens/now_playing_screen.dart';
 import 'package:nixietube/ui/screens/search_screen.dart';
+
+import 'fakes.dart';
+import 'mock_dio.dart';
 
 const _track = Track(
   videoId: 'v1',
@@ -36,7 +35,6 @@ Future<AppState> _bootShell(WidgetTester tester) async {
   addTearDown(tester.view.resetPhysicalSize);
 
   final state = await bootAppState(
-    tester,
     tube: InnerTube(dio: mockDio((_) async => (404, '{}'))),
   );
   // No session bus, no Discord socket: the shell only needs the
@@ -54,6 +52,7 @@ Future<AppState> _bootShell(WidgetTester tester) async {
   // Bounded pumps only: the loading home shimmers forever.
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 100));
+
   return state;
 }
 
@@ -107,14 +106,14 @@ void main() {
     expect(find.byType(NowPlayingScreen), findsOneWidget);
     // The covered page is only hidden, so its field keeps its IME
     // connection unless it is let go: the keyboard goes with it.
-    expect(_field(tester).focusNode!.hasFocus, isFalse);
+    expect(_field(tester).focusNode?.hasFocus, isFalse);
     expect(tester.testTextInput.isVisible, isFalse);
 
     state.closeNow();
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     // And it does not come back on the way out.
-    expect(_field(tester).focusNode!.hasFocus, isFalse);
+    expect(_field(tester).focusNode?.hasFocus, isFalse);
     expect(tester.testTextInput.isVisible, isFalse);
 
     state.player.dispose();
@@ -136,11 +135,11 @@ void main() {
     // The keyboard went; the page it belonged to is still the one on
     // screen, on its own route.
     expect(tester.testTextInput.isVisible, isFalse);
-    expect(_field(tester).focusNode!.hasFocus, isFalse);
+    expect(_field(tester).focusNode?.hasFocus, isFalse);
     expect(state.screen, Screen.search);
     expect(find.byType(SearchScreen), findsOneWidget);
     expect(
-      ModalRoute.of(tester.element(find.byType(SearchScreen)))!.isCurrent,
+      ModalRoute.of(tester.element(find.byType(SearchScreen)))?.isCurrent,
       isTrue,
     );
 

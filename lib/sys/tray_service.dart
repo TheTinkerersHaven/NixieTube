@@ -12,9 +12,6 @@
 import 'dart:async';
 import 'dart:io' show File, Platform;
 
-import 'paths.dart' show cacheDir;
-import 'log.dart';
-
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:material_ui/material_ui.dart' show Color, ColorScheme;
 import 'package:nativeapi/nativeapi.dart'
@@ -24,15 +21,16 @@ import 'package:nativeapi/nativeapi.dart'
         Window,
         WindowCloseRequestedEvent,
         WindowEvent;
+import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/core/player/player_controller.dart';
+import 'package:nixietube/core/player/player_state.dart';
+import 'package:nixietube/sys/log.dart';
+import 'package:nixietube/sys/paths.dart' show cacheDir;
+import 'package:nixietube/sys/tray_icon.dart' show renderTrayIcon;
+import 'package:nixietube/sys/updater.dart' show Updater;
+import 'package:nixietube/ui/theme.dart' show buildTheme;
 import 'package:tray_manager/tray_manager.dart';
 import 'package:window_manager/window_manager.dart' show WindowManager;
-
-import '../core/models/models.dart';
-import '../core/player/player_controller.dart';
-import '../core/player/player_state.dart';
-import '../ui/theme.dart' show buildTheme;
-import 'tray_icon.dart' show renderTrayIcon;
-import 'updater.dart' show Updater;
 
 /// Play/Pause menu label for [playing].
 String trayPlayPauseLabel(bool playing) => playing ? 'Pause' : 'Play';
@@ -42,6 +40,7 @@ String trayTooltipFor(Track? track) {
   if (track == null) return 'NixieTube';
   final artists = track.artistNames().trim();
   if (artists.isEmpty) return track.title;
+
   return '${track.title} — $artists';
 }
 
@@ -49,21 +48,34 @@ String trayTooltipFor(Track? track) {
 /// Position-only ticks map to the same key, so nothing native is
 /// touched for progress.
 class TrayMenuKey {
+  /// Creates the key from the three things the menu shows: the play state, the
+  /// track and its title.
   const TrayMenuKey({
     required this.playing,
     required this.videoId,
     required this.title,
   });
 
+  /// The key for `s`, so a state that only moved the playback position compares
+  /// equal to the one before it.
   factory TrayMenuKey.of(PlayerState s) => TrayMenuKey(
     playing: s.playing,
     videoId: s.current?.videoId,
     title: s.current?.title,
   );
 
+  /// Whether the player was playing when the key was taken; it decides which
+  /// way the Play/Pause label reads.
   final bool playing;
+
+  /// The playing track's video id, null while nothing is loaded.
   final String? videoId;
+
+  /// The playing track's title, null while nothing is loaded.
   final String? title;
+
+  @override
+  int get hashCode => Object.hash(playing, videoId, title);
 
   @override
   bool operator ==(Object other) =>
@@ -71,18 +83,28 @@ class TrayMenuKey {
       other.playing == playing &&
       other.videoId == videoId &&
       other.title == title;
-
-  @override
-  int get hashCode => Object.hash(playing, videoId, title);
 }
 
 /// System tray integration: transport menu, show/hide and quit,
-/// driven by player states. Construct, then [start]; [dispose]
+/// driven by player states. Construct, then `start`; `dispose`
 /// tears everything down. All native calls are best-effort so the
 /// tray can never break startup.
 const _log = TaggedLog('tray');
 
+/// The icon is rendered this large and the compositor downscales it for the
+/// tray, while the window icon stays sharp.
+const _trayIconSizePx = 256;
+
+/// An ARGB colour logs as [_argbHexDigits] digits of base [_argbRadix], so a
+/// line can be pasted straight into a colour picker.
+const _argbHexDigits = 8;
+const _argbRadix = 16;
+
+/// Keeps the tray icon and its menu in step with the player, and turns a window
+/// close into a hide.
 class TrayService {
+  /// Creates the service for `controller`, quitting through `onQuit` and
+  /// colouring the icon from `scheme`.
   TrayService({
     required PlayerController controller,
     required Future<void> Function() onQuit,
@@ -114,52 +136,12 @@ class TrayService {
   bool? _lastIconPlaying;
   bool _started = false;
 
-  /// Renders the cookie icon for [scheme] (tray + window icon),
-  /// skipping redundant native sets when neither the colors nor the
-  /// transport state moved. Rendered large: the compositor downscales
-  /// for the tray while the window icon stays sharp.
-  Future<void> _renderIcon(ColorScheme scheme, {required bool playing}) async {
-    if (scheme.primary == _lastIconBg &&
-        scheme.onPrimary == _lastIconFg &&
-        playing == _lastIconPlaying &&
-        _icon != null) {
-      return;
-    }
-    _lastIconBg = scheme.primary;
-    _lastIconFg = scheme.onPrimary;
-    _lastIconPlaying = playing;
-    _log.d(
-      'rendering icon primary=#${scheme.primary.toARGB32().toRadixString(16).padLeft(8, '0')} playing=$playing',
-    );
-    try {
-      final bytes = await renderTrayIcon(
-        background: scheme.primary,
-        foreground: scheme.onPrimary,
-        playing: playing,
-        size: 256,
-      );
-      final file = File('${cacheDir().path}/tray-icon.png');
-      await file.parent.create(recursive: true);
-      await file.writeAsBytes(bytes, flush: true);
-      final art = Image.fromFile(file.path);
-      _icon?.icon = art;
-      Application.instance.setIcon(file.path);
-    } catch (_) {}
-  }
-
-  /// Attaches the window listener that turns a close into a hide, once.
-  void _attachWindow() {
-    if (_windowListenerId != null) return;
-    final window = WindowManager.instance.getCurrent();
-    if (window == null) return;
-    _window = window;
-    _windowListenerId = window.addListener(_onWindowEvent);
-  }
-
   /// Current scheme, falling back to the built-in one before the
   /// themed shell publishes (matches MaterialApp's own fallback).
   ColorScheme get _effectiveScheme => _scheme.value ?? buildTheme().colorScheme;
 
+  /// Opens the tray and wires its icon, menu and window listener to the player;
+  /// does nothing on a platform, or a host, without tray support.
   Future<void> start() async {
     if (_started) return;
     if (!(Platform.isLinux || Platform.isMacOS || Platform.isWindows)) {
@@ -196,6 +178,7 @@ class TrayService {
             action();
           }
         });
+
         return item;
       }
 
@@ -204,7 +187,7 @@ class TrayService {
       add('Next', () => _controller.next());
       menu.addSeparator();
       add('Check for updates', () => unawaited(_checkForUpdates()));
-      add('Show / Hide', () => toggleWindow());
+      add('Show / Hide', toggleWindow);
       add('Quit', () => _onQuit());
       icon.setContextMenu(menu);
       _iconListenerId = icon.addListener((event) {
@@ -220,17 +203,13 @@ class TrayService {
       _scheme.addListener(_onScheme);
       _sub = _controller.states.listen(_onState);
       _onState(_controller.state);
-    } catch (_) {
+    } on Object catch (_) {
       // Best-effort: the tray must never break startup.
     }
   }
 
-  void _onScheme() {
-    unawaited(
-      _renderIcon(_effectiveScheme, playing: _controller.state.playing),
-    );
-  }
-
+  /// Detaches every listener and disposes the icon and menu; safe to call when
+  /// nothing was ever started.
   void dispose() {
     unawaited(_sub?.cancel());
     _sub = null;
@@ -245,8 +224,9 @@ class TrayService {
       _window = null;
       final icon = _icon;
       if (icon != null) {
-        if (_iconListenerId != null) {
-          icon.removeListener(_iconListenerId!);
+        final listenerId = _iconListenerId;
+        if (listenerId != null) {
+          icon.removeListener(listenerId);
         }
         icon.setContextMenu(null);
         icon.dispose();
@@ -254,39 +234,17 @@ class TrayService {
       for (final entry in _itemListeners.entries) {
         try {
           entry.key.removeListener(entry.value);
-        } catch (_) {}
+        } on Object catch (_) {}
         try {
           entry.key.dispose();
-        } catch (_) {}
+        } on Object catch (_) {}
       }
       _itemListeners.clear();
       _menu?.dispose();
-    } catch (_) {}
+    } on Object catch (_) {}
     _icon = null;
     _menu = null;
     _playPauseItem = null;
-  }
-
-  void _onState(PlayerState s) {
-    final key = TrayMenuKey.of(s);
-    if (key == _lastKey) return;
-    final playingFlipped = _lastKey != null && key.playing != _lastKey!.playing;
-    _lastKey = key;
-    try {
-      _playPauseItem?.label = trayPlayPauseLabel(key.playing);
-      // Some hosts snapshot the menu at open time: re-setting it
-      // pushes the flipped Play/Pause label through. Only on flips,
-      // so an open menu never flickers on track-only changes.
-      if (playingFlipped) {
-        final icon = _icon;
-        final menu = _menu;
-        if (icon != null && menu != null) icon.setContextMenu(menu);
-      }
-      _icon?.setTooltip(trayTooltipFor(s.current));
-    } catch (_) {}
-    // The center glyph mirrors the transport state; the dedupe
-    // inside skips track-only changes.
-    unawaited(_renderIcon(_effectiveScheme, playing: key.playing));
   }
 
   /// Shows the window when hidden, hides it when visible.
@@ -300,7 +258,78 @@ class TrayService {
         window.show();
         window.focus();
       }
-    } catch (_) {}
+    } on Object catch (_) {}
+  }
+
+  /// Renders the cookie icon for [scheme] (tray + window icon),
+  /// skipping redundant native sets when neither the colors nor the
+  /// transport state moved. Rendered large: the compositor downscales
+  /// for the tray while the window icon stays sharp.
+  Future<void> _renderIcon(ColorScheme scheme, {required bool playing}) async {
+    if (scheme.primary == _lastIconBg &&
+        scheme.onPrimary == _lastIconFg &&
+        playing == _lastIconPlaying &&
+        _icon != null) {
+      return;
+    }
+    _lastIconBg = scheme.primary;
+    _lastIconFg = scheme.onPrimary;
+    _lastIconPlaying = playing;
+    _log.d(
+      'rendering icon primary=#${scheme.primary.toARGB32().toRadixString(_argbRadix).padLeft(_argbHexDigits, '0')} playing=$playing',
+    );
+    try {
+      final bytes = await renderTrayIcon(
+        background: scheme.primary,
+        foreground: scheme.onPrimary,
+        playing: playing,
+        size: _trayIconSizePx,
+      );
+      final file = File('${cacheDir().path}/tray-icon.png');
+      await file.parent.create(recursive: true);
+      await file.writeAsBytes(bytes, flush: true);
+      final art = Image.fromFile(file.path);
+      _icon?.icon = art;
+      Application.instance.setIcon(file.path);
+    } on Object catch (_) {}
+  }
+
+  /// Attaches the window listener that turns a close into a hide, once.
+  void _attachWindow() {
+    if (_windowListenerId != null) return;
+    final window = WindowManager.instance.getCurrent();
+    if (window == null) return;
+    _window = window;
+    _windowListenerId = window.addListener(_onWindowEvent);
+  }
+
+  void _onScheme() {
+    unawaited(
+      _renderIcon(_effectiveScheme, playing: _controller.state.playing),
+    );
+  }
+
+  void _onState(PlayerState s) {
+    final key = TrayMenuKey.of(s);
+    if (key == _lastKey) return;
+    final previous = _lastKey;
+    final playingFlipped = previous != null && key.playing != previous.playing;
+    _lastKey = key;
+    try {
+      _playPauseItem?.label = trayPlayPauseLabel(key.playing);
+      // Some hosts snapshot the menu at open time: re-setting it
+      // pushes the flipped Play/Pause label through. Only on flips,
+      // so an open menu never flickers on track-only changes.
+      if (playingFlipped) {
+        final icon = _icon;
+        final menu = _menu;
+        if (icon != null && menu != null) icon.setContextMenu(menu);
+      }
+      _icon?.setTooltip(trayTooltipFor(s.current));
+    } on Object catch (_) {}
+    // The center glyph mirrors the transport state; the dedupe
+    // inside skips track-only changes.
+    unawaited(_renderIcon(_effectiveScheme, playing: key.playing));
   }
 
   /// Close hides to the tray; Quit stays in the tray menu.

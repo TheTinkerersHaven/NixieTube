@@ -41,7 +41,7 @@ void main() {
         contains('write(e){this.chunks.push(e)}'),
         reason:
             'the writer patch was lost (regenerated bundle?): re-apply the '
-            'four edits in this test\'s header, or the printer is quadratic on '
+            "four edits in this test's header, or the printer is quadratic on "
             'engines without rope strings',
       );
       expect(bundle, contains('this.chunks=[]'));

@@ -4,9 +4,11 @@
 
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:nixietube/sys/platform_features.dart'
+    show currentPlatform, menusOpenOnHold;
+import 'package:nixietube/ui/widgets/page_swap.dart'
+    show NixiePageTransitionsBuilder;
 import 'package:skeletonizer/skeletonizer.dart';
-
-import 'widgets/page_swap.dart' show NixiePageTransitionsBuilder;
 
 /// Shared outer padding applied by every top-level screen.
 const double screenPadding = 20.0;
@@ -25,11 +27,22 @@ double screenGutterOf(BuildContext context) =>
 /// and rails all share one left edge.
 const double gutter = 32.0;
 
+/// A text style the theme is expected to carry, loud when it does not.
+///
+/// Material fills in every role, so a missing one means the theme was
+/// built incompletely: setting a hero title in the wrong voice — or in
+/// no voice at all — hides that, while failing names it.
+TextStyle _requiredStyle(TextStyle? style) {
+  if (style == null) throw StateError('the app theme is missing a text style');
+
+  return style;
+}
+
 /// Title style for artist names on the detail page: a slightly wider,
 /// rounded cut of Google Sans Flex. Defined once so other title
 /// surfaces can reuse the same axis settings.
 TextStyle artistTitleStyle(BuildContext context) =>
-    Theme.of(context).textTheme.displayMedium!.copyWith(
+    _requiredStyle(Theme.of(context).textTheme.displayMedium).copyWith(
       fontVariations: const [
         FontVariation('wght', 700),
         FontVariation('opsz', 28),
@@ -38,14 +51,16 @@ TextStyle artistTitleStyle(BuildContext context) =>
       ],
     );
 
+/// Line height of a hero title, so the two-line Now Playing title and the
+/// playlist name that copies it sit on the same rhythm.
+const double _heroTitleLineHeight = 1.15;
+
 /// The style a hero title is set in: the Now Playing track title's own
 /// weight and width (a wide, rounded cut of Google Sans Flex), which the
 /// opened playlist's name copies so both surfaces read as one voice.
-TextStyle nowPlayingTitleStyle(BuildContext context) => Theme.of(context)
-    .textTheme
-    .headlineLarge!
-    .copyWith(
-      height: 1.15,
+TextStyle nowPlayingTitleStyle(BuildContext context) =>
+    _requiredStyle(Theme.of(context).textTheme.headlineLarge).copyWith(
+      height: _heroTitleLineHeight,
       fontVariations: const [
         FontVariation('ROND', 50),
         FontVariation('wdth', 105),
@@ -54,9 +69,17 @@ TextStyle nowPlayingTitleStyle(BuildContext context) => Theme.of(context)
 
 /// Small spacing scale used inside detail/panel layouts.
 const double spaceXs = 4.0;
+
+/// The second step of the scale: 8 logical pixels.
 const double spaceSm = 8.0;
+
+/// The third step of the scale: 16 logical pixels.
 const double spaceMd = 16.0;
+
+/// The fourth step of the scale: 24 logical pixels.
 const double spaceLg = 24.0;
+
+/// The widest step of the scale: 32 logical pixels.
 const double spaceXl = 32.0;
 
 /// Even vertical spacing between home sections.
@@ -70,6 +93,11 @@ const double compactHomeSectionSpacing = 24.0;
 double homeSectionSpacingOf(BuildContext context) =>
     isCompactLayout(context) ? compactHomeSectionSpacing : homeSectionSpacing;
 
+/// Type a section heading falls back to when the theme carries no
+/// `titleLarge`: one line of it is what sets a heading's height.
+const double _fallbackHeadingFontSize = 22.0;
+const double _fallbackHeadingLineHeight = 1.3;
+
 /// Height of a section heading row: exactly one line of the section
 /// title, not the tallest control beside it.
 ///
@@ -79,8 +107,9 @@ double homeSectionSpacingOf(BuildContext context) =>
 /// the feed.
 double sectionHeadingHeight(ThemeData theme) {
   final style = theme.textTheme.titleLarge;
-  final size = style?.fontSize ?? 22;
-  return size * (style?.height ?? 1.3);
+  final size = style?.fontSize ?? _fallbackHeadingFontSize;
+
+  return size * (style?.height ?? _fallbackHeadingLineHeight);
 }
 
 /// Space a section heading leaves between itself and the rail or list
@@ -192,14 +221,31 @@ const double mobileNavHeight = 64.0;
 /// directly below it.
 const double mobilePlayerBarHeight = 73.0;
 
+/// Width below which the layout is a phone's: bottom navigation instead of
+/// the desktop rail.
+const _compactLayoutBreakpoint = 600;
+
 /// Narrow (phone) layout: bottom navigation instead of the desktop rail.
 bool isCompactLayout(BuildContext context) =>
-    MediaQuery.sizeOf(context).width < 600;
+    MediaQuery.sizeOf(context).width < _compactLayoutBreakpoint;
+
+/// Whether a row's menu opens from a press-and-hold here.
+///
+/// The width picks the shape; the host picks what works. A phone has no
+/// hover to reveal a ⋮ button and no right-click, so its rows keep the
+/// hold at any width — including the wide layout a tablet or a sideways
+/// phone gets — while a narrow window has it everywhere.
+bool holdOpensMenu(BuildContext context) =>
+    menusOpenOnHold(currentPlatform(), compact: isCompactLayout(context));
+
+/// Width from which a window has room to set the artist bio beside the top
+/// songs rather than stacking it under them.
+const _wideLayoutBreakpoint = 900;
 
 /// Wide window: room to set the artist bio beside the top songs rather
 /// than stacking it under them.
 bool isWideLayout(BuildContext context) =>
-    MediaQuery.sizeOf(context).width >= 900;
+    MediaQuery.sizeOf(context).width >= _wideLayoutBreakpoint;
 
 const _ytmRed = Color(0xFFFF0000);
 
@@ -287,6 +333,13 @@ const _hcScheme = ColorScheme(
   outlineVariant: Color(0xFF5E524F),
 );
 
+/// The three letter-spacing steps the text roles are set to: the wide one
+/// on section titles and body copy, the medium one on track-row titles, and
+/// the tight one on every small label.
+const double _wideLetterSpacing = 0.25;
+const double _mediumLetterSpacing = 0.15;
+const double _tightLetterSpacing = 0.1;
+
 /// Builds the app [ThemeData]: the dynamic/system/custom scheme by
 /// default, high-contrast palette when [highContrast], or [scheme]
 /// verbatim when the caller already resolved one.
@@ -299,19 +352,26 @@ ThemeData buildTheme({bool highContrast = false, ColorScheme? scheme}) {
         : effective.surface,
     useMaterial3: true,
     fontFamily: 'GoogleSansFlex',
-    // Page motion. The platform's own builders stay (Android keeps the
-    // predictive-back transition the system drives with the gesture, iOS
-    // its edge swipe); the desktop gets the app's own rise over a fade,
-    // the way the in-place swaps move.
-    pageTransitionsTheme: PageTransitionsTheme(
+    // Page motion. Phones keep the platform's own forward-and-backward
+    // transition, which is what M3's transitions guidance asks for on both
+    // Android and iOS: the system drives it, knows its gestures, and stays
+    // current as the platform updates. Android's is the predictive-back
+    // builder, whose ordinary push is M3's fade forwards; iOS and macOS keep
+    // the framework's own Cupertino transition, which is what the default map
+    // already answers for them. The desktop has no page transition of its
+    // own, so its pages carry the app's own version of the same pattern,
+    // chosen per route by the relationship the page has with the one it
+    // covers.
+    pageTransitionsTheme: const PageTransitionsTheme(
       builders: {
-        ...const PageTransitionsTheme().builders,
-        TargetPlatform.linux: const NixiePageTransitionsBuilder(),
-        TargetPlatform.windows: const NixiePageTransitionsBuilder(),
-        TargetPlatform.fuchsia: const NixiePageTransitionsBuilder(),
+        TargetPlatform.android: PredictiveBackPageTransitionsBuilder(),
+        TargetPlatform.linux: NixiePageTransitionsBuilder(),
+        TargetPlatform.windows: NixiePageTransitionsBuilder(),
+        TargetPlatform.fuchsia: NixiePageTransitionsBuilder(),
       },
     ),
   );
+
   return base.copyWith(
     // De-bolded hierarchy: nothing above w500 anywhere. Emphasis
     // comes from size, spacing and color instead — heavy weights
@@ -335,7 +395,7 @@ ThemeData buildTheme({bool highContrast = false, ColorScheme? scheme}) {
       titleLarge: base.textTheme.titleLarge?.copyWith(
         fontFamily: 'GoogleSansFlex',
         fontWeight: FontWeight.w500,
-        letterSpacing: 0.25,
+        letterSpacing: _wideLetterSpacing,
         fontVariations: const [
           FontVariation('wght', 500),
           FontVariation('opsz', 22),
@@ -346,7 +406,7 @@ ThemeData buildTheme({bool highContrast = false, ColorScheme? scheme}) {
       titleMedium: base.textTheme.titleMedium?.copyWith(
         fontFamily: 'GoogleSansFlex',
         fontWeight: FontWeight.w400,
-        letterSpacing: 0.15,
+        letterSpacing: _mediumLetterSpacing,
         fontVariations: const [
           FontVariation('wght', 400),
           FontVariation('opsz', 16),
@@ -357,7 +417,7 @@ ThemeData buildTheme({bool highContrast = false, ColorScheme? scheme}) {
       titleSmall: base.textTheme.titleSmall?.copyWith(
         fontFamily: 'GoogleSansFlex',
         fontWeight: FontWeight.w500,
-        letterSpacing: 0.1,
+        letterSpacing: _tightLetterSpacing,
         fontVariations: const [
           FontVariation('wght', 500),
           FontVariation('opsz', 14),
@@ -367,7 +427,7 @@ ThemeData buildTheme({bool highContrast = false, ColorScheme? scheme}) {
       // Body text — regular weight for readability.
       bodyLarge: base.textTheme.bodyLarge?.copyWith(
         fontWeight: FontWeight.w400,
-        letterSpacing: 0.25,
+        letterSpacing: _wideLetterSpacing,
         fontVariations: const [
           FontVariation('wght', 400),
           FontVariation('opsz', 16),
@@ -375,7 +435,7 @@ ThemeData buildTheme({bool highContrast = false, ColorScheme? scheme}) {
       ),
       bodyMedium: base.textTheme.bodyMedium?.copyWith(
         fontWeight: FontWeight.w400,
-        letterSpacing: 0.25,
+        letterSpacing: _wideLetterSpacing,
         fontVariations: const [
           FontVariation('wght', 400),
           FontVariation('opsz', 14),
@@ -383,7 +443,7 @@ ThemeData buildTheme({bool highContrast = false, ColorScheme? scheme}) {
       ),
       bodySmall: base.textTheme.bodySmall?.copyWith(
         fontWeight: FontWeight.w400,
-        letterSpacing: 0.1,
+        letterSpacing: _tightLetterSpacing,
         fontVariations: const [
           FontVariation('wght', 400),
           FontVariation('opsz', 12),
@@ -392,7 +452,7 @@ ThemeData buildTheme({bool highContrast = false, ColorScheme? scheme}) {
       // Buttons, chips, badges — medium with native spacing.
       labelLarge: base.textTheme.labelLarge?.copyWith(
         fontWeight: FontWeight.w500,
-        letterSpacing: 0.1,
+        letterSpacing: _tightLetterSpacing,
         fontVariations: const [
           FontVariation('wght', 500),
           FontVariation('opsz', 14),
@@ -400,7 +460,7 @@ ThemeData buildTheme({bool highContrast = false, ColorScheme? scheme}) {
       ),
       labelMedium: base.textTheme.labelMedium?.copyWith(
         fontWeight: FontWeight.w500,
-        letterSpacing: 0.1,
+        letterSpacing: _tightLetterSpacing,
         fontVariations: const [
           FontVariation('wght', 500),
           FontVariation('opsz', 12),
@@ -408,7 +468,7 @@ ThemeData buildTheme({bool highContrast = false, ColorScheme? scheme}) {
       ),
       labelSmall: base.textTheme.labelSmall?.copyWith(
         fontWeight: FontWeight.w500,
-        letterSpacing: 0.1,
+        letterSpacing: _tightLetterSpacing,
         fontVariations: const [
           FontVariation('wght', 500),
           FontVariation('opsz', 11),
@@ -417,6 +477,10 @@ ThemeData buildTheme({bool highContrast = false, ColorScheme? scheme}) {
     ),
   );
 }
+
+/// Mask that keeps a platform accent's ARGB channels and drops the sign
+/// extension a 64-bit read carries.
+const _argbMask = 0xffffffff;
 
 /// Resolves the effective dark scheme for the theme settings,
 /// or null to keep the built-in hand-tuned scheme exactly:
@@ -440,13 +504,13 @@ ColorScheme? resolveColorScheme({
     // the remembered accent so the first frame — and the tray icon
     // rendered from it — already follow the system color.
     base = ColorScheme.fromSeed(
-      seedColor: Color(rememberedSystemPrimary & 0xffffffff),
+      seedColor: Color(rememberedSystemPrimary & _argbMask),
       brightness: Brightness.dark,
     );
   } else if (source == ThemeSource.custom &&
-      (seedColor & 0xffffffff) != defaultSeedColor) {
+      (seedColor & _argbMask) != defaultSeedColor) {
     base = ColorScheme.fromSeed(
-      seedColor: Color(seedColor & 0xffffffff),
+      seedColor: Color(seedColor & _argbMask),
       brightness: Brightness.dark,
     );
   }
@@ -464,6 +528,7 @@ ColorScheme? resolveColorScheme({
       surfaceOverride == null) {
     return base;
   }
+
   // Manual overrides apply as-is on top of either source.
   return base.copyWith(
     primary: primaryOverride == null ? null : Color(primaryOverride),

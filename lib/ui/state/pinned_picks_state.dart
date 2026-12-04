@@ -6,7 +6,7 @@
 
 import 'dart:convert';
 
-import '../../core/models/models.dart';
+import 'package:nixietube/core/models/models.dart';
 
 /// The pinned quick picks and their persistence.
 class PinnedPicksState {
@@ -40,12 +40,14 @@ class PinnedPicksState {
     if (item is BrowseItem) {
       return item.browseId.isEmpty ? null : 'b:${item.browseId}';
     }
+
     return null;
   }
 
   /// True when [item] (by video/browse id) is in the pinned list.
   bool contains(ShelfItem item) {
     final id = keyOf(item);
+
     return id != null && _picks.any((pick) => keyOf(pick) == id);
   }
 
@@ -72,6 +74,7 @@ class PinnedPicksState {
   static Map<String, dynamic> pinToJson(ShelfItem item) {
     if (item is SongItem) return {'k': 's', 'track': item.track.toJson()};
     final browse = item as BrowseItem;
+
     return {
       'k': 'b',
       'title': browse.title,
@@ -89,6 +92,7 @@ class PinnedPicksState {
       if (e['k'] == 's') {
         final track = e['track'];
         if (track is! Map) return null;
+
         return ShelfItem.song(
           Track.fromJson(track.map((k, v) => MapEntry(k.toString(), v))),
         );
@@ -97,6 +101,7 @@ class PinnedPicksState {
         final browseId = e['browseId']?.toString() ?? '';
         if (browseId.isEmpty) return null;
         final thumbs = e['thumbnails'];
+
         return ShelfItem.browse(
           title: e['title']?.toString() ?? '',
           subtitle: e['subtitle']?.toString() ?? '',
@@ -111,9 +116,10 @@ class PinnedPicksState {
           ],
         );
       }
-    } catch (_) {
+    } on Object catch (_) {
       return null;
     }
+
     return null;
   }
 
@@ -129,12 +135,12 @@ class PinnedPicksState {
           .whereType<ShelfItem>()
           .take(cap)
           .toList();
-    } catch (_) {}
+    } on Object catch (_) {}
   }
 
   void _save() {
     try {
       write(storageKey, jsonEncode([for (final p in _picks) pinToJson(p)]));
-    } catch (_) {}
+    } on Object catch (_) {}
   }
 }

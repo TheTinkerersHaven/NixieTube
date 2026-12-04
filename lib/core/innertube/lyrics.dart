@@ -9,12 +9,11 @@
 import 'dart:convert';
 
 import 'package:dio/dio.dart';
-
-import '../../sys/http_client.dart';
-import '../models/models.dart';
-import 'inner_tube.dart' show InnerTube;
-import 'json.dart';
-import 'lyric_formats.dart';
+import 'package:nixietube/core/innertube/inner_tube.dart' show InnerTube;
+import 'package:nixietube/core/innertube/json.dart';
+import 'package:nixietube/core/innertube/lyric_formats.dart';
+import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/sys/http_client.dart';
 
 export 'lyric_formats.dart';
 
@@ -23,6 +22,8 @@ const _lrclibUa = 'NixieTube/1.0';
 /// Thrown when a lyrics provider never answered, so the caller does not
 /// record "no lyrics" for a track it never asked about successfully.
 class LyricsUnavailable implements Exception {
+  /// Creates the failure, which carries no message of its own: it only says
+  /// that no provider answered for the track.
   const LyricsUnavailable();
 }
 
@@ -33,10 +34,27 @@ const _lrclibRetries = 2;
 /// Tests shrink it to zero.
 Duration lrclibRetryDelay = const Duration(milliseconds: 800);
 
+/// HTTP answers the providers tell apart: a rate limit, the first of the
+/// transient server errors, and the two codes that settle a lookup (found,
+/// or LRCLIB's "no such lyrics").
+const _httpTooManyRequests = 429;
+const _httpServerError = 500;
+const _httpOk = 200;
+const _httpNotFound = 404;
+
+/// How long a KuGou answer has to be before its length means anything:
+/// the provider also lists 30-second clips for full songs.
+const _plausibleDurationMs = 60000;
+
+/// Seconds of slack allowed between a candidate's length and the track's
+/// before the candidate is rejected as a different song.
+const _durationToleranceSec = 20;
+
 /// Status codes worth retrying: rate limiting (429) and
 /// transient server errors. Anything else — a 404 is LRCLIB's
 /// "no such lyrics" answer — is final.
-bool _retryable(int status) => status == 429 || status >= 500;
+bool _retryable(int status) =>
+    status == _httpTooManyRequests || status >= _httpServerError;
 
 /// Shared HTTP client: keeps connections warm across lookups
 /// instead of handshaking per track change.
@@ -101,7 +119,7 @@ class _Candidate {
   /// True when this candidate's title/artist match the requested track.
   /// Titles match normalized-equal, or with every parenthesized /
   /// bracketed segment stripped — either side may carry "(extended)"
-  /// or "[Remix]" credits the other lacks. Artists match when either
+  /// or `"[Remix]"` credits the other lacks. Artists match when either
   /// token set contains the other, so "UK Apache, SHY FX" still hits
   /// a "UK Apache"-only entry and vice versa.
   bool matches(String requestedTitle, String requestedArtist) {
@@ -126,6 +144,7 @@ class _Candidate {
     // back to spaceless containment either way.
     final rf = requested.replaceAll(' ', '');
     final af = actual.replaceAll(' ', '');
+
     return af.contains(rf) || rf.contains(af);
   }
 }
@@ -138,7 +157,10 @@ class _Candidate {
 String normalizeLrc(String value) {
   var n = value.toLowerCase();
   n = n.replaceAll(
-    RegExp(r'''\s*[\(\[]?(feat\.?|ft\.?|with|con)\b[^)\]]*[\)\]]?'''),
+    // The marker has to start a word of its own: an unbounded `ft` matched
+    // inside "left" and `con` inside "Icon", and the clause then took the
+    // rest of the word or title with it.
+    RegExp(r'''\s*[\(\[]?\b(feat\.?|ft\.?|with|con)\b[^)\]]*[\)\]]?'''),
     '',
   );
   n = n.replaceAll(
@@ -147,11 +169,12 @@ String normalizeLrc(String value) {
     ),
     '',
   );
-  n = n.replaceAll(RegExp(r'[/&,;+×•|]+'), ' ');
+  n = n.replaceAll(RegExp('[/&,;+×•|]+'), ' ');
   // Letters and digits of any script: an ASCII-only filter erased Japanese,
   // Korean, Cyrillic and Greek titles, which then matched nothing at all.
   n = n.replaceAll(RegExp(r'[^\p{L}\p{N} ]+', unicode: true), '');
   n = n.replaceAll(RegExp(r'\s+'), ' ');
+
   return n.trim();
 }
 
@@ -213,6 +236,7 @@ Set<String> versionWordsOf(String title) {
       if (versionWords.contains(token)) found.add(token);
     }
   }
+
   return found;
 }
 
@@ -231,6 +255,7 @@ int versionRankOf(String requestedTitle, String candidateTitle) {
   if (want.isEmpty && got.isEmpty) return 3;
   if (want.isEmpty || got.isEmpty) return 1;
   if (want.containsAll(got) || got.containsAll(want)) return 2;
+
   return 0;
 }
 
@@ -249,6 +274,7 @@ String _primaryArtist(String artist) {
   );
   final first = parts.firstWhere((p) => p.trim().isNotEmpty, orElse: () => '');
   final t = first.trim();
+
   return t.isEmpty ? artist.trim() : t;
 }
 
@@ -269,6 +295,7 @@ _Candidate? _candidateFrom(dynamic el) {
       ? duration.toInt()
       : int.tryParse((duration as String?) ?? '') ?? 0;
   final id = el['id'];
+
   return _Candidate(
     _lyricsFrom(el),
     album.isEmpty ? null : album,
@@ -313,6 +340,7 @@ List<LyricLine> _lyricsFrom(dynamic el) {
         .map((line) => LyricLine(timeMs: -1, text: line))
         .toList();
   }
+
   return [];
 }
 
@@ -330,13 +358,14 @@ Future<({List<LyricLine> lines, String? album, bool ok})> fetchLyricsAndAlbum(
   // Whether LRCLIB gave a verdict at all: a 200 or a 404 answers the
   // question, a throttled or unreachable one does not.
   var answered = false;
-  bool isAnswer(int? status) => status == 200 || status == 404;
+  bool isAnswer(int? status) => status == _httpOk || status == _httpNotFound;
   Future<_Candidate?> tryGet(String url) async {
     try {
       final res = await _getWithRetry(client, Uri.parse(url));
       if (isAnswer(res.statusCode)) answered = true;
+
       return _candidateFrom(jsonDecode(res.data ?? ''));
-    } catch (_) {
+    } on Object catch (_) {
       return null;
     }
   }
@@ -409,7 +438,7 @@ Future<({List<LyricLine> lines, String? album, bool ok})> fetchLyricsAndAlbum(
           candidates.add(c);
         }
       }
-    } catch (_) {}
+    } on Object catch (_) {}
     // Only a synced record of the *same version* is worth stopping for.
     if (candidates.any(
       (c) => c.sameVersion(title) && (c.wordSynced || _hasSyncedLines(c.lines)),
@@ -433,7 +462,7 @@ Future<({List<LyricLine> lines, String? album, bool ok})> fetchLyricsAndAlbum(
     final length = (durationSec > 0 && c.durationSec > 0)
         ? 100 - (c.durationSec - durationSec).abs().clamp(0, 100)
         : 0;
-    final album = (c.album == null || c.album!.isEmpty) ? 0 : 1;
+    final album = (c.album?.isEmpty ?? true) ? 0 : 1;
     final better =
         version > bestVersion ||
         (version == bestVersion &&
@@ -451,6 +480,7 @@ Future<({List<LyricLine> lines, String? album, bool ok})> fetchLyricsAndAlbum(
   if (best != null) {
     return (lines: best.lines, album: best.album ?? directAlbum, ok: true);
   }
+
   return (
     lines: directMatch?.lines ?? <LyricLine>[],
     album: directAlbum,
@@ -495,6 +525,7 @@ enum LyricsSource {
     for (final s in LyricsSource.values) {
       if (s.name == key) return s;
     }
+
     return null;
   }
 
@@ -543,6 +574,7 @@ String? ytmLyricsBrowseId(dynamic res) {
     if (pageType == _ytmLyricsPageType) return id;
     if (renderer['title'] == 'Lyrics') titled ??= id;
   }
+
   return titled;
 }
 
@@ -568,6 +600,7 @@ List<LyricLine> ytmLyricsFromJson(dynamic res) {
       if (r is Map && r['text'] is String) buf.write(r['text']);
     }
   }
+
   return buf
       .toString()
       .split('\n')
@@ -604,6 +637,7 @@ Future<List<LyricLine>> fetchYtmLyrics(String videoId, {Dio? dio}) async {
           ),
         )
         .timeout(const Duration(seconds: 30));
+
     return res.data ?? '';
   }
 
@@ -611,6 +645,7 @@ Future<List<LyricLine>> fetchYtmLyrics(String videoId, {Dio? dio}) async {
     await decodeJsonResponse(await post('next', {'videoId': videoId})),
   );
   if (browseId == null) return [];
+
   return ytmLyricsFromJson(
     await decodeJsonResponse(await post('browse', {'browseId': browseId})),
   );
@@ -645,6 +680,7 @@ int lyricVoiceCount(List<LyricLine> lines) {
     final key = (line.singerName ?? line.singer)?.trim();
     if (key != null && key.isNotEmpty) voices.add(key);
   }
+
   return voices.length;
 }
 
@@ -653,13 +689,18 @@ int lyricVoiceCount(List<LyricLine> lines) {
 /// The lyrics sheet shows one row per provider: what it would give, and
 /// whether it is the one on screen.
 class LyricsOffer {
+  /// Creates the offer, with the lines the provider gave for the track —
+  /// none when it has nothing.
   const LyricsOffer({required this.lines});
 
   /// The lines it would show; empty when it has nothing for this track.
   final List<LyricLine> lines;
 
+  /// Whether the provider has anything for this track.
   bool get found => lines.isNotEmpty;
 
+  /// The finest timing the lines carry, which is what the sheet words the
+  /// offer by.
   LyricTiming get timing => lyricTimingOf(lines);
 
   /// How many voices it tells apart, 0 when none.
@@ -668,6 +709,7 @@ class LyricsOffer {
   /// One phrase for the sheet: "Word by word · 2 voices".
   String get label {
     if (!found) return 'Nothing for this song';
+
     return switch (timing) {
       LyricTiming.plain => 'Plain text',
       LyricTiming.line => 'Timed lines',
@@ -687,6 +729,7 @@ LyricTiming lyricTimingOf(List<LyricLine> lines) {
   for (final line in lines) {
     if (line.wordTimed) return LyricTiming.word;
   }
+
   return lyricsCarryTiming(lines) ? LyricTiming.line : LyricTiming.plain;
 }
 
@@ -704,6 +747,7 @@ bool lyricsCarryTiming(List<LyricLine> lines) {
     stamps.add(line.timeMs);
     if (stamps.length > 1) return true;
   }
+
   // One stamped row is trivially in order; several sharing one stamp are not.
   return timed == 1;
 }
@@ -754,13 +798,14 @@ Future<List<LyricLine>> fetchBetterLyrics(
           options: Options(headers: {'User-Agent': _lyricsUa}),
         )
         .timeout(_providerTimeout);
-    if (res.statusCode != 200) return const [];
+    if (res.statusCode != _httpOk) return const [];
     final body = jsonDecode(res.data ?? '');
     if (body is! Map) return const [];
     final ttml = body['ttml'];
     if (ttml is! String || ttml.trim().isEmpty) return const [];
+
     return parseTtml(ttml);
-  } catch (_) {
+  } on Object catch (_) {
     return const [];
   }
 }
@@ -799,13 +844,14 @@ Future<List<LyricLine>> fetchLyricsPlus(
               options: Options(headers: {'User-Agent': _lyricsUa}),
             )
             .timeout(_providerTimeout);
-        if (res.statusCode != 200) continue;
+        if (res.statusCode != _httpOk) continue;
         final lines = parseLyricsPlusJson(jsonDecode(res.data ?? ''));
         if (lines.isNotEmpty) return lines;
-      } catch (_) {
+      } on Object catch (_) {
         // Host down or rate-limited: try the mirror.
       }
     }
+
     return const [];
   }
 
@@ -819,6 +865,7 @@ Future<List<LyricLine>> fetchLyricsPlus(
   if (!lyricsPlusLooksLikeDuet('$artist $title')) return lines;
   final steered = await attempt(_lyricsPlusSingerSources);
   if (!steered.any((l) => l.singer != null)) return lines;
+
   // Never trade word timing for the attribution.
   return lyricTimingOf(steered).index >= lyricTimingOf(lines).index
       ? steered
@@ -863,7 +910,7 @@ Future<List<LyricLine>> fetchKugouLyrics(
           options: Options(headers: {'User-Agent': _lyricsUa}),
         )
         .timeout(_providerTimeout);
-    if (res.statusCode != 200) return const [];
+    if (res.statusCode != _httpOk) return const [];
     final body = jsonDecode(res.data ?? '');
     if (body is! Map) return const [];
     final candidates = body['candidates'];
@@ -880,7 +927,7 @@ Future<List<LyricLine>> fetchKugouLyrics(
                   : 0,
             ),
     ];
-  } catch (_) {
+  } on Object catch (_) {
     return const [];
   }
   if (found.isEmpty) return const [];
@@ -902,7 +949,7 @@ Future<List<LyricLine>> fetchKugouLyrics(
       artist: artist,
       title: title,
     );
-  } catch (_) {
+  } on Object catch (_) {
     return const [];
   }
 }
@@ -912,6 +959,7 @@ Future<List<LyricLine>> fetchKugouLyrics(
 int? _kugouId(dynamic raw) {
   if (raw is num) return raw.toInt();
   if (raw is String) return int.tryParse(raw.trim());
+
   return null;
 }
 
@@ -925,16 +973,18 @@ int? _kugouId(dynamic raw) {
 ) {
   final plausible = [
     for (final c in found)
-      if (c.durationMs >= 60000) c,
+      if (c.durationMs >= _plausibleDurationMs) c,
   ];
   if (durationSec <= 0 || plausible.isEmpty) return found.first;
   plausible.sort((a, b) {
     final da = (a.durationMs ~/ 1000 - durationSec).abs();
     final db = (b.durationMs ~/ 1000 - durationSec).abs();
+
     return da.compareTo(db);
   });
   final best = plausible.first;
-  return (best.durationMs ~/ 1000 - durationSec).abs() <= 20
+
+  return (best.durationMs ~/ 1000 - durationSec).abs() <= _durationToleranceSec
       ? best
       : found.first;
 }
@@ -962,12 +1012,13 @@ Future<String?> _kugouBody(
           options: Options(headers: {'User-Agent': _lyricsUa}),
         )
         .timeout(_providerTimeout);
-    if (res.statusCode != 200) return null;
+    if (res.statusCode != _httpOk) return null;
     final body = jsonDecode(res.data ?? '');
     if (body is! Map) return null;
     final content = body['content'];
+
     return content is String && content.trim().isNotEmpty ? content : null;
-  } catch (_) {
+  } on Object catch (_) {
     return null;
   }
 }
@@ -999,7 +1050,7 @@ Future<List<LyricLine>> fetchUnisonLyrics(
           ),
         )
         .timeout(_providerTimeout);
-    if (res.statusCode != 200) return const [];
+    if (res.statusCode != _httpOk) return const [];
     final body = jsonDecode(res.data ?? '');
     if (body is! Map || body['success'] != true) return const [];
     final data = body['data'];
@@ -1007,12 +1058,13 @@ Future<List<LyricLine>> fetchUnisonLyrics(
     final lyrics = data['lyrics'];
     if (lyrics is! String || lyrics.trim().isEmpty) return const [];
     final format = data['format'];
+
     return switch (format is String ? format.toLowerCase() : '') {
       'ttml' => parseTtml(lyrics),
       'lrc' => parseLrc(lyrics),
       _ => _plainLines(lyrics),
     };
-  } catch (_) {
+  } on Object catch (_) {
     return const [];
   }
 }

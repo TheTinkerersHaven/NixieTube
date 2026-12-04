@@ -6,12 +6,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-
-import 'fakes.dart';
-
 import 'package:material_ui/material_ui.dart';
-import 'package:provider/provider.dart';
-
 import 'package:nixietube/core/artwork/artwork_store.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/models/models.dart';
@@ -21,6 +16,9 @@ import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/screens/detail_screen.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/palette_backdrop.dart';
+import 'package:provider/provider.dart';
+
+import 'fakes.dart';
 
 class _ArtistTube extends InnerTube {
   @override
@@ -35,9 +33,6 @@ const _artist = ArtistDetail(
   thumbnails: [Thumbnail(_bannerUrl, width: 1920, height: 1080)],
   topSongs: [Track(videoId: 'v1', title: 'Song', durationSec: 120)],
   albums: [],
-  singlesAndEps: [],
-  relatedPlaylists: [],
-  similarArtists: [],
   subscribers: '1.24M subscribers',
 );
 
@@ -59,6 +54,7 @@ class _BannerStore extends ArtworkStore {
   @override
   Future<List<(int, int, int)>?> sourceBandsOf(String url) async {
     bandRequests.add(url);
+
     return bands;
   }
 
@@ -70,8 +66,22 @@ class _BannerStore extends ArtworkStore {
   }
 }
 
+/// Cells the banner store hands back for one cover: the page's 5x5 band
+/// grid, every cell the same colour.
+const _bandCellsPerCover = 25;
+
+/// Fixture banner palettes: a warm tone, a flat neutral grey (the
+/// monochrome hero) and a red one.
+const _warmRed = 26;
+const _warmGreen = 92;
+const _warmBlue = 200;
+const _neutralGrey = 24;
+const _crimsonRed = 200;
+const _crimsonGreen = 40;
+const _crimsonBlue = 60;
+
 List<(int, int, int)> _cells(int r, int g, int b) =>
-    List<(int, int, int)>.filled(25, (r, g, b));
+    List<(int, int, int)>.filled(_bandCellsPerCover, (r, g, b));
 
 Future<AppState> _bootArtist(
   WidgetTester tester,
@@ -124,6 +134,7 @@ Future<AppState> _bootArtist(
   await tester.pump();
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 300));
+
   return state;
 }
 
@@ -136,15 +147,18 @@ void main() {
   testWidgets('the page accent is the hero banner palette', (tester) async {
     late _BannerStore art;
     await _bootArtist(tester, (dir) {
-      art = _BannerStore(cacheDirPath: dir, bands: _cells(26, 92, 200));
-      return art;
+      return art = _BannerStore(
+        cacheDirPath: dir,
+        bands: _cells(_warmRed, _warmGreen, _warmBlue),
+      );
     });
 
     // The banner's palette was computed from the banner bytes, once.
     expect(art.bandRequests, [_bannerUrl]);
 
     final expected = coverAccent([
-      for (final b in _cells(26, 92, 200)) Color.fromRGBO(b.$1, b.$2, b.$3, 1),
+      for (final b in _cells(_warmRed, _warmGreen, _warmBlue))
+        Color.fromRGBO(b.$1, b.$2, b.$3, 1),
     ]);
     expect(expected, isNotNull);
     expect(_pageScheme(tester).primary, expected);
@@ -161,8 +175,10 @@ void main() {
     // A monochrome hero: every cell the same neutral grey.
     late _BannerStore art;
     await _bootArtist(tester, (dir) {
-      art = _BannerStore(cacheDirPath: dir, bands: _cells(24, 24, 24));
-      return art;
+      return art = _BannerStore(
+        cacheDirPath: dir,
+        bands: _cells(_neutralGrey, _neutralGrey, _neutralGrey),
+      );
     });
 
     expect(art.bandRequests, [_bannerUrl]);
@@ -173,16 +189,18 @@ void main() {
     tester,
   ) async {
     await _bootArtist(tester, (dir) {
-      return _BannerStore(cacheDirPath: dir, bands: _cells(200, 40, 60));
+      return _BannerStore(
+        cacheDirPath: dir,
+        bands: _cells(_crimsonRed, _crimsonGreen, _crimsonBlue),
+      );
     });
 
     // The page's own accent...
     final pageAccent = _pageScheme(tester).primary;
     expect(pageAccent, isNot(buildTheme().colorScheme.primary));
     // ...and the theme the app itself is drawn with is untouched.
-    final appTheme = tester
-        .widget<MaterialApp>(find.byType(MaterialApp))
-        .theme!;
+    final appTheme = tester.widget<MaterialApp>(find.byType(MaterialApp)).theme;
+    if (appTheme == null) fail('the app was built without a theme');
     expect(appTheme.colorScheme.primary, buildTheme().colorScheme.primary);
   });
 }

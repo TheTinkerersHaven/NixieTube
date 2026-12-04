@@ -6,8 +6,9 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
-import '../../core/innertube/lyrics.dart' show LyricsOffer, LyricsSource;
-import '../app_state.dart';
+import 'package:nixietube/core/innertube/lyrics.dart'
+    show LyricsOffer, LyricsSource;
+import 'package:nixietube/ui/app_state.dart';
 
 /// Opens the providers sheet over [context], asking every provider what it
 /// has for the current track as it opens.
@@ -28,8 +29,11 @@ Future<void> showLyricsProvidersDialog(
 /// still asking, and a provider that has answered is never asked again for
 /// the same track.
 class LyricsProvidersDialog extends StatefulWidget {
+  /// Creates the sheet over the app state that holds the answers and the
+  /// current pick.
   const LyricsProvidersDialog({super.key, required this.state});
 
+  /// The app state the offers and the picked provider are read from.
   final AppState state;
 
   @override
@@ -53,6 +57,7 @@ class _LyricsProvidersDialogState extends State<LyricsProvidersDialog> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+
     return AlertDialog(
       contentPadding: const EdgeInsets.only(top: 20),
       content: SizedBox(
@@ -67,6 +72,7 @@ class _LyricsProvidersDialogState extends State<LyricsProvidersDialog> {
               final enabled = state.lyricsProviders;
               final automatic = state.lyricsPinned == null;
               final auto = offers[state.lyricsAutoSource];
+
               return Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -127,7 +133,11 @@ class _LyricsProvidersDialogState extends State<LyricsProvidersDialog> {
                     ),
                   ),
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                    padding: const EdgeInsets.only(
+                      left: 16,
+                      right: 16,
+                      bottom: 8,
+                    ),
                     child: Align(
                       alignment: Alignment.centerRight,
                       child: TextButton(
@@ -165,8 +175,9 @@ class _OfferRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+
     return ListTile(
-      contentPadding: const EdgeInsets.only(left: 16, right: 16),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16),
       leading: Icon(
         selected ? Icons.radio_button_checked : Icons.radio_button_unchecked,
         color: selected ? scheme.primary : scheme.onSurfaceVariant,
@@ -206,12 +217,14 @@ class _ProviderRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final offer = this.offer;
     final found = offer?.found ?? false;
     final subtitle = !enabled
         ? 'Switched off'
         : offer == null || asking
         ? 'Asking…'
-        : offer!.label;
+        : offer.label;
+
     return ListTile(
       contentPadding: const EdgeInsets.only(left: 16, right: 8),
       leading: Icon(

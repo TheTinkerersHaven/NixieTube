@@ -24,16 +24,17 @@ import 'dart:convert';
 
 import 'package:dio/dio.dart';
 
-import '../../sys/http_client.dart';
-import '../../sys/log.dart';
+import 'package:nixietube/sys/http_client.dart';
+import 'package:nixietube/sys/log.dart';
 
-final _log = TaggedLog('pot');
+const _log = TaggedLog('pot');
 
 /// Runs one JavaScript expression in the engine that hosts BotGuard.
 typedef BotGuardEval = Future<String> Function(String script);
 
 /// The two tokens one player request needs.
 class PoTokenPair {
+  /// Creates a pair; both tokens expire together at [expiresAt].
   const PoTokenPair({
     required this.playerRequest,
     required this.streamingData,
@@ -46,16 +47,20 @@ class PoTokenPair {
   /// Video-bound token appended to the stream URL as `pot`.
   final String streamingData;
 
+  /// When the pair stops being accepted by the player endpoint.
   final DateTime expiresAt;
 
+  /// True once the pair has outlived [expiresAt].
   bool get expired => DateTime.now().isAfter(expiresAt);
 }
 
 /// A token could not be minted. Callers fall back to the untokenized
 /// stream, which still plays its first megabyte.
 class PoTokenException implements Exception {
+  /// Creates the failure with the reason the minter gave.
   const PoTokenException(this.message);
 
+  /// Why minting failed, in words.
   final String message;
 
   @override
@@ -67,12 +72,19 @@ const _apiKey = 'AIzaSyDyT5W0Jh49F30Pqqtyfdf7pDLFKLJoAnw';
 const _generateIt = 'https://www.youtube.com/api/jnn/v1/GenerateIT';
 const _consentCookie = 'SOCS=CAI';
 const _expiryMargin = Duration(minutes: 10);
-const _watchLimit = 4 * 1024 * 1024;
-const _interpreterLimit = 8 * 1024 * 1024;
+
+/// The watch page is read whole, and so is the BotGuard program it names:
+/// 4 MiB and 8 MiB cover every one seen.
+const _watchLimitMib = 4;
+const _interpreterLimitMib = 8;
+const _watchLimit = _watchLimitMib * 1024 * 1024;
+const _interpreterLimit = _interpreterLimitMib * 1024 * 1024;
 
 /// Mints PO tokens for the resolver. One instance keeps one BotGuard
 /// session; a new visitor id or cookie rebuilds it.
 class PoTokenMinter {
+  /// Creates a minter; [evaluate] runs the BotGuard program in the host's
+  /// engine, and [userAgent] is the one the tokens will be spent by.
   PoTokenMinter({
     Dio? dio,
     required BotGuardEval evaluate,
@@ -80,12 +92,12 @@ class PoTokenMinter {
   }) : _dio = dio ?? newHttpClient(),
        _eval = evaluate;
 
-  final Dio _dio;
-  final BotGuardEval _eval;
-
   /// The browser the watch page is read as. BotGuard's snapshot is bound
   /// to it, so the player request must use the same one.
   final String userAgent;
+
+  final Dio _dio;
+  final BotGuardEval _eval;
 
   Future<_Session>? _pending;
   _Session? _session;
@@ -113,15 +125,19 @@ class PoTokenMinter {
       _log.w('PO token mint timed out for $videoId');
       _session = null;
       _pending = null;
+
       return null;
-    } catch (error) {
+    } on Object catch (error) {
       _log.w('PO token mint failed for $videoId: $error');
       _session = null;
       _pending = null;
+
       return null;
     }
   }
 
+  /// Releases the HTTP client that carried the minted challenges.
+  void close() => _dio.close();
   Future<PoTokenPair?> _mintWithin(
     String videoId,
     String visitorData,
@@ -132,6 +148,7 @@ class PoTokenMinter {
     final video = await _generate(session, videoId);
     if (player.isEmpty || video.isEmpty) return null;
     _log.d('minted PO tokens for $videoId');
+
     return PoTokenPair(
       playerRequest: player,
       streamingData: video,
@@ -162,6 +179,7 @@ class PoTokenMinter {
     try {
       final session = await future;
       _session = session;
+
       return session;
     } finally {
       if (identical(_pending, future)) _pending = null;
@@ -224,6 +242,7 @@ class PoTokenMinter {
     if (lifetime != 'ready') {
       throw const PoTokenException('BotGuard minter was not created');
     }
+
     return _Session(
       expiresAt: DateTime.now().add(
         integrity.lifetime > _expiryMargin
@@ -249,6 +268,7 @@ class PoTokenMinter {
           'globalThis.__ntPoToken = {state:"error",value:String(e)};});'
           '"started";',
     );
+
     return base64UrlFromBytes(list);
   }
 
@@ -282,16 +302,17 @@ class PoTokenMinter {
     dynamic decoded;
     try {
       decoded = jsonDecode(raw);
-    } catch (_) {
+    } on Object catch (_) {
       return null;
     }
     if (decoded is String) {
       try {
         decoded = jsonDecode(decoded);
-      } catch (_) {
+      } on Object catch (_) {
         return null;
       }
     }
+
     return decoded;
   }
 
@@ -321,6 +342,7 @@ class PoTokenMinter {
     if (data.length > _watchLimit) {
       throw const PoTokenException('watch page is too large');
     }
+
     return data;
   }
 
@@ -331,6 +353,7 @@ class PoTokenMinter {
           options: Options(headers: {'User-Agent': userAgent}),
         )
         .timeout(const Duration(seconds: 30));
+
     return res.data ?? '';
   }
 
@@ -358,13 +381,12 @@ class PoTokenMinter {
     final seconds = decoded[1] is int
         ? decoded[1] as int
         : int.tryParse(decoded[1].toString()) ?? 0;
+
     return _IntegrityToken(
       tokenJavaScript: 'new Uint8Array(${jsonEncode(bytes)})',
       lifetime: Duration(seconds: seconds),
     );
   }
-
-  void close() => _dio.close();
 }
 
 class _Session {
@@ -387,7 +409,7 @@ class _IntegrityToken {
 
 /// The BotGuard driver, evaluated once before the first snapshot. It is
 /// the same VM handshake MetroList's page-bound minter performs.
-const botGuardBootstrap = r'''
+const botGuardBootstrap = '''
 var __ntBgFunctions = null;
 var __ntPoTokenMinter = null;
 function __ntLoadBotGuard(challengeData) {
@@ -473,18 +495,24 @@ Map<String, dynamic>? extractBotGuardChallenge(String page) {
       if (decoded is Map && decoded['bgChallenge'] is Map) {
         return Map<String, dynamic>.from(decoded['bgChallenge'] as Map);
       }
-    } catch (_) {
+    } on Object catch (_) {
       continue;
     }
   }
+
   return null;
 }
 
 /// The page's `EVENT_ID`, which must be paired with its challenge.
 String? extractEventId(String page) {
   final match = RegExp(r'"EVENT_ID"\s*:\s*"([^"]{1,1024})"').firstMatch(page);
+
   return match?.group(1);
 }
+
+/// Longest interpreter URL accepted: the ones served are well under this,
+/// and a longer "URL" is a payload rather than a script to run.
+const _maxInterpreterUrlLength = 2048;
 
 /// The interpreter URL the challenge names, restricted to the hosts that
 /// serve BotGuard. Anything else is refused rather than evaluated.
@@ -493,7 +521,9 @@ String trustedInterpreterUrl(Map<String, dynamic> challenge) {
   final value = wrapped is Map
       ? wrapped['privateDoNotAccessOrElseTrustedResourceUrlWrappedValue']
       : null;
-  if (value is! String || value.isEmpty || value.length > 2048) {
+  if (value is! String ||
+      value.isEmpty ||
+      value.length > _maxInterpreterUrlLength) {
     throw const PoTokenException('challenge has no interpreter URL');
   }
   final uri = Uri.tryParse(value.startsWith('//') ? 'https:$value' : value);
@@ -510,8 +540,12 @@ String trustedInterpreterUrl(Map<String, dynamic> challenge) {
       !trustedPath) {
     throw const PoTokenException('untrusted BotGuard interpreter URL');
   }
+
   return uri.toString();
 }
+
+/// The largest value one byte of the token may carry.
+const _maxByteValue = 255;
 
 /// Base64url-encodes the comma-separated byte list the VM returns.
 String base64UrlFromBytes(String list) {
@@ -520,20 +554,29 @@ String base64UrlFromBytes(String list) {
   final bytes = <int>[];
   for (final part in parts) {
     final value = int.tryParse(part.trim());
-    if (value == null || value < 0 || value > 255) {
+    if (value == null || value < 0 || value > _maxByteValue) {
       throw const PoTokenException('invalid BotGuard token byte');
     }
     bytes.add(value);
   }
+
   return base64Url.encode(bytes).replaceAll('=', '');
 }
+
+/// Base64 encodes in groups of four characters, the last one padded out
+/// to that length with `=` (which the VM sends as `.`).
+const _base64GroupSize = 4;
 
 List<int> _decodeBase64(String value) {
   var normalized = value
       .replaceAll('+', '-')
       .replaceAll('/', '_')
       .replaceAll('.', '=');
-  normalized += '=' * ((4 - normalized.length % 4) % 4);
+  normalized +=
+      '=' *
+      ((_base64GroupSize - normalized.length % _base64GroupSize) %
+          _base64GroupSize);
+
   return base64Url.decode(normalized);
 }
 
@@ -564,6 +607,7 @@ int _firstBrace(String source, int start) {
       return -1;
     }
   }
+
   return -1;
 }
 
@@ -599,8 +643,16 @@ String? _scanObject(String source, int start) {
       if (depth == 0) return source.substring(objectStart, i + 1);
     }
   }
+
   return null;
 }
+
+/// Hex digits in a `\uXXXX` escape; `\xNN` ones carry two (the radix
+/// below covers the `16`).
+const _unicodeEscapeDigits = 4;
+
+/// Escapes spell their code point in hex.
+const _hexRadix = 16;
 
 /// Decodes a JavaScript string literal, including the `\xNN` escapes the
 /// watch page wraps its challenge in.
@@ -632,9 +684,12 @@ String? _decodeJsString(String source, int start) {
         out.write('\f');
       case 'u':
       case 'x':
-        final digits = escaped == 'u' ? 4 : 2;
+        final digits = escaped == 'u' ? _unicodeEscapeDigits : 2;
         if (i + digits > source.length) return null;
-        final code = int.tryParse(source.substring(i, i + digits), radix: 16);
+        final code = int.tryParse(
+          source.substring(i, i + digits),
+          radix: _hexRadix,
+        );
         if (code == null) return null;
         out.writeCharCode(code);
         i += digits;
@@ -644,5 +699,6 @@ String? _decodeJsString(String source, int start) {
         out.write(escaped);
     }
   }
+
   return null;
 }

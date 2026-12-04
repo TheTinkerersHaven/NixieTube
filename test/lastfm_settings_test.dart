@@ -6,13 +6,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-
-import 'fakes.dart';
-
-import 'package:material_ui/material_ui.dart';
 import 'package:m3e_core/m3e_core.dart';
-import 'package:provider/provider.dart';
-
+import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/artwork/artwork_store.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/player/player_controller.dart';
@@ -22,8 +17,13 @@ import 'package:nixietube/sys/mpris.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/screens/settings_screen.dart';
+import 'package:provider/provider.dart';
 
+import 'fakes.dart';
 import 'mock_dio.dart';
+
+/// Pixels the settings list scrolls per step while revealing a section.
+const double _scrollStepPx = 250;
 
 void main() {
   late Directory dir;
@@ -87,7 +87,7 @@ void main() {
           ChangeNotifierProvider.value(value: discord),
           ChangeNotifierProvider.value(value: lastfm),
         ],
-        child: MaterialApp(home: Scaffold(body: SettingsScreen())),
+        child: const MaterialApp(home: Scaffold(body: SettingsScreen())),
       ),
     );
     await openSettingsCategory(tester, 'Connections');
@@ -102,7 +102,7 @@ void main() {
   Future<void> reveal(WidgetTester tester, Finder finder) async {
     await tester.scrollUntilVisible(
       finder,
-      250,
+      _scrollStepPx,
       scrollable: find.byType(Scrollable).first,
     );
     await tester.pump();

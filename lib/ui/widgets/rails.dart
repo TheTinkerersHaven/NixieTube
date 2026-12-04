@@ -1,22 +1,29 @@
 // Rails: the header, the track grid and `ArtistBrowseRail` — titled
 // horizontal carousels with scroll arrows.
 
-import 'package:material_ui/material_ui.dart';
 import 'package:m3e_core/m3e_core.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/ui/a11y.dart';
+import 'package:nixietube/ui/theme.dart';
+import 'package:nixietube/ui/widgets/cards.dart';
 import 'package:silky_scroll/silky_scroll.dart';
-
-import '../../core/models/models.dart';
-import '../a11y.dart';
-import '../theme.dart';
-import 'cards.dart';
 
 /// Phone rail metrics: shared by the home card rails and the artist page
 /// rails so every phone rail lines up (one card width, one gap). Cards
 /// draw their art at the card's full inner width, so a cover fills its
 /// card and two covers sit this gap plus each card's 2dp padding apart.
 const double compactRailCardWidth = 160.0;
+
+/// Space between two cards of a rail; cards draw their art inside their
+/// own 2dp padding, so two covers end up this gap plus 4dp apart.
 const double compactRailGap = 8.0;
+
+/// Height a phone rail reserves for a card plus its two text lines.
 const double compactRailHeight = 206.0;
+
+/// Card width of a rail on the desktop layout, where a cover can be large.
+const double _desktopRailCardWidth = 208.0;
 
 /// Section header with title plus scroll-left/right buttons, mirroring
 /// the rail header. Each press transitions exactly one viewport
@@ -26,6 +33,8 @@ const double compactRailHeight = 206.0;
 /// own 48dp on a desk — and [trailing] is built for it, so a button can
 /// never make this section's heading taller than the one above or below.
 class RailHeader extends StatelessWidget {
+  /// Creates a rail heading. [step] is the fallback page width used
+  /// before the list has a viewport to measure.
   const RailHeader({
     super.key,
     required this.title,
@@ -35,13 +44,21 @@ class RailHeader extends StatelessWidget {
     this.showArrows = true,
   });
 
+  /// The heading's text.
   final String title;
+
+  /// The list controller the arrows and the title's scroll offset read.
   final ScrollController controller;
+
+  /// Page width used when the list has no viewport to measure yet.
   final double step;
 
   /// The controls on the right, built for the heading's height: size them
   /// to it instead of letting their own height set the row.
   final Widget Function(double height)? trailing;
+
+  /// Whether the scroll arrows are shown; off where the host scrolls the
+  /// list itself.
   final bool showArrows;
 
   void _scroll(BuildContext context, int direction) {
@@ -57,7 +74,6 @@ class RailHeader extends StatelessWidget {
       context,
       controller,
       target,
-      duration: const Duration(milliseconds: 300),
     );
   }
 
@@ -73,6 +89,7 @@ class RailHeader extends StatelessWidget {
     // hidden (a rail whose cards all fit), so those headings are not
     // shorter than the ones beside them.
     final height = compact ? sectionHeadingHeight(theme) : railHeadingHeight;
+
     return Padding(
       padding: const EdgeInsets.only(bottom: sectionHeaderGap),
       child: SizedBox(
@@ -108,6 +125,8 @@ class RailHeader extends StatelessWidget {
 /// Section header with a title and an optional "See all" action, used
 /// above the top-song list on artist pages.
 class SectionHeader extends StatelessWidget {
+  /// Creates a section heading; [onSeeAll] adds the "See all" button when
+  /// it is not null.
   const SectionHeader({
     super.key,
     required this.title,
@@ -115,7 +134,10 @@ class SectionHeader extends StatelessWidget {
     this.trailing,
   });
 
+  /// The section's text.
   final String title;
+
+  /// Called by the "See all" button; no button is drawn without it.
   final VoidCallback? onSeeAll;
 
   /// Optional control after [onSeeAll], at the row's right edge (the
@@ -125,6 +147,7 @@ class SectionHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final trailing = this.trailing;
+
     return Row(
       children: [
         Expanded(
@@ -149,6 +172,8 @@ class SectionHeader extends StatelessWidget {
 /// Horizontal rail of browsable items navigating to detail on tap.
 /// Artists render as circular cards when [circular] is set.
 class BrowseRail extends StatefulWidget {
+  /// Creates a rail of [items]; [controller] lets the host drive the
+  /// scroll instead of the rail owning one.
   const BrowseRail({
     super.key,
     required this.title,
@@ -160,10 +185,19 @@ class BrowseRail extends StatefulWidget {
     this.fillWidth = false,
   });
 
+  /// The rail's heading.
   final String title;
+
+  /// What the rail shows, in order.
   final List<BrowseItem> items;
+
+  /// Called with the item a card opens.
   final void Function(BrowseItem item) onOpen;
+
+  /// Draws each card with circular art, for artists.
   final bool circular;
+
+  /// The controller the rail scrolls, when the host owns it.
   final ScrollController? controller;
 
   /// The controls on the right of the heading, built for its height.
@@ -184,16 +218,11 @@ class _BrowseRailState extends State<BrowseRail> {
       widget.controller ?? (_owned ??= ScrollController());
 
   @override
-  void dispose() {
-    _owned?.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
     if (widget.items.isEmpty) return const SizedBox.shrink();
     if (!widget.fillWidth) {
       final compact = isCompactLayout(context);
+
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -209,8 +238,6 @@ class _BrowseRailState extends State<BrowseRail> {
               scrollSpeed: 1.5,
               silkyScrollDuration: const Duration(milliseconds: 700),
               animationCurve: Curves.easeOutQuart,
-              mouseWheelVerticalDeltaBehavior: MouseWheelVerticalDeltaBehavior
-                  .forwardToVerticalAncestorOrSelf,
               scrollDirection: Axis.horizontal,
               // Same page gutter and cover-to-cover gap as the fill-width
               // rails, so a rail lines up with the section title above it.
@@ -220,6 +247,7 @@ class _BrowseRailState extends State<BrowseRail> {
                   SizedBox(width: compact ? compactRailGap : 0),
               itemBuilder: (context, i) {
                 final item = widget.items[i];
+
                 return widget.circular
                     ? SimilarArtistCard(
                         item: item,
@@ -237,11 +265,12 @@ class _BrowseRailState extends State<BrowseRail> {
         ],
       );
     }
+
     // Fill-width mode: scale cards so a whole number fits edge to edge,
     // and drop the scroll arrows when everything already fits.
     return LayoutBuilder(
       builder: (context, c) {
-        final gap = compactRailGap;
+        const gap = compactRailGap;
         final compact = isCompactLayout(context);
         final count = (c.maxWidth / 220).round().clamp(3, 10);
         final cardW = compact
@@ -253,6 +282,7 @@ class _BrowseRailState extends State<BrowseRail> {
         final height = widget.circular
             ? (compact ? compactRailHeight : 210.0)
             : (compact ? compactRailHeight : 300.0);
+
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -270,11 +300,9 @@ class _BrowseRailState extends State<BrowseRail> {
                 scrollSpeed: 1.5,
                 silkyScrollDuration: const Duration(milliseconds: 700),
                 animationCurve: Curves.easeOutQuart,
-                mouseWheelVerticalDeltaBehavior: MouseWheelVerticalDeltaBehavior
-                    .forwardToVerticalAncestorOrSelf,
                 padding: EdgeInsets.zero,
                 itemCount: widget.items.length,
-                separatorBuilder: (_, _) => SizedBox(width: gap),
+                separatorBuilder: (_, _) => const SizedBox(width: gap),
                 itemBuilder: (context, i) {
                   final item = widget.items[i];
                   final card = widget.circular
@@ -287,6 +315,7 @@ class _BrowseRailState extends State<BrowseRail> {
                           onTap: () => widget.onOpen(item),
                           width: cardW,
                         );
+
                   return SizedBox(width: cardW, child: card);
                 },
               ),
@@ -297,11 +326,18 @@ class _BrowseRailState extends State<BrowseRail> {
       },
     );
   }
+
+  @override
+  void dispose() {
+    _owned?.dispose();
+    super.dispose();
+  }
 }
 
 /// Stateful horizontal card rail owning its scroll controller (safe
 /// under frequent rebuilds): titled header with arrows plus cards.
 class CardRail extends StatefulWidget {
+  /// Creates a rail of [itemCount] cards built by [itemBuilder].
   const CardRail({
     super.key,
     required this.title,
@@ -311,14 +347,19 @@ class CardRail extends StatefulWidget {
     required this.itemBuilder,
   });
 
+  /// The rail's heading.
   final String title;
 
   /// The controls on the right of the heading, built for its height.
   final Widget Function(double height)? trailing;
+
+  /// Height of the card row, the cards themselves included.
   final double height;
+
+  /// How many cards the rail holds.
   final int itemCount;
 
-  /// Builds one card. [width] is the rail's card width for the current
+  /// Builds one card. `width` is the rail's card width for the current
   /// layout; pass it to the card so its artwork scales with it.
   final Widget Function(BuildContext context, int index, double width)
   itemBuilder;
@@ -331,20 +372,15 @@ class _CardRailState extends State<CardRail> {
   final ScrollController _ctrl = ScrollController();
 
   @override
-  void dispose() {
-    _ctrl.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
     // Phones use the shared compact metrics — one card width, one gap and
     // one rail height — so every home rail reads like the artist page
     // rails. Desktop keeps the large cover cards.
     final compact = isCompactLayout(context);
-    final cardW = compact ? compactRailCardWidth : 208.0;
+    final cardW = compact ? compactRailCardWidth : _desktopRailCardWidth;
     final height = compact ? compactRailHeight : widget.height;
     final gap = compact ? compactRailGap : 0.0;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -362,8 +398,6 @@ class _CardRailState extends State<CardRail> {
             scrollSpeed: 1.5,
             silkyScrollDuration: const Duration(milliseconds: 700),
             animationCurve: Curves.easeOutQuart,
-            mouseWheelVerticalDeltaBehavior:
-                MouseWheelVerticalDeltaBehavior.forwardToVerticalAncestorOrSelf,
             separatorBuilder: (_, _) => SizedBox(width: gap),
             itemCount: widget.itemCount,
             itemBuilder: (context, i) => SizedBox(
@@ -375,6 +409,12 @@ class _CardRailState extends State<CardRail> {
       ],
     );
   }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
 }
 
 /// Titled section laying its rows out in columns of roughly
@@ -385,6 +425,8 @@ class _CardRailState extends State<CardRail> {
 /// zero, and falls back to a plain vertical list when the incoming
 /// width is unbounded.
 class TrackColumns extends StatefulWidget {
+  /// Creates the grid; [itemBuilder] is called once per row, index by
+  /// index, the way a column lays them out.
   const TrackColumns({
     super.key,
     required this.title,
@@ -394,8 +436,13 @@ class TrackColumns extends StatefulWidget {
     this.minColumnWidth = 460,
   });
 
+  /// The heading above the columns.
   final String title;
+
+  /// How many rows the grid holds.
   final int count;
+
+  /// Builds the row a column index names.
   final Widget Function(BuildContext context, int index) itemBuilder;
 
   /// Rows stacked in each column before the next column starts.
@@ -413,14 +460,9 @@ class _TrackColumnsState extends State<TrackColumns> {
   final ScrollController _ctrl = ScrollController();
 
   @override
-  void dispose() {
-    _ctrl.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
     if (widget.count == 0) return const SizedBox.shrink();
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -445,13 +487,12 @@ class _TrackColumnsState extends State<TrackColumns> {
             final colWidth =
                 (constraints.maxWidth - gap * (perScreen - 1)) / perScreen;
             final columns = (widget.count / widget.rowsPerColumn).ceil();
+
             return SilkySingleChildScrollView(
               controller: _ctrl,
               scrollSpeed: 1.5,
               silkyScrollDuration: const Duration(milliseconds: 700),
               animationCurve: Curves.easeOutQuart,
-              mouseWheelVerticalDeltaBehavior: MouseWheelVerticalDeltaBehavior
-                  .forwardToVerticalAncestorOrSelf,
               scrollDirection: Axis.horizontal,
               child: IntrinsicHeight(
                 child: Row(
@@ -484,13 +525,23 @@ class _TrackColumnsState extends State<TrackColumns> {
       ],
     );
   }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
 }
 
 /// Centered error message with a retry button.
 class ErrorBox extends StatelessWidget {
+  /// Creates the box; [onRetry] runs when the button is pressed.
   const ErrorBox({super.key, required this.message, required this.onRetry});
 
+  /// What went wrong, in the user's words.
   final String message;
+
+  /// Called by the retry button.
   final VoidCallback onRetry;
 
   @override
@@ -502,7 +553,6 @@ class ErrorBox extends StatelessWidget {
         // centred error in a full-page slot painted its text at the top of
         // the page instead of the middle of it.
         mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 420),

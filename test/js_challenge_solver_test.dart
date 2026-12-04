@@ -8,11 +8,23 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nixietube/core/innertube/js_challenge_solver.dart';
 
+/// Filler lines in [_artifact]: enough of them that the artifact is the
+/// bulk of a cold script, the way a published player is.
+const _artifactLineCount = 400;
+
+/// Longest the warm script may be. It carries no artifact, so anything near
+/// this size means the source was shipped twice.
+const _maxWarmScriptLength = 2048;
+
+/// `jsonEncode(null)` is these characters, and `null` is what the warm
+/// script holds where the cold one holds the source.
+const _jsonNullLength = 4;
+
 /// A stand-in for a published artifact, with the quotes and newlines a real
 /// one has, so the escaping is part of what is checked.
 final _artifact =
     'if (typeof globalThis.XMLHttpRequest === "undefined") {}\n'
-    '${'var a = "x";\n' * 400}'
+    '${'var a = "x";\n' * _artifactLineCount}'
     '_result.n = n;\n'
     '_result.sig = sig;';
 
@@ -40,7 +52,6 @@ void main() {
   test('a later solve for the same version carries no artifact', () {
     final warm = presolvedSolveScript(
       playerId: 'b485e332',
-      preprocessed: null,
       sigChallenges: _sig,
       nChallenges: _n,
     );
@@ -50,7 +61,7 @@ void main() {
     // Without the source the script reports a cold engine instead of
     // throwing, so the caller can pay for the compile once more.
     expect(warm, contains("return JSON.stringify({type: 'cold'})"));
-    expect(warm.length, lessThan(2048));
+    expect(warm.length, lessThan(_maxWarmScriptLength));
   });
 
   test('the long path carries the artifact once, and only the artifact', () {
@@ -65,7 +76,10 @@ void main() {
     );
 
     // Nothing but the source differs between the two shapes.
-    expect(cold.length - warm.length, jsonEncode(_artifact).length - 4);
+    expect(
+      cold.length - warm.length,
+      jsonEncode(_artifact).length - _jsonNullLength,
+    );
   });
 
   test('each player version is its own cache entry', () {

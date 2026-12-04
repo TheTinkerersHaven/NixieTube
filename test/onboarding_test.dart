@@ -5,12 +5,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-
-import 'fakes.dart';
-
 import 'package:material_ui/material_ui.dart';
-import 'package:provider/provider.dart';
-
 import 'package:nixietube/core/artwork/artwork_store.dart';
 import 'package:nixietube/core/innertube/auth_session.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
@@ -22,6 +17,9 @@ import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/screens/onboarding_screen.dart';
 import 'package:nixietube/ui/screens/settings_screen.dart';
+import 'package:provider/provider.dart';
+
+import 'fakes.dart';
 
 Future<AppState> _boot() async {
   final dir = Directory.systemTemp.createTempSync('nt-onboarding');
@@ -43,6 +41,7 @@ Future<AppState> _boot() async {
   // The session is read asynchronously at startup; the setup waits for
   // it before deciding.
   await state.loadAuth();
+
   return state;
 }
 
@@ -55,6 +54,11 @@ Future<void> _pump(WidgetTester tester, AppState state) async {
   );
   await tester.pump();
 }
+
+/// Scrolling the setup button into view: at most this many wheel-sized
+/// drags, stopping once its bottom clears the window by the margin.
+const _maxScrollTries = 20;
+const _foldMarginPx = 8;
 
 void main() {
   testWidgets('walks through the steps and finishes', (tester) async {
@@ -157,10 +161,12 @@ void main() {
     // The settings list is built eagerly but can still sit below the
     // fold: scroll the button into view before tapping it.
     final button = find.text('Run the setup again');
-    for (var i = 0; i < 20; i++) {
+    for (var i = 0; i < _maxScrollTries; i++) {
       if (button.evaluate().isNotEmpty) {
         final rect = tester.getRect(button);
-        if (rect.bottom < tester.view.physicalSize.height - 8) break;
+        if (rect.bottom < tester.view.physicalSize.height - _foldMarginPx) {
+          break;
+        }
       }
       await tester.drag(find.byType(Scrollable).first, const Offset(0, -400));
       await tester.pump();

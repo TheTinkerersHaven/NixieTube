@@ -7,16 +7,18 @@
 // eight hue buckets of its mark, reads the platform accent the system
 // already exposes for Material You, and turns the closest bucket on.
 //
-// Nothing here works on desktop (the channel is Android-only), and the
-// switch is a no-op on a phone without dynamic colour: the neutral icon
-// stays.
+// Nothing here works on desktop (the channel is Android-only, and the
+// switch returns before asking it there), and the switch is a no-op on a
+// phone without dynamic colour: the neutral icon stays.
 
 import 'dart:async';
 
 import 'package:flutter/painting.dart' show Color, HSVColor;
 import 'package:flutter/services.dart';
 
-import 'log.dart';
+import 'package:nixietube/sys/log.dart';
+import 'package:nixietube/sys/platform_features.dart'
+    show currentPlatform, supportsLauncherIconSwitch;
 
 const _log = TaggedLog('icon');
 
@@ -26,6 +28,9 @@ const _channel = MethodChannel('nixietube/app_icon');
 /// How many hue buckets the manifest declares, 45° apart.
 const appIconBuckets = 8;
 
+/// The hue circle the buckets are spaced around, in degrees.
+const _degreesInCircle = 360;
+
 /// The launcher entry for [bucket] (0…[appIconBuckets] - 1).
 String appIconAliasFor(int bucket) => 'IconHue$bucket';
 
@@ -33,8 +38,10 @@ String appIconAliasFor(int bucket) => 'IconHue$bucket';
 ///
 /// Buckets start at red and step 45°, so this is the same as rounding.
 int appIconBucketFor(double hue) {
-  final normalised = hue % 360;
-  return (normalised / (360 / appIconBuckets)).round() % appIconBuckets;
+  final normalised = hue % _degreesInCircle;
+
+  return (normalised / (_degreesInCircle / appIconBuckets)).round() %
+      appIconBuckets;
 }
 
 /// The alias last applied in this run, so a rebuild does not re-send it.
@@ -42,9 +49,12 @@ String? _applied;
 
 /// Shows the icon bucket closest to [accent] on the launcher.
 ///
-/// Best effort: a platform without the channel (desktop, tests) and a
-/// refused switch leave whatever icon the launcher already shows.
+/// Best effort: only Android has the channel, and a refused switch leaves
+/// whatever icon the launcher already shows. Another host is not asked
+/// at all — the theme rebuilds on every accent change, and each call
+/// there would only have come back as a missing plugin.
 Future<void> syncLauncherIcon(Color? accent) async {
+  if (!supportsLauncherIconSwitch(currentPlatform())) return;
   final alias = accent == null
       ? null
       : appIconAliasFor(appIconBucketFor(HSVColor.fromColor(accent).hue));
@@ -57,7 +67,7 @@ Future<void> syncLauncherIcon(Color? accent) async {
     _log.d('launcher icon $alias');
   } on MissingPluginException {
     // Not Android: the icon is whatever the platform builds ship.
-  } catch (error) {
+  } on Object catch (error) {
     _applied = previous;
     _log.d('launcher icon switch failed: $error');
   }

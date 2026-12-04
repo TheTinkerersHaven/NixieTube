@@ -8,6 +8,16 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:nixietube/sys/sys_config.dart';
 
+/// A cache size picked off the slider, and the step 700 snaps down to.
+const _pickedCacheMb = 2048;
+const _snappedCacheMb = 512;
+
+/// A trim and a download-ahead count picked off their sliders, and a
+/// count past the ceiling.
+const _pickedAttenuationDb = 12;
+const _pickedDownloadAhead = 7;
+const _pastMaxDownloadAhead = 99;
+
 void main() {
   late Directory dir;
   late SysConfig config;
@@ -25,16 +35,16 @@ void main() {
     });
 
     test('a picked step survives a reload', () {
-      config.audioCacheMb = 2048;
+      config.audioCacheMb = _pickedCacheMb;
 
       final reloaded = SysConfig(configPath: '${dir.path}/config.properties');
-      expect(reloaded.audioCacheMb, 2048);
+      expect(reloaded.audioCacheMb, _pickedCacheMb);
     });
 
     test('a value between steps snaps to the nearest one', () {
       config.set('audio.cacheMb', '700');
 
-      expect(config.audioCacheMb, 512);
+      expect(config.audioCacheMb, _snappedCacheMb);
     });
 
     test('junk falls back to the default', () {
@@ -51,10 +61,10 @@ void main() {
     });
 
     test('a picked step survives a reload', () {
-      config.audioAttenuationDb = 12;
+      config.audioAttenuationDb = _pickedAttenuationDb;
 
       final reloaded = SysConfig(configPath: '${dir.path}/config.properties');
-      expect(reloaded.audioAttenuationDb, 12);
+      expect(reloaded.audioAttenuationDb, _pickedAttenuationDb);
     });
 
     test('a value that is not a step reads as untouched', () {
@@ -80,17 +90,17 @@ void main() {
     });
 
     test('a picked count survives a reload', () {
-      config.audioDownloadAhead = 7;
+      config.audioDownloadAhead = _pickedDownloadAhead;
 
       final reloaded = SysConfig(configPath: '${dir.path}/config.properties');
-      expect(reloaded.audioDownloadAhead, 7);
+      expect(reloaded.audioDownloadAhead, _pickedDownloadAhead);
     });
 
     test('is held between one row and the slider ceiling', () {
       config.audioDownloadAhead = 0;
       expect(config.audioDownloadAhead, 1);
 
-      config.audioDownloadAhead = 99;
+      config.audioDownloadAhead = _pastMaxDownloadAhead;
       expect(config.audioDownloadAhead, maxAudioDownloadAhead);
 
       config.set('audio.downloadAhead', 'lots');

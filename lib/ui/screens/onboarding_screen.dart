@@ -5,15 +5,14 @@
 // It shows once, on the first start, and is skipped for good once the
 // user is through it (the flag lives in the app settings).
 
-import 'package:material_ui/material_ui.dart';
 import 'package:m3e_core/m3e_core.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:nixietube/sys/platform_features.dart';
+import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/theme.dart';
+import 'package:nixietube/ui/widgets/browser_login_dialog.dart';
+import 'package:nixietube/ui/widgets/lastfm_auth_actions.dart';
 import 'package:provider/provider.dart';
-
-import '../../sys/platform_features.dart';
-import '../app_state.dart';
-import '../theme.dart';
-import '../widgets/browser_login_dialog.dart';
-import '../widgets/lastfm_auth_actions.dart';
 
 /// The steps of the setup, in order.
 enum _Step { welcome, signIn, personalize }
@@ -29,6 +28,7 @@ const _seedColors = <(String, int)>[
 
 /// The first-run setup.
 class OnboardingScreen extends StatefulWidget {
+  /// Creates the flow, opening on its welcome step.
   const OnboardingScreen({super.key});
 
   @override
@@ -42,13 +42,6 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   /// The cookie pasted by hand, if any.
   final TextEditingController _cookie = TextEditingController();
 
-  @override
-  void dispose() {
-    _pageController.dispose();
-    _cookie.dispose();
-    super.dispose();
-  }
-
   void _goTo(_Step step) {
     setState(() => _step = step);
     final index = _Step.values.indexOf(step);
@@ -58,6 +51,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     if (reduced) {
       // A zero-length scroll animation is not allowed — jump instead.
       _pageController.jumpToPage(index);
+
       return;
     }
     _pageController.animateToPage(
@@ -78,7 +72,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     if (cookie == null || cookie.isEmpty || !mounted) return;
     try {
       await state.login(cookie);
-    } catch (_) {
+    } on Object catch (_) {
       // login() reports known failures via loginDetail.
     }
   }
@@ -92,6 +86,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     final loginDetail = context.select<AppState, String?>((s) => s.loginDetail);
     final last = _Step.values.length - 1;
     final index = _Step.values.indexOf(_step);
+
     return Scaffold(
       body: SafeArea(
         child: Center(
@@ -126,7 +121,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                   child: Row(
                     children: [
                       TextButton(
-                        onPressed: () => _finish(),
+                        onPressed: _finish,
                         child: const Text('Skip setup'),
                       ),
                       const Spacer(),
@@ -156,6 +151,13 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       ),
     );
   }
+
+  @override
+  void dispose() {
+    _pageController.dispose();
+    _cookie.dispose();
+    super.dispose();
+  }
 }
 
 /// Step one: what the app is.
@@ -167,6 +169,7 @@ class _WelcomeStep extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final text = Theme.of(context).textTheme;
+
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(32, 48, 32, 16),
       child: Column(
@@ -176,14 +179,16 @@ class _WelcomeStep extends StatelessWidget {
             'assets/icon/nixietube.png',
             width: 64,
             height: 64,
-            filterQuality: FilterQuality.medium,
           ),
           const SizedBox(height: 20),
           Text('Welcome to NixieTube', style: text.headlineSmall),
           const SizedBox(height: 12),
           Text(
-            'A YouTube Music client for your desktop, with the look and '
-            'feel of Material You.',
+            // The same first run welcomes a phone, which is not a desktop:
+            // naming the wrong host was the first thing a phone read.
+            'A YouTube Music client for your '
+            '${isMobilePlatform(currentPlatform()) ? 'phone' : 'desktop'}, '
+            'with the look and feel of Material You.',
             style: text.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
           ),
           const SizedBox(height: 28),
@@ -226,6 +231,7 @@ class _Point extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
+
     return Padding(
       padding: const EdgeInsets.only(bottom: 18),
       child: Row(
@@ -277,6 +283,7 @@ class _SignInStep extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final text = Theme.of(context).textTheme;
+
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(32, 48, 32, 16),
       child: Column(
@@ -286,7 +293,7 @@ class _SignInStep extends StatelessWidget {
           const SizedBox(height: 12),
           Text(
             'One sign-in covers everything. Your session is kept in the '
-            'system keyring, never in a plain-text file.',
+            "device's secure storage, never in a plain-text file.",
             style: text.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
           ),
           const SizedBox(height: 24),
@@ -320,8 +327,9 @@ class _SignInStep extends StatelessWidget {
               ),
               const SizedBox(height: 22),
             ] else ...[
-              // A phone has no embedded login window, so this is the whole
-              // flow: the cookie is copied out of a browser and pasted in.
+              // iOS has no embedded login window, so this is the whole
+              // flow there: the cookie is copied out of a browser and
+              // pasted in.
               Text(
                 'This build has no built-in login window. Open '
                 'music.youtube.com in a browser on a computer, sign in, and '
@@ -348,9 +356,9 @@ class _SignInStep extends StatelessWidget {
               child: const Text('Sign in with this cookie'),
             ),
           ],
-          if (loginDetail != null) ...[
+          if (loginDetail case final detail?) ...[
             const SizedBox(height: 12),
-            Text(loginDetail!, style: TextStyle(color: scheme.error)),
+            Text(detail, style: TextStyle(color: scheme.error)),
           ],
         ],
       ),
@@ -372,6 +380,7 @@ class _PersonalizeStep extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
     final systemAccent = config.themeSource == ThemeSource.system.name;
+
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(32, 48, 32, 16),
       child: Column(
@@ -481,6 +490,7 @@ class _LastFmRowState extends State<_LastFmRow> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -529,6 +539,7 @@ class _SeedDot extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+
     return Tooltip(
       message: name,
       child: InkWell(
@@ -569,6 +580,7 @@ class _Toggle extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
+
     return Padding(
       padding: const EdgeInsets.only(bottom: 14),
       child: Row(
@@ -577,7 +589,7 @@ class _Toggle extends StatelessWidget {
             // The whole row toggles, not just the switch.
             child: InkWell(
               onTap: () => onChanged(!value),
-              borderRadius: BorderRadius.circular(8),
+              borderRadius: const BorderRadius.all(Radius.circular(8)),
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 4),
                 child: Column(

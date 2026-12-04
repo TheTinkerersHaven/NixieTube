@@ -9,12 +9,36 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:nixietube/core/innertube/auth_session.dart';
 import 'package:nixietube/core/innertube/js_challenge_solver.dart';
 import 'package:nixietube/core/innertube/player_presolver.dart';
-import 'package:nixietube/core/models/audio_quality.dart';
 import 'package:nixietube/core/innertube/stream_resolver.dart';
+import 'package:nixietube/core/models/audio_quality.dart';
 
 import 'mock_dio.dart';
 
 const _visitorPage = '<script>"VISITOR_DATA":"visitor-1"</script>';
+
+// Fixture numbers: the fake player advertises a 201 s video, its signature
+// timestamp, and the bitrates (bps) its formats carry.
+const _videoLengthSec = 201;
+const _signatureTimestamp = 20774;
+const _lowBitrateBps = 48000;
+const _standardBitrateBps = 128000;
+const _mediumBitrateBps = 160000;
+const _nearHighBitrateBps = 192000;
+const _highBitrateBps = 256000;
+
+/// How far a video format sits above the audio one it accompanies.
+const _videoBitrateOverAudioBps = 100000;
+
+// Loudness fixtures, in dB (LUFS for the measured level) and the tolerance
+// a conversion is compared over.
+const _trackLoudnessDb = 2.29;
+const _formatLoudnessDb = -1.4;
+const _measuredLoudnessLufs = -11.71;
+const _loudnessTargetLufs = -14.0;
+const _loudnessTolerance = 1e-9;
+
+/// Lines of filler in the stand-in player script.
+const _artifactFillerLines = 400;
 
 String? _header(RequestOptions options, String name) {
   for (final entry in options.headers.entries) {
@@ -22,6 +46,7 @@ String? _header(RequestOptions options, String name) {
       return entry.value?.toString();
     }
   }
+
   return null;
 }
 
@@ -41,7 +66,7 @@ Map<String, dynamic> _okPlayer(String url, {int bitrate = 128000}) => {
       },
       {
         'mimeType': 'video/mp4; codecs="avc1"',
-        'bitrate': bitrate + 100000,
+        'bitrate': bitrate + _videoBitrateOverAudioBps,
         'url': 'https://example.com/video',
       },
     ],
@@ -90,10 +115,12 @@ Map<String, dynamic> _loudPlayer(
 Future<ResolvedStream?> _resolvePlayer(Map<String, dynamic> player) async {
   final dio = mockDio((options) async {
     if (options.method == 'GET') return (200, _visitorPage);
+
     return (200, jsonEncode(player));
   });
   final resolver = StreamResolver(dio: dio);
   addTearDown(resolver.close);
+
   return resolver.resolve('vid');
 }
 
@@ -101,50 +128,66 @@ void main() {
   group('loudness', () {
     test('the track value from audioConfig travels with the stream', () async {
       final stream = await _resolvePlayer(
-        _loudPlayer('https://example.com/a', trackLoudness: 2.29),
+        _loudPlayer('https://example.com/a', trackLoudness: _trackLoudnessDb),
       );
 
       expect(stream, isNotNull);
-      expect(stream!.loudnessDb, closeTo(2.29, 1e-9));
+      expect(
+        stream?.loudnessDb,
+        closeTo(_trackLoudnessDb, _loudnessTolerance),
+      );
     });
 
     test('a format that names its own loudness wins', () async {
       final stream = await _resolvePlayer(
         _loudPlayer(
           'https://example.com/b',
-          trackLoudness: 2.29,
-          formatLoudness: -1.4,
+          trackLoudness: _trackLoudnessDb,
+          formatLoudness: _formatLoudnessDb,
         ),
       );
 
-      expect(stream!.loudnessDb, closeTo(-1.4, 1e-9));
+      expect(
+        stream?.loudnessDb,
+        closeTo(_formatLoudnessDb, _loudnessTolerance),
+      );
     });
 
     test('an absolute level is measured against the target', () async {
       final stream = await _resolvePlayer(
         _loudPlayer(
           'https://example.com/c',
-          perceptualLoudness: -11.71,
-          target: -14,
+          perceptualLoudness: _measuredLoudnessLufs,
+          target: _loudnessTargetLufs,
         ),
       );
 
       // -11.71 LUFS sits 2.29 dB above a -14 LUFS reference.
-      expect(stream!.loudnessDb, closeTo(2.29, 1e-9));
+      expect(
+        stream?.loudnessDb,
+        closeTo(_trackLoudnessDb, _loudnessTolerance),
+      );
     });
 
     test('without a target the -14 LUFS reference stands in', () async {
       final stream = await _resolvePlayer(
-        _loudPlayer('https://example.com/d', perceptualLoudness: -11.71),
+        _loudPlayer(
+          'https://example.com/d',
+          perceptualLoudness: _measuredLoudnessLufs,
+        ),
       );
 
-      expect(stream!.loudnessDb, closeTo(2.29, 1e-9));
+      expect(
+        stream?.loudnessDb,
+        closeTo(_trackLoudnessDb, _loudnessTolerance),
+      );
     });
 
     test('a native client that says nothing leaves it unset', () async {
       final stream = await _resolvePlayer(_loudPlayer('https://example.com/e'));
 
-      expect(stream!.loudnessDb, isNull);
+      if (stream == null) fail('the player resolved no stream');
+      expect(stream.loudnessDb, isNull);
     });
   });
 
@@ -154,27 +197,46 @@ void main() {
 
     test('auto takes the highest bitrate', () {
       expect(
-        bestStreamFor([
-          stream(128000),
-          stream(256000),
-          stream(48000),
-        ], AudioQuality.auto)?.bitrate,
-        256000,
+        bestStreamFor(
+          [
+            stream(_standardBitrateBps),
+            stream(_highBitrateBps),
+            stream(_lowBitrateBps),
+          ],
+          AudioQuality.auto,
+        )?.bitrate,
+        _highBitrateBps,
       );
     });
 
     test('a ceiling takes the best stream under it', () {
-      final streams = [stream(128000), stream(160000), stream(256000)];
-      expect(bestStreamFor(streams, AudioQuality.balanced)?.bitrate, 160000);
-      expect(bestStreamFor(streams, AudioQuality.saver)?.bitrate, 128000);
-      expect(bestStreamFor(streams, AudioQuality.high)?.bitrate, 256000);
+      final streams = [
+        stream(_standardBitrateBps),
+        stream(_mediumBitrateBps),
+        stream(_highBitrateBps),
+      ];
+      expect(
+        bestStreamFor(streams, AudioQuality.balanced)?.bitrate,
+        _mediumBitrateBps,
+      );
+      expect(
+        bestStreamFor(streams, AudioQuality.saver)?.bitrate,
+        _standardBitrateBps,
+      );
+      expect(
+        bestStreamFor(streams, AudioQuality.high)?.bitrate,
+        _highBitrateBps,
+      );
     });
 
     test('everything above the ceiling falls back to the smallest', () {
       // A track that only offers a high-bitrate stream must still play:
       // the ceiling is a preference, not a filter.
-      final streams = [stream(256000), stream(192000)];
-      expect(bestStreamFor(streams, AudioQuality.saver)?.bitrate, 192000);
+      final streams = [stream(_highBitrateBps), stream(_nearHighBitrateBps)];
+      expect(
+        bestStreamFor(streams, AudioQuality.saver)?.bitrate,
+        _nearHighBitrateBps,
+      );
     });
 
     test('nothing to play is null', () {
@@ -187,17 +249,18 @@ void main() {
     final dio = mockDio((options) async {
       requests.add(options);
       if (options.method == 'GET') return (200, _visitorPage);
+
       return (200, jsonEncode(_okPlayer('https://example.com/visionos')));
     });
     final resolver = StreamResolver(dio: dio);
 
     final stream = await resolver.resolve('vid');
 
-    expect(stream, isNotNull);
-    expect(stream!.url, 'https://example.com/visionos');
-    expect(stream.bitrate, 128000);
+    if (stream == null) fail('no stream resolved');
+    expect(stream.url, 'https://example.com/visionos');
+    expect(stream.bitrate, _standardBitrateBps);
     expect(stream.codec, 'opus');
-    expect(stream.durationSec, 201);
+    expect(stream.durationSec, _videoLengthSec);
 
     final player = requests.singleWhere(
       (r) => r.method == 'POST' && r.uri.host == 'music.youtube.com',
@@ -215,7 +278,7 @@ void main() {
       (context['client'] as Map<String, dynamic>)['clientName'],
       'VISIONOS',
     );
-    expect((context['user'] as Map<String, dynamic>), isEmpty);
+    expect(context['user'] as Map<String, dynamic>, isEmpty);
 
     resolver.close();
   });
@@ -223,16 +286,17 @@ void main() {
   test('HLS manifest is usable as a direct resolved stream', () async {
     final dio = mockDio((options) async {
       if (options.method == 'GET') return (200, _visitorPage);
+
       return (200, jsonEncode(_hlsPlayer('https://example.com/manifest.m3u8')));
     });
     final resolver = StreamResolver(dio: dio);
 
     final stream = await resolver.resolve('vid');
 
-    expect(stream, isNotNull);
-    expect(stream!.url, 'https://example.com/manifest.m3u8');
+    if (stream == null) fail('no stream resolved');
+    expect(stream.url, 'https://example.com/manifest.m3u8');
     expect(stream.codec, 'hls');
-    expect(stream.durationSec, 201);
+    expect(stream.durationSec, _videoLengthSec);
 
     resolver.close();
   });
@@ -251,6 +315,7 @@ void main() {
         if (body['context']['client']['clientVersion'] == '1.65.10') {
           return (200, jsonEncode(_okPlayer('https://example.com/android-vr')));
         }
+
         return (200, jsonEncode(_status('UNPLAYABLE')));
       });
       final resolver = StreamResolver(dio: dio);
@@ -258,7 +323,7 @@ void main() {
       final stream = await resolver.resolve('vid');
 
       expect(stream, isNotNull);
-      expect(stream!.url, 'https://example.com/android-vr');
+      expect(stream?.url, 'https://example.com/android-vr');
       final player = requests.singleWhere(
         (r) =>
             r.method == 'POST' &&
@@ -287,6 +352,7 @@ void main() {
           if (options.uri.path == '/s/player/test/base.js') {
             return (200, 'signatureTimestamp:20774');
           }
+
           return (200, _visitorPage);
         }
         final body = _body(options);
@@ -297,6 +363,7 @@ void main() {
             jsonEncode(_okPlayer('https://example.com/authenticated')),
           );
         }
+
         return (200, jsonEncode(_status('LOGIN_REQUIRED')));
       });
       final resolver = StreamResolver(
@@ -310,7 +377,7 @@ void main() {
       final stream = await resolver.resolve('vid');
 
       expect(stream, isNotNull);
-      expect(stream!.url, 'https://example.com/authenticated');
+      expect(stream?.url, 'https://example.com/authenticated');
       final webRemix = requests.singleWhere(
         (r) =>
             r.method == 'POST' &&
@@ -325,7 +392,7 @@ void main() {
         _body(
           webRemix,
         )['playbackContext']['contentPlaybackContext']['signatureTimestamp'],
-        20774,
+        _signatureTimestamp,
       );
 
       resolver.close();
@@ -342,6 +409,7 @@ void main() {
           if (options.uri.path == '/watch') {
             return (200, '<script>"signatureTimestamp":20774</script>');
           }
+
           return (200, _visitorPage);
         }
         final client = _body(options)['context']['client'] as Map;
@@ -368,6 +436,7 @@ void main() {
         if (client['clientName'] == 'ANDROID_VR') {
           return (200, jsonEncode(_okPlayer('https://example.com/vr-direct')));
         }
+
         return (200, jsonEncode(_status('LOGIN_REQUIRED')));
       });
       final resolver = StreamResolver(
@@ -381,7 +450,7 @@ void main() {
       final stream = await resolver.resolve('vid');
 
       expect(stream, isNotNull);
-      expect(stream!.url, 'https://example.com/vr-direct');
+      expect(stream?.url, 'https://example.com/vr-direct');
       final vr = requests.singleWhere(
         (r) =>
             r.method == 'POST' &&
@@ -412,6 +481,7 @@ void main() {
       if (client['clientName'] == 'VISIONOS') {
         return (200, jsonEncode(_okPlayer('https://example.com/visionos')));
       }
+
       return (200, jsonEncode(_okPlayer('https://example.com/other')));
     });
     final resolver = StreamResolver(
@@ -424,7 +494,8 @@ void main() {
 
     final stream = await resolver.resolve('vid');
 
-    expect(stream!.url, 'https://example.com/visionos');
+    if (stream == null) fail('no stream resolved');
+    expect(stream.url, 'https://example.com/visionos');
     expect(stream.rangeLimited, isFalse);
     final player = requests.singleWhere((r) => r.method == 'POST');
     expect(_header(player, 'cookie'), isNull);
@@ -454,6 +525,7 @@ void main() {
         if (options.uri.path == '/s/player/test/base.js') {
           return (200, 'var player = 1;');
         }
+
         return (200, _visitorPage);
       }
       final client = _body(options)['context']['client'] as Map;
@@ -475,6 +547,7 @@ void main() {
           }),
         );
       }
+
       return (200, jsonEncode(_status('LOGIN_REQUIRED')));
     });
     final solver = _FakeChallengeSolver({
@@ -492,8 +565,8 @@ void main() {
 
     final stream = await resolver.resolve('vid');
 
-    expect(stream, isNotNull);
-    expect(stream!.bitrate, 160000);
+    if (stream == null) fail('no stream resolved');
+    expect(stream.bitrate, _mediumBitrateBps);
     final url = Uri.parse(stream.url);
     expect(url.queryParameters['sig'], 'solved-signature');
     expect(url.queryParameters['n'], 'solved-n');
@@ -552,6 +625,7 @@ void main() {
           }),
         );
       }
+
       return (200, jsonEncode(_status('LOGIN_REQUIRED')));
     });
     final artifactRequests = <Uri>[];
@@ -559,6 +633,7 @@ void main() {
       dir: playerCache.path,
       dio: mockDio((options) async {
         artifactRequests.add(options.uri);
+
         return (200, _artifact);
       }),
     );
@@ -578,8 +653,8 @@ void main() {
 
     final stream = await resolver.resolve('vid');
 
-    expect(stream, isNotNull);
-    final url = Uri.parse(stream!.url);
+    if (stream == null) fail('no stream resolved');
+    final url = Uri.parse(stream.url);
     expect(url.queryParameters['sig'], 'solved-signature');
     expect(url.queryParameters['n'], 'solved-n');
     // The solver ran on the published artifact: the 2.6 MB player script
@@ -617,6 +692,7 @@ void main() {
       if (client['clientName'] == 'WEB_REMIX') {
         return (200, jsonEncode(_okPlayer('https://example.com/plain-url')));
       }
+
       return (200, jsonEncode(_status('LOGIN_REQUIRED')));
     });
     final resolver = StreamResolver(
@@ -634,7 +710,7 @@ void main() {
 
     final stream = await resolver.resolve('vid');
 
-    expect(stream!.url, 'https://example.com/plain-url');
+    expect(stream?.url, 'https://example.com/plain-url');
     expect(
       requests.where(
         (r) =>
@@ -658,6 +734,7 @@ void main() {
           if (options.uri.path == '/watch') {
             return (200, '<script>"signatureTimestamp":20774</script>');
           }
+
           return (200, _visitorPage);
         }
         final body = _body(options);
@@ -665,6 +742,7 @@ void main() {
         if (client['clientName'] == 'TVHTML5') {
           return (200, jsonEncode(_okPlayer('https://example.com/tv-html5')));
         }
+
         return (200, jsonEncode(_status('LOGIN_REQUIRED')));
       });
       final resolver = StreamResolver(
@@ -678,7 +756,7 @@ void main() {
       final stream = await resolver.resolve('vid');
 
       expect(stream, isNotNull);
-      expect(stream!.url, 'https://example.com/tv-html5');
+      expect(stream?.url, 'https://example.com/tv-html5');
       final tvPlayer = requests.singleWhere(
         (r) =>
             r.method == 'POST' &&
@@ -704,6 +782,7 @@ void main() {
       if (options.method == 'POST' && options.uri.host == 'music.youtube.com') {
         return (200, jsonEncode(_status('LOGIN_REQUIRED')));
       }
+
       return (200, '');
     });
     final resolver = StreamResolver(dio: dio);
@@ -726,6 +805,7 @@ void main() {
             options.uri.host == 'music.youtube.com') {
           return (200, jsonEncode(_status('AGE_VERIFICATION_REQUIRED')));
         }
+
         return (200, '');
       });
       final resolver = StreamResolver(dio: dio);
@@ -743,6 +823,7 @@ void main() {
     final dio = mockDio((options) async {
       requests.add(options);
       if (options.method == 'GET') return (200, _visitorPage);
+
       return (200, jsonEncode(_status('UNPLAYABLE')));
     });
     final resolver = StreamResolver(dio: dio);
@@ -757,6 +838,7 @@ void main() {
   test('a track unplayable for both clients resolves to null', () async {
     final dio = mockDio((options) async {
       if (options.method == 'GET') return (200, _visitorPage);
+
       return (200, jsonEncode(_status('LOGIN_REQUIRED')));
     });
     final resolver = StreamResolver(dio: dio);
@@ -775,7 +857,7 @@ const _visionosUserAgent =
 /// pass the artifact check.
 final _artifact =
     'if (typeof globalThis.XMLHttpRequest === "undefined") {}\n'
-    '${'var a = 1;\n' * 400}'
+    '${'var a = 1;\n' * _artifactFillerLines}'
     '_result.n = n;\n'
     '_result.sig = sig;\n';
 
@@ -806,6 +888,7 @@ class _FakeChallengeSolver implements ChallengeSolver {
     this.preprocessedPlayer = preprocessedPlayer;
     this.sigChallenges = sigChallenges;
     this.nChallenges = nChallenges;
+
     return answers;
   }
 }

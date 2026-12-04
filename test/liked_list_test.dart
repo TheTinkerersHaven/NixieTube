@@ -8,9 +8,6 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-
-import 'fakes.dart';
-
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/artwork/artwork_store.dart';
 import 'package:nixietube/core/innertube/account_library.dart';
@@ -24,6 +21,31 @@ import 'package:nixietube/ui/screens/library_screen.dart';
 import 'package:nixietube/ui/theme.dart' show sectionHeaderGap;
 import 'package:nixietube/ui/widgets/cards.dart';
 import 'package:provider/provider.dart';
+
+import 'fakes.dart';
+
+/// Songs the liked playlist's own header counts, more than its shelf renders.
+const _librarySongCount = 524;
+
+/// Songs the stub library serves when the test needs the personal block, and
+/// when it needs more pages than that.
+const _shortLibrarySongs = 6;
+const _pagedLibrarySongs = 9;
+
+/// A line's height, which the note under a title stays within.
+const _rowTolerancePx = 24;
+
+/// Slack allowed for a half-pixel of layout rounding.
+const _halfPixelSlack = 0.5;
+
+/// A title line, measured against the height of a button row.
+const _buttonRowHeight = 48;
+
+/// Slack allowed when comparing section gaps against the shared one.
+const _gapTolerancePx = 4;
+
+/// Cards the skeleton fills the phone grid with: three rows of three.
+const _gridCardCount = 9;
 
 /// A tube that never reaches the network.
 class _QuietTube extends InnerTube {
@@ -108,6 +130,7 @@ class _DiscoverTube extends _QuietTube {
   @override
   Future<List<Track>> upNext(String videoId, {String? playlistId}) async {
     radioCalls.add(videoId);
+
     return [Track(videoId: 'radio-$videoId', title: 'Radio $videoId')];
   }
 }
@@ -121,12 +144,14 @@ class _GatedLibrary extends _ShortLibrary {
   @override
   Future<List<AccountPlaylist>> playlists() async {
     await playlistsGate.future;
+
     return const [];
   }
 
   @override
   Future<List<BrowseItem>> subscriptions({int max = 50}) async {
     await artistsGate.future;
+
     return const [];
   }
 
@@ -164,6 +189,7 @@ Future<AppState> _boot(
   } else {
     unawaited(state.loadLibrary());
   }
+
   return state;
 }
 
@@ -224,12 +250,12 @@ void main() {
     expect(liked.art, 'https://x/cover-576.png');
 
     // The entry can carry a collage of the first songs...
-    final withCollage = AccountPlaylist(
+    const withCollage = AccountPlaylist(
       id: '__liked',
       title: 'Liked songs',
       itemCount: 4,
       art: 'https://x/cover-576.png',
-      arts: const ['https://x/a.png', 'https://x/b.png'],
+      arts: ['https://x/a.png', 'https://x/b.png'],
     );
     // ...but opening it hands the view no collage sources, so it paints
     // the playlist's own cover instead of a 2x2 mosaic.
@@ -237,11 +263,11 @@ void main() {
     expect(playlistViewArts(withCollage), isEmpty);
 
     // Other playlists keep their mosaic.
-    final playlist = AccountPlaylist(
+    const playlist = AccountPlaylist(
       id: 'PL1',
       title: 'Mix',
       itemCount: 4,
-      arts: const ['https://x/a.png', 'https://x/b.png'],
+      arts: ['https://x/a.png', 'https://x/b.png'],
     );
     expect(playlistViewArts(playlist), playlist.arts);
   });
@@ -254,7 +280,7 @@ void main() {
     // entry; opening it says how many of the playlist's songs loaded.
     final liked = state.playlists.firstWhere((p) => p.id == '__liked');
     // The playlist's own count, the way YouTube Music reports it.
-    expect(liked.itemCount, 524);
+    expect(liked.itemCount, _librarySongCount);
     await state.openPlaylist(liked);
     await tester.pumpWidget(
       ChangeNotifierProvider.value(
@@ -294,7 +320,7 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     // Six songs so the personal block (quick picks + liked column)
     // shows.
-    final state = await _boot(_ShortLibrary(songs: 6));
+    final state = await _boot(_ShortLibrary(songs: _shortLibrarySongs));
     await tester.pumpWidget(
       ChangeNotifierProvider.value(
         value: state,
@@ -307,7 +333,7 @@ void main() {
     final note = tester.getTopLeft(find.text('6 of 524 songs loaded'));
     // Same row, right of the title.
     expect(note.dx, greaterThan(title.dx));
-    expect(note.dy, closeTo(title.dy, 24));
+    expect(note.dy, closeTo(title.dy, _rowTolerancePx));
   });
 
   testWidgets('the quick picks and liked songs titles share a line', (
@@ -318,7 +344,7 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     // Six songs so the personal block (quick picks + liked column)
     // shows.
-    final state = await _boot(_ShortLibrary(songs: 6));
+    final state = await _boot(_ShortLibrary(songs: _shortLibrarySongs));
     await tester.pumpWidget(
       ChangeNotifierProvider.value(
         value: state,
@@ -345,7 +371,10 @@ void main() {
     tester.view.physicalSize = const Size(400, 800);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
-    final state = await _boot(_ShortLibrary(songs: 9), feed: _DiscoverTube());
+    final state = await _boot(
+      _ShortLibrary(songs: _pagedLibrarySongs),
+      feed: _DiscoverTube(),
+    );
     await tester.pumpWidget(
       ChangeNotifierProvider.value(
         value: state,
@@ -368,9 +397,9 @@ void main() {
         .height;
 
     final quick = headingBox('Quick picks');
-    expect(headingBox('Discover'), closeTo(quick, 0.5));
+    expect(headingBox('Discover'), closeTo(quick, _halfPixelSlack));
     // ...and that box is a line of title, not a 48dp button row.
-    expect(quick, lessThan(48));
+    expect(quick, lessThan(_buttonRowHeight));
 
     // The first tile and the first Discover card both start the same
     // distance under their own heading.
@@ -380,7 +409,7 @@ void main() {
     final discoverGap =
         tester.getTopLeft(find.byType(TrackRailCard).first).dy -
         tester.getBottomLeft(find.text('Discover')).dy;
-    expect(discoverGap, closeTo(quickGap, 0.5));
+    expect(discoverGap, closeTo(quickGap, _halfPixelSlack));
   });
 
   testWidgets('phone quick picks sit under the title and keep the last row', (
@@ -389,7 +418,7 @@ void main() {
     tester.view.physicalSize = const Size(400, 800);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(() => tester.view.resetPhysicalSize);
-    final state = await _boot(_ShortLibrary(songs: 9));
+    final state = await _boot(_ShortLibrary(songs: _pagedLibrarySongs));
     // Pins count toward the slots and the row count too.
     state.togglePin(ShelfItem.song(state.liked.first));
     await tester.pumpWidget(
@@ -404,7 +433,7 @@ void main() {
     final grid = tester.getRect(find.byType(GridView));
     // The grid follows the heading by the shared section gap, the same
     // one every rail leaves, not after a taller block.
-    expect(grid.top - title.bottom, closeTo(sectionHeaderGap, 4));
+    expect(grid.top - title.bottom, closeTo(sectionHeaderGap, _gapTolerancePx));
 
     // Every rendered card is inside the grid box: the last row is not
     // clipped by the grid's fixed height.
@@ -412,10 +441,10 @@ void main() {
     expect(cards, findsWidgets);
     for (var i = 0; i < cards.evaluate().length; i++) {
       final card = tester.getRect(cards.at(i));
-      expect(card.bottom, lessThanOrEqualTo(grid.bottom + 0.5));
+      expect(card.bottom, lessThanOrEqualTo(grid.bottom + _halfPixelSlack));
     }
     // The skeleton fills the phone grid: three rows of three.
-    expect(cards, findsNWidgets(9));
+    expect(cards, findsNWidgets(_gridCardCount));
     final first = tester.widget<QuickPickCard>(cards.first);
     expect(first.padding, EdgeInsets.zero);
     expect(first.borderRadius.topLeft, const Radius.circular(20));

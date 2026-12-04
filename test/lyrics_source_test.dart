@@ -19,12 +19,18 @@ const _track = Track(
   durationSec: 200,
 );
 
+/// How long each fixture word lasts, in milliseconds.
+const _wordDurationMs = 400;
+
+/// Where the duet's second line ends its word, in milliseconds.
+const _secondWordEndMs = 1400;
+
 /// A word-synced answer: the best a provider can send.
 List<LyricLine> _lines(String text) => [
   LyricLine(
     timeMs: 0,
     text: text,
-    words: [LyricWord(startMs: 0, endMs: 400, text: text)],
+    words: [LyricWord(startMs: 0, endMs: _wordDurationMs, text: text)],
   ),
 ];
 
@@ -33,13 +39,13 @@ List<LyricLine> _duet(String text) => [
   LyricLine(
     timeMs: 0,
     text: text,
-    words: [LyricWord(startMs: 0, endMs: 400, text: text)],
+    words: [LyricWord(startMs: 0, endMs: _wordDurationMs, text: text)],
     singer: 'v1',
   ),
   LyricLine(
     timeMs: 1000,
     text: '$text again',
-    words: [LyricWord(startMs: 1000, endMs: 1400, text: text)],
+    words: [LyricWord(startMs: 1000, endMs: _secondWordEndMs, text: text)],
     singer: 'v2',
   ),
 ];
@@ -78,19 +84,21 @@ void main() {
     var lrclibCalls = 0;
     var ytmCalls = 0;
     final state = await bootAppState(
-      tester,
       tube: FakeTube(),
       lrclibLyrics: (track) async {
         lrclibCalls++;
+
         return (lines: _lines('lrc line'), album: null);
       },
       ytmLyrics: (track) async {
         ytmCalls++;
+
         return _lines('ytm line');
       },
       lyricFetchers: {
         LyricsSource.unison: (track) async {
           unisonCalls++;
+
           return const <LyricLine>[];
         },
       },
@@ -120,7 +128,6 @@ void main() {
   testWidgets('word-by-word wins over a timed line above it', (tester) async {
     var ytmCalls = 0;
     final state = await bootAppState(
-      tester,
       tube: FakeTube(),
       // LRCLIB comes first in the list but only has lines; Better Lyrics
       // sits below it and can be sung.
@@ -128,6 +135,7 @@ void main() {
           (lines: _timedLines('timed line'), album: null),
       ytmLyrics: (track) async {
         ytmCalls++;
+
         return _plainLines('ytm text');
       },
       lyricFetchers: {
@@ -159,7 +167,6 @@ void main() {
     tester,
   ) async {
     final state = await bootAppState(
-      tester,
       tube: FakeTube(),
       lrclibLyrics: (track) async =>
           (lines: _plainLines('plain text'), album: null),
@@ -179,15 +186,16 @@ void main() {
     var betterCalls = 0;
     var lrclibCalls = 0;
     final state = await bootAppState(
-      tester,
       tube: FakeTube(),
       lrclibLyrics: (track) async {
         lrclibCalls++;
+
         return (lines: _duet('lower words'), album: null);
       },
       lyricFetchers: {
         LyricsSource.betterLyrics: (track) async {
           betterCalls++;
+
           return _duet('upper words');
         },
       },
@@ -212,10 +220,10 @@ void main() {
   ) async {
     var lrclibCalls = 0;
     final state = await bootAppState(
-      tester,
       tube: FakeTube(),
       lrclibLyrics: (track) async {
         lrclibCalls++;
+
         return (lines: _duet('two voices'), album: null);
       },
       lyricFetchers: {
@@ -238,7 +246,6 @@ void main() {
 
   testWidgets('voices do not outrank the words themselves', (tester) async {
     final state = await bootAppState(
-      tester,
       tube: FakeTube(),
       lrclibLyrics: (track) async =>
           (lines: _duetTimedLines('two voices, no words'), album: null),
@@ -262,7 +269,6 @@ void main() {
     tester,
   ) async {
     final state = await bootAppState(
-      tester,
       tube: FakeTube(),
       lrclibLyrics: (track) async =>
           (lines: _timedLines('timed line'), album: null),
@@ -284,7 +290,6 @@ void main() {
 
   testWidgets('a provider that fails is skipped, not fatal', (tester) async {
     final state = await bootAppState(
-      tester,
       tube: FakeTube(),
       lrclibLyrics: (track) async => (lines: _lines('lrc line'), album: null),
       lyricFetchers: {
@@ -304,12 +309,12 @@ void main() {
   testWidgets('a reorder shows on the track already playing', (tester) async {
     var betterCalls = 0;
     final state = await bootAppState(
-      tester,
       tube: FakeTube(),
       lrclibLyrics: (track) async => (lines: _lines('lrc line'), album: null),
       lyricFetchers: {
         LyricsSource.betterLyrics: (track) async {
           betterCalls++;
+
           return _lines('better line');
         },
       },
@@ -333,7 +338,6 @@ void main() {
 
   testWidgets('switching every provider off empties the tab', (tester) async {
     final state = await bootAppState(
-      tester,
       tube: FakeTube(),
       lrclibLyrics: (track) async => (lines: _lines('lrc line'), album: null),
       ytmLyrics: (track) async => _lines('ytm line'),
@@ -356,7 +360,6 @@ void main() {
     tester,
   ) async {
     final state = await bootAppState(
-      tester,
       tube: FakeTube(),
       lrclibLyrics: (track) async => (lines: const <LyricLine>[], album: null),
       ytmLyrics: (track) async => const <LyricLine>[],
@@ -376,10 +379,10 @@ void main() {
   ) async {
     var lrclibCalls = 0;
     final state = await bootAppState(
-      tester,
       tube: FakeTube(),
       lrclibLyrics: (track) async {
         lrclibCalls++;
+
         return (lines: _lines('lrc line'), album: null);
       },
     );

@@ -5,18 +5,19 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/theme.dart';
+import 'package:nixietube/ui/widgets/album_panel_desktop.dart';
+import 'package:nixietube/ui/widgets/album_panel_mobile.dart';
+import 'package:nixietube/ui/widgets/artwork_image.dart';
 import 'package:provider/provider.dart';
-
-import '../../core/models/models.dart';
-import '../app_state.dart';
-import '../theme.dart';
-import 'artwork_image.dart';
-import 'album_panel_desktop.dart';
-import 'album_panel_mobile.dart';
 
 /// Album-style header reused for albums, playlists and the open library
 /// playlist: art column + owner row with creator avatar.
 class AlbumPlaylistView extends StatefulWidget {
+  /// Creates the panel: a header built from the text, [art] and [owner], above
+  /// the list of [tracks].
   const AlbumPlaylistView({
     super.key,
     required this.title,
@@ -36,26 +37,44 @@ class AlbumPlaylistView extends StatefulWidget {
     this.showViews = false,
   });
 
+  /// The album's or playlist's name, in the header's largest text.
   final String title;
+
+  /// The desktop header's line under the credit — kind, artist and year for an
+  /// album, a song count for a saved playlist; an empty string leaves it out.
   final String subtitle;
+
+  /// The prose below the counts, usually the album's or the playlist's own
+  /// description; an empty string leaves it out, and the desktop clips a long
+  /// one.
   final String description;
+
+  /// The cover's URL; null lets the first track's artwork stand in for it.
   final String? art;
 
   /// Collage sources; more than one renders a 2x2 grid
   /// `PlaylistArt`, a single entry falls back to [art].
   final List<String> arts;
 
-  /// Creator credit; see [_OwnerRow] for avatar/click rules.
+  /// Creator credit; see [OwnerRow] for avatar/click rules.
   final ArtistRef? owner;
 
   /// Avatar fallback when the owner has no channel (e.g. own account).
   final String? ownerAvatarUrl;
+
+  /// The tracks the panel lists, in the order the backend sent them; the sort
+  /// menu reorders a copy of it.
   final List<Track> tracks;
+
+  /// Whether each row shows its place in the list.
   final bool numbered;
 
   /// True on album pages: the mobile header labels the card "Album"
   /// and the track rows drop the repeated cover and album name.
   final bool isAlbum;
+
+  /// The gap the desktop list leaves above itself, so its sort bar clears a
+  /// header floating over the page.
   final double topPadding;
 
   /// Show a spinner when [tracks] is empty and still loading.
@@ -74,6 +93,9 @@ class AlbumPlaylistView extends StatefulWidget {
   State<AlbumPlaylistView> createState() => _AlbumPlaylistViewState();
 }
 
+/// Covers the header tiles into its mosaic; fewer fall back to one art.
+const _mosaicCovers = 4;
+
 class _AlbumPlaylistViewState extends State<AlbumPlaylistView> {
   int _sort = 0;
   String? _lastArtUrl;
@@ -85,9 +107,34 @@ class _AlbumPlaylistViewState extends State<AlbumPlaylistView> {
   List<Track>? _cachedSource;
   List<Track>? _cachedSorted;
 
+  /// Walked covers, memoised on the list instance: the scan behind it
+  /// touches every track and its thumbnail list, and it ran on every
+  /// rebuild — opening a few thousand-track playlist paid it three or four
+  /// times before anything painted.
+  List<Track>? _cachedCoversFor;
+  List<String>? _cachedCovers;
+
+  List<String> get _trackCovers {
+    final cached = _cachedCovers;
+    if (cached != null && identical(_cachedCoversFor, widget.tracks)) {
+      return cached;
+    }
+    _cachedCoversFor = widget.tracks;
+
+    return _cachedCovers = widget.tracks
+        .map((t) => t.displayArtwork)
+        .whereType<String>()
+        .where((u) => u.isNotEmpty)
+        .toSet()
+        .toList();
+  }
+
   List<Track> get _sorted {
-    if (_cachedSort == _sort && identical(_cachedSource, widget.tracks)) {
-      return _cachedSorted!;
+    final cached = _cachedSorted;
+    if (cached != null &&
+        _cachedSort == _sort &&
+        identical(_cachedSource, widget.tracks)) {
+      return cached;
     }
     _cachedSort = _sort;
     _cachedSource = widget.tracks;
@@ -101,6 +148,7 @@ class _AlbumPlaylistViewState extends State<AlbumPlaylistView> {
         // Longest first, mirroring the reference client.
         tracks.sort((a, b) => b.durationSec.compareTo(a.durationSec));
     }
+
     return _cachedSorted = tracks;
   }
 
@@ -109,12 +157,7 @@ class _AlbumPlaylistViewState extends State<AlbumPlaylistView> {
     super.didChangeDependencies();
     final state = context.read<AppState>();
     // Trigger palette computation when the artwork URL changes.
-    final trackCovers = widget.tracks
-        .map((t) => t.displayArtwork)
-        .whereType<String>()
-        .where((u) => u.isNotEmpty)
-        .toSet()
-        .toList();
+    final trackCovers = _trackCovers;
     final artUrl =
         widget.art ?? (trackCovers.isNotEmpty ? trackCovers.first : null);
     if (artUrl != _lastArtUrl) {
@@ -127,18 +170,13 @@ class _AlbumPlaylistViewState extends State<AlbumPlaylistView> {
   Widget build(BuildContext context) {
     final tracks = _sorted;
 
-    final trackCovers = widget.tracks
-        .map((t) => t.displayArtwork)
-        .whereType<String>()
-        .where((u) => u.isNotEmpty)
-        .toSet()
-        .toList();
+    final trackCovers = _trackCovers;
     final effectiveArt =
         widget.art ?? (trackCovers.isNotEmpty ? trackCovers.first : null);
     final effectiveArts = widget.arts.isNotEmpty
         ? widget.arts
-        : (widget.art == null && trackCovers.length >= 4
-              ? trackCovers.take(4).toList()
+        : (widget.art == null && trackCovers.length >= _mosaicCovers
+              ? trackCovers.take(_mosaicCovers).toList()
               : const <String>[]);
 
     final compact = isCompactLayout(context);
@@ -185,9 +223,44 @@ class _AlbumPlaylistViewState extends State<AlbumPlaylistView> {
   }
 }
 
+/// Queues a whole album or playlist behind what is already playing, and
+/// says so.
+///
+/// The action changes nothing on the page — no row gains a state, no
+/// counter moves — so the snackbar is the only evidence the press
+/// landed. Starting from an empty queue is the exception: the player
+/// fills in with the record, which says it louder than a snackbar.
+void enqueuePanelTracks(
+  BuildContext context,
+  AppState state,
+  List<Track> tracks,
+  String sourceName,
+) {
+  final result = state.enqueueTracks(tracks, sourceName: sourceName);
+  if (result.started || result.added == 0) return;
+  ScaffoldMessenger.of(context).showSnackBar(
+    SnackBar(
+      content: Text(
+        result.added == 1
+            ? 'Added 1 song to the queue'
+            : 'Added ${result.added} songs to the queue',
+      ),
+    ),
+  );
+}
+
+/// Collage cells draw their icon at a quarter of the cell, so it keeps
+/// its weight however large the artwork is.
+const _cellIconDivisor = 4;
+
+/// Icon size for a lone cover, which has no cell to divide.
+const double _singleArtIconSize = 64;
+
 /// Playlist artwork: 2x2 collage when several arts are given, single
 /// artwork otherwise.
 class PlaylistArt extends StatelessWidget {
+  /// Creates the artwork from the collage sources in [arts] and the single
+  /// cover in [art].
   const PlaylistArt({
     super.key,
     required this.art,
@@ -197,8 +270,15 @@ class PlaylistArt extends StatelessWidget {
     this.radius,
   });
 
+  /// The single cover, drawn when [arts] has nothing to tile.
   final String? art;
+
+  /// The collage sources: two or more fill the square with a grid of cells, and
+  /// a lone one falls back to [art].
   final List<String> arts;
+
+  /// The width and height of the artwork in logical pixels; each collage cell
+  /// takes half of it.
   final double size;
 
   /// Corner radius; defaults to [cardRadius]. Pass 0 when an outer
@@ -222,7 +302,7 @@ class PlaylistArt extends StatelessWidget {
       }
     }
     final r = radius ?? 0;
-    final i = iconSize ?? tile / 4;
+    final i = iconSize ?? tile / _cellIconDivisor;
     if (track != null) {
       return ArtworkImage(
         track.displayArtwork,
@@ -232,6 +312,7 @@ class PlaylistArt extends StatelessWidget {
         squareCoverKey: track.videoId,
       );
     }
+
     return ArtworkImage(url, size: tile, radius: r, iconSize: i);
   }
 
@@ -242,6 +323,7 @@ class PlaylistArt extends StatelessWidget {
       final tile = size / 2;
       Widget cell(int index) =>
           _cell(index < arts.length ? arts[index] : null, tile);
+
       return ClipRRect(
         borderRadius: BorderRadius.circular(r),
         child: SizedBox(
@@ -270,11 +352,12 @@ class PlaylistArt extends StatelessWidget {
         ),
       );
     }
+
     return _cell(
       arts.isNotEmpty ? arts.first : art,
       size,
       radius: r,
-      iconSize: 64,
+      iconSize: _singleArtIconSize,
     );
   }
 }
@@ -283,6 +366,8 @@ class PlaylistArt extends StatelessWidget {
 /// pages. Plain names, own channel and non-channel credits (compilations)
 /// render as static text.
 class OwnerRow extends StatefulWidget {
+  /// Creates the credit row for [owner], with [fallbackAvatarUrl] standing in
+  /// until the channel's own avatar is known.
   const OwnerRow({
     super.key,
     required this.owner,
@@ -292,7 +377,12 @@ class OwnerRow extends StatefulWidget {
     this.padding,
   });
 
+  /// The credited artist or channel; null, or a credit with no name, draws
+  /// nothing at all.
   final ArtistRef? owner;
+
+  /// The avatar shown while the channel's own is being fetched, and instead of
+  /// it for a channel that has none.
   final String? fallbackAvatarUrl;
 
   /// Avatar diameter; the letter fallback scales with it.
@@ -316,32 +406,22 @@ class _OwnerRowState extends State<OwnerRow> {
 
   String? get _channelId {
     final id = widget.owner?.browseId;
+
     return (id != null && id.startsWith('UC')) ? id : null;
   }
 
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _load();
-  }
-
-  @override
-  void didUpdateWidget(OwnerRow old) {
-    super.didUpdateWidget(old);
-    if (old.owner?.browseId != widget.owner?.browseId ||
-        old.fallbackAvatarUrl != widget.fallbackAvatarUrl) {
-      _load();
-    }
-  }
-
+  /// Resolves the owner's avatar and whether the credit opens a page.
+  ///
+  /// Only called from `didChangeDependencies` and `didUpdateWidget`, whose
+  /// build follows at once, so the synchronous part sets its fields
+  /// directly; a `setState` returns with the first answer that lands later.
   void _load() {
     final channelId = _channelId;
     if (channelId == null) {
-      setState(() {
-        _avatar = widget.fallbackAvatarUrl;
-        _clickable = false;
-        _resolvedId = null;
-      });
+      _avatar = widget.fallbackAvatarUrl;
+      _clickable = false;
+      _resolvedId = null;
+
       return;
     }
     if (_resolvedId == channelId) return;
@@ -368,6 +448,21 @@ class _OwnerRowState extends State<OwnerRow> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _load();
+  }
+
+  @override
+  void didUpdateWidget(OwnerRow old) {
+    super.didUpdateWidget(old);
+    if (old.owner?.browseId != widget.owner?.browseId ||
+        old.fallbackAvatarUrl != widget.fallbackAvatarUrl) {
+      _load();
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     final owner = widget.owner;
     if (owner == null || owner.name.trim().isEmpty) {
@@ -375,12 +470,10 @@ class _OwnerRowState extends State<OwnerRow> {
     }
     final scheme = Theme.of(context).colorScheme;
     final avatarSize = widget.avatarSize;
+    final fallback = widget.fallbackAvatarUrl;
     final avatarUrl =
         _avatar ??
-        ((widget.fallbackAvatarUrl != null &&
-                widget.fallbackAvatarUrl!.isNotEmpty)
-            ? widget.fallbackAvatarUrl
-            : null);
+        ((fallback != null && fallback.isNotEmpty) ? fallback : null);
     final avatar = avatarUrl != null && avatarUrl.isNotEmpty
         ? ArtworkImage(
             avatarUrl,
@@ -435,8 +528,9 @@ class _OwnerRowState extends State<OwnerRow> {
     if (!_clickable) {
       return Padding(padding: padding, child: row);
     }
+
     return InkWell(
-      borderRadius: BorderRadius.circular(16),
+      borderRadius: const BorderRadius.all(Radius.circular(16)),
       onTap: () => context.read<AppState>().openArtist(owner),
       child: Padding(padding: padding, child: row),
     );

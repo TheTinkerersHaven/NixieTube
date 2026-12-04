@@ -146,18 +146,19 @@ void main() {
 class _RecordingStore implements SecureStore {
   _RecordingStore([Map<String, String>? initial]) : _values = {...?initial};
 
-  final Map<String, String> _values;
-
   /// Keys whose read throws, as a locked or missing keyring does.
   final Set<String> failing = {};
 
   /// Every key read, in order.
   final List<String> reads = [];
 
+  final Map<String, String> _values;
+
   @override
   Future<String?> read(String key) async {
     reads.add(key);
     if (failing.contains(key)) throw StateError('no entry for $key');
+
     return _values[key];
   }
 

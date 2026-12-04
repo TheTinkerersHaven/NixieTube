@@ -3,23 +3,18 @@
 // typing, results can be dropped even with the field emptied, and leaving
 // the page clears it.
 
-import 'dart:io';
-
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:provider/provider.dart';
-
-import 'fakes.dart';
-
-import 'package:nixietube/core/artwork/artwork_store.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/models/models.dart';
-import 'package:nixietube/core/player/player_controller.dart';
-import 'package:nixietube/sys/sys_config.dart';
+import 'package:nixietube/sys/platform_features.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/screens/search_screen.dart';
 import 'package:nixietube/ui/theme.dart';
+import 'package:provider/provider.dart';
+
+import 'fakes.dart';
 
 /// Search backend with fixed answers.
 class _SearchTube extends FakeTube {
@@ -52,24 +47,7 @@ class _SearchTube extends FakeTube {
 }
 
 /// A plain AppState with a scratch config directory.
-Future<AppState> _bootState(_SearchTube tube) async {
-  final dir = Directory.systemTemp.createTempSync('nt-search');
-  addTearDown(() => dir.deleteSync(recursive: true));
-  addTearDown(tube.close);
-  final state = AppState(
-    tube: tube,
-    player: PlayerController(
-      engine: FakeEngine(),
-      tube: tube,
-      configDirPath: dir.path,
-    ),
-    art: ArtworkStore(cacheDirPath: '${dir.path}/art'),
-    config: SysConfig(configPath: '${dir.path}/config.properties'),
-    openUrl: (_) async {},
-  );
-  addTearDown(state.dispose);
-  return state;
-}
+Future<AppState> _bootState(_SearchTube tube) => bootAppState(tube: tube);
 
 Future<AppState> _boot(WidgetTester tester, _SearchTube tube) async {
   tester.view.physicalSize = const Size(900, 800);
@@ -88,6 +66,7 @@ Future<AppState> _boot(WidgetTester tester, _SearchTube tube) async {
     ),
   );
   await tester.pump();
+
   return state;
 }
 
@@ -103,6 +82,7 @@ bool _highlighted(WidgetTester tester, String label) {
   final tile = tester.widget<ListTile>(
     find.ancestor(of: find.text(label), matching: find.byType(ListTile)).first,
   );
+
   return tile.selected;
 }
 
@@ -169,10 +149,10 @@ void main() {
 
     // The highlighted suggestion became the query, and the dropdown closed.
     expect(state.search.query, suggestions[1]);
-    expect(_field(tester).controller!.text, suggestions[1]);
+    expect(_field(tester).controller?.text, suggestions[1]);
     // The dropdown is gone.
     expect(find.byKey(const ValueKey('search-suggestions')), findsNothing);
-    expect(_field(tester).focusNode!.hasFocus, isFalse);
+    expect(_field(tester).focusNode?.hasFocus, isFalse);
   });
 
   testWidgets('Enter on an unhighlighted dropdown searches the typed query', (
@@ -186,7 +166,7 @@ void main() {
     await tester.pump();
     expect(state.search.query, 'lem');
     // Submitting ends typing: the keyboard is gone and so is the dropdown.
-    expect(_field(tester).focusNode!.hasFocus, isFalse);
+    expect(_field(tester).focusNode?.hasFocus, isFalse);
     expect(find.byKey(const ValueKey('search-suggestions')), findsNothing);
   });
 
@@ -199,7 +179,7 @@ void main() {
     await tester.pump();
     expect(find.byKey(const ValueKey('search-suggestions')), findsNothing);
     // The field kept what was typed.
-    expect(_field(tester).controller!.text, 'lem');
+    expect(_field(tester).controller?.text, 'lem');
   });
 
   testWidgets('results can be dropped with the field emptied', (tester) async {
@@ -220,6 +200,49 @@ void main() {
     expect(state.search.query, isEmpty);
     expect(find.text('A song'), findsNothing);
     expect(find.byTooltip('Clear search'), findsNothing);
+  });
+
+  /// Types, empties the field, then puts the keyboard away the way the
+  /// shell's back press does, so the field is left without the focus.
+  Future<void> emptiedWithKeyboardAway(WidgetTester tester) async {
+    await tester.enterText(find.byType(TextField), '');
+    await tester.pump();
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pump();
+    expect(_field(tester).focusNode?.hasFocus, isFalse);
+  }
+
+  testWidgets('clearing on a desktop hands the caret back to the field', (
+    tester,
+  ) async {
+    final state = await _boot(tester, tube());
+    await state.searchFor('lemaitre');
+    await tester.pump();
+    await emptiedWithKeyboardAway(tester);
+
+    await tester.tap(find.byTooltip('Clear search'));
+    await tester.pump();
+    // The next search starts at once: there is a keyboard to type it on.
+    expect(_field(tester).focusNode?.hasFocus, isTrue);
+  });
+
+  testWidgets('clearing on a sideways phone does not raise the keyboard', (
+    tester,
+  ) async {
+    // The wide layout, on a host that types on the screen: asking for the
+    // focus back would lift the keyboard over the page, as it does in the
+    // narrow one.
+    debugHostOverride = AppPlatform.android;
+    addTearDown(() => debugHostOverride = null);
+    final state = await _boot(tester, tube());
+    await state.searchFor('lemaitre');
+    await tester.pump();
+    await emptiedWithKeyboardAway(tester);
+
+    await tester.tap(find.byTooltip('Clear search'));
+    await tester.pump();
+    expect(state.search.query, isEmpty);
+    expect(_field(tester).focusNode?.hasFocus, isFalse);
   });
 
   group('leaving search', () {

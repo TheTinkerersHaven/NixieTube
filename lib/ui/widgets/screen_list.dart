@@ -4,9 +4,8 @@
 // the floating player bar, so those settings live in one place.
 
 import 'package:material_ui/material_ui.dart';
+import 'package:nixietube/ui/theme.dart';
 import 'package:silky_scroll/silky_scroll.dart';
-
-import '../theme.dart';
 
 /// A page body that scrolls with the app-wide feel.
 ///

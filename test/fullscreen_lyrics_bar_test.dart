@@ -5,12 +5,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-
-import 'fakes.dart';
-
 import 'package:material_ui/material_ui.dart';
-import 'package:provider/provider.dart';
-
 import 'package:nixietube/core/artwork/artwork_store.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/models/models.dart';
@@ -20,6 +15,9 @@ import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/screens/now_playing_screen.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/player_bar_mobile.dart';
+import 'package:provider/provider.dart';
+
+import 'fakes.dart';
 
 /// Boots a real [AppState] on fullscreen lyrics at [size], returning the
 /// player so the caller can cancel its prefetch timer before teardown.
@@ -48,7 +46,7 @@ Future<({AppState state, PlayerController player})> _pumpFullscreenLyrics(
   );
   state.player.playTracks([
     const Track(videoId: 'v1', title: 'Song', durationSec: 200),
-  ], 0);
+  ]);
   state.expandLyrics();
   await tester.pumpWidget(
     MaterialApp(
@@ -63,6 +61,7 @@ Future<({AppState state, PlayerController player})> _pumpFullscreenLyrics(
   );
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 500));
+
   return (state: state, player: player);
 }
 

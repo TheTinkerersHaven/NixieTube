@@ -22,17 +22,16 @@ import 'dart:io' show Platform;
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
-
-import '../../sys/http_client.dart';
-import '../../sys/log.dart';
-import '../player/stream_proxy.dart';
-import 'auth_session.dart';
-import '../models/audio_quality.dart';
-import 'desktop_botguard.dart';
-import 'js_challenge_solver.dart';
-import 'json.dart';
-import 'player_presolver.dart';
-import 'po_token.dart';
+import 'package:nixietube/core/innertube/auth_session.dart';
+import 'package:nixietube/core/innertube/desktop_botguard.dart';
+import 'package:nixietube/core/innertube/js_challenge_solver.dart';
+import 'package:nixietube/core/innertube/json.dart';
+import 'package:nixietube/core/innertube/player_presolver.dart';
+import 'package:nixietube/core/innertube/po_token.dart';
+import 'package:nixietube/core/models/audio_quality.dart';
+import 'package:nixietube/core/player/stream_proxy.dart';
+import 'package:nixietube/sys/http_client.dart';
+import 'package:nixietube/sys/log.dart';
 
 /// Stream resolution diagnostics.
 const _log = TaggedLog('stream');
@@ -118,8 +117,8 @@ const _androidVr165 = _PlayerClient(
       '(Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
   // The Android VR client is a YouTube client, not a Music one: the
   // music endpoint rejects it with HTTP 400, while youtube.com answers
-  // with direct URLs (including age-restricted tracks).
-  useMusicEndpoint: false,
+  // with direct URLs (including age-restricted tracks). It therefore
+  // keeps the resolver's default and is not sent to the music endpoint.
   includeUserAgentInContext: true,
   osName: 'Android',
   osVersion: '12L',
@@ -141,7 +140,6 @@ const _androidVr161 = _PlayerClient(
       'com.google.android.apps.youtube.vr.oculus/1.61.48 '
       '(Linux; U; Android 12; en_US; Quest 3; '
       'Build/SQ3A.220605.009.A1; Cronet/132.0.6808.3)',
-  useMusicEndpoint: false,
   includeUserAgentInContext: true,
   osName: 'Android',
   osVersion: '12',
@@ -184,6 +182,8 @@ const _tvHtml5Downgraded = _PlayerClient(
 
 /// Direct audio stream URL plus metadata.
 class ResolvedStream {
+  /// Describes one playable rendition: where it streams from, how large it is
+  /// and whether the URL may be reused.
   const ResolvedStream({
     required this.url,
     required this.bitrate,
@@ -194,8 +194,16 @@ class ResolvedStream {
     this.loudnessDb,
   });
 
+  /// The direct audio URL the engine opens; it carries the signature the edge
+  /// checks and stops serving within hours.
   final String url;
+
+  /// The rendition's bitrate in bits per second, which is what decides which
+  /// format wins.
   final int bitrate;
+
+  /// The codec name the response gave, such as `opus`; null when it named
+  /// none.
   final String? codec;
 
   /// Whether this URL may be reused from cache. False for URLs minted by
@@ -242,7 +250,7 @@ const _defaultLoudnessTargetLkfs = -14.0;
 /// loudness), once for the track (`audioConfig.loudnessDb`), or as the
 /// track's absolute level, which is the distance from the target. The
 /// native clients carry none of them.
-double? _loudnessOf(dynamic res, Map format) {
+double? _loudnessOf(dynamic res, Map<dynamic, dynamic> format) {
   final own = _numOf(format['loudnessDb']);
   if (own != null) return own;
   final config = nav(res, const ['playerConfig', 'audioConfig']);
@@ -255,9 +263,11 @@ double? _loudnessOf(dynamic res, Map format) {
     if (absolute != null) {
       final target =
           _numOf(config['loudnessTargetLkfs']) ?? _defaultLoudnessTargetLkfs;
+
       return absolute - target;
     }
   }
+
   return null;
 }
 
@@ -266,8 +276,9 @@ String? _codecOf(String mime) {
   if (idx < 0) return null;
   var codecs = mime.substring(idx + 'codecs='.length).trim();
   codecs = codecs.replaceAll('"', '');
-  final first = codecs.split(RegExp(r'[, ]')).firstOrNull;
+  final first = codecs.split(RegExp('[, ]')).firstOrNull;
   if (first == null || first.trim().isEmpty) return null;
+
   return first.trim();
 }
 
@@ -298,6 +309,7 @@ ResolvedStream? bestStreamFor(
     if (cap != null && stream.bitrate > cap) continue;
     if (best == null || stream.bitrate > best.bitrate) best = stream;
   }
+
   return best ?? lowest;
 }
 
@@ -310,11 +322,13 @@ class _VisitorBudget {
   bool _used = false;
 
   /// Whether the caller may refresh; false once somebody already did.
-  bool take() => !_used ? (_used = true) : false;
+  bool take() => !_used && (_used = true);
 }
 
 /// Resolves direct audio stream URLs through the InnerTube player endpoint.
 class StreamResolver {
+  /// Builds a resolver over the session `auth` gives, or over the one `cookie`
+  /// makes of it; every other argument is a seam a test replaces.
   StreamResolver({
     Dio? dio,
     AuthSession auth = const AuthSession.anonymous(),
@@ -333,36 +347,38 @@ class StreamResolver {
                sessionToken: auth.sessionToken,
              );
 
-  Dio _dio;
-
-  AuthSession _auth;
-  final AuthSession Function()? _authProvider;
-
   /// Solves signatureCipher / throttling challenges. Injectable for
   /// tests; defaults to the platform WebView solver.
   final ChallengeSolver? challengeSolver;
-  ChallengeSolver? _jsSolver;
 
   /// The pre-solved player scripts this resolver fetches. Injectable for
   /// tests; defaults to the published branch, read through [_dio].
   final PresolvedPlayers? presolvedPlayers;
+
+  /// Maximum age of a cached visitor id before it is re-fetched.
+  static const visitorTtl = Duration(minutes: 30);
+
+  /// How long a resolved stream URL is reused before being re-resolved.
+  /// Stream URLs can die server-side well before their `expire` timestamp,
+  /// so the TTL is deliberately short.
+  static const cacheTtl = Duration(minutes: 5);
+
+  /// The bitrate ceiling the player asked for, re-read per resolve so a
+  /// settings change applies to the next track. Null or [AudioQuality.auto]
+  /// takes whatever is best.
+  final AudioQuality Function()? quality;
+
+  Dio _dio;
+
+  AuthSession _auth;
+  final AuthSession Function()? _authProvider;
+  ChallengeSolver? _jsSolver;
   PresolvedPlayers? _presolved;
 
   /// Mints the PO tokens that let a deciphered URL serve a whole track.
   PoTokenMinter? _poMinter;
   DesktopBotGuardRuntime? _botGuard;
   String? _poUserAgent;
-
-  /// Updates the complete auth session used by authenticated player clients.
-  set auth(AuthSession value) => _auth = value;
-
-  /// Backwards-compatible cookie setter.
-  set cookie(String? value) => _auth = AuthSession(
-    cookie: value,
-    sapisidHash: _auth.sapisidHash,
-    accessToken: _auth.accessToken,
-    sessionToken: _auth.sessionToken,
-  );
 
   String? _visitor;
 
@@ -379,21 +395,27 @@ class StreamResolver {
   /// When the cached visitor id was fetched. Visitor-bound stream URLs can
   /// die server-side well before their `expire` timestamp (the edge has
   /// returned 403 on minutes-old, IP-correct URLs), so the id is treated
-  /// as perishable and re-fetched when older than [_visitorTtl].
+  /// as perishable and re-fetched when older than [visitorTtl].
   DateTime? _visitorAt;
-
-  /// Maximum age of a cached visitor id before it is re-fetched.
-  static const visitorTtl = Duration(minutes: 30);
-
-  /// How long a resolved stream URL is reused before being re-resolved.
-  /// Stream URLs can die server-side well before their `expire` timestamp,
-  /// so the TTL is deliberately short.
-  static const cacheTtl = Duration(minutes: 5);
 
   /// Cached resolved streams keyed by video id. Only successful resolves
   /// are stored; a track that currently resolves to null is retried fresh
   /// each time in case it becomes playable later.
   final Map<String, _CacheEntry> _cache = {};
+
+  /// The visitor fetch in flight, shared by every caller that needs one.
+  Future<String?>? _visitorFetch;
+
+  /// Updates the complete auth session used by authenticated player clients.
+  set auth(AuthSession value) => _auth = value;
+
+  /// Backwards-compatible cookie setter.
+  set cookie(String? value) => _auth = AuthSession(
+    cookie: value,
+    sapisidHash: _auth.sapisidHash,
+    accessToken: _auth.accessToken,
+    sessionToken: _auth.sessionToken,
+  );
 
   /// Releases the HTTP client. Call once at shutdown; in-flight
   /// requests fail fast instead of hanging on dispose.
@@ -426,7 +448,7 @@ class StreamResolver {
     _presolved = null;
     try {
       _dio.close();
-    } catch (_) {}
+    } on Object catch (_) {}
     _dio = newHttpClient();
   }
 
@@ -455,17 +477,138 @@ class StreamResolver {
     unawaited(solver.warmUp());
   }
 
-  /// The visitor fetch in flight, shared by every caller that needs one.
-  Future<String?>? _visitorFetch;
+  /// Resolves the highest-bitrate direct audio URL for [videoId], or null
+  /// when nothing playable is offered.
+  ///
+  /// The anonymous VISIONOS client comes first, signed in or not: its
+  /// audio URLs need no deciphering and serve arbitrary byte ranges, so a
+  /// normal track plays straight from the URL. Only when VISIONOS answers
+  /// with a login or age-restriction status does the resolver take the
+  /// authenticated WEB_REMIX route and solve that client's signature and
+  /// throttling challenges with the JS solver.
+  ///
+  /// [proxy] wraps range-limited URLs in the loopback proxy (the default).
+  /// [force] bypasses the cache; the proxy uses it when it needs a fresh
+  /// raw URL after the edge's per-URL budget runs out.
+  Future<ResolvedStream?> resolve(
+    String videoId, {
+    bool proxy = true,
+    bool force = false,
+  }) async {
+    // Shared by every client this resolve tries, so the visitor id is
+    // refreshed at most once for a track that no client can play.
+    final visitorBudget = _VisitorBudget();
+    final entry = _cache[videoId];
+    if (!force &&
+        entry != null &&
+        entry.stream.cacheable &&
+        DateTime.now().isBefore(entry.expiry)) {
+      // The cache keeps the URL the player request minted, not the loopback
+      // one the engine plays: finishing it here is what makes a cached
+      // stream as playable as a freshly resolved one. Handing the raw URL
+      // back instead skips the proxy, and a range-limited URL opens, plays
+      // a fraction of a second and then stalls — every skip served from
+      // this cache played the wrong thing or nothing at all.
+      return await _finish(videoId, entry.stream, proxy);
+    }
+
+    final provider = _authProvider;
+    if (provider != null) {
+      _auth = provider();
+    }
+    _log.d(
+      'Resolve auth for $videoId: '
+      'cookie=${_auth.cookie?.isNotEmpty ?? false} '
+      'sapisidHash=${_auth.sapisidHash?.isNotEmpty ?? false} '
+      'bearer=${_auth.accessToken?.isNotEmpty ?? false}',
+    );
+
+    final visitor = await _visitorData(false);
+    final anonymous = await _resolveClient(
+      videoId,
+      _visionos,
+      visitor,
+      visitorBudget: visitorBudget,
+    );
+    if (anonymous != null) {
+      _rememberStream(videoId, anonymous);
+
+      return await _finish(videoId, anonymous, proxy);
+    }
+    final hasCookie = _auth.cookie?.isNotEmpty ?? false;
+    if (hasCookie) {
+      // Age-restricted music: WEB_REMIX answers with signatureCipher
+      // only. Solving it needs the watch page's player version and
+      // signature timestamp; both are cached across tracks. The PO
+      // tokens are what let the deciphered URL serve the whole track.
+      final bootstrap = await _watchBootstrap(videoId, authenticated: true);
+      final tokens = await _mintPoTokens(videoId, visitor);
+      final solved = await _resolveClient(
+        videoId,
+        _webRemix,
+        visitor,
+        signatureTimestamp: bootstrap.signatureTimestamp,
+        challenges: () => _challenges(bootstrap, authenticated: true),
+        poToken: tokens?.playerRequest,
+        streamToken: tokens?.streamingData,
+        userAgent: tokens == null ? null : _poUserAgent,
+        visitorBudget: visitorBudget,
+      );
+      if (solved != null) {
+        _rememberStream(videoId, solved);
+
+        return await _finish(videoId, solved, proxy);
+      }
+      // The cookie session's other clients, for tracks WEB_REMIX refuses
+      // or the solver cannot read. Their URLs are range-limited too.
+      for (final client in const [
+        _tvHtml5Downgraded,
+        _androidVr165,
+        _androidVr161,
+      ]) {
+        final stream = await _resolveClient(
+          videoId,
+          client,
+          visitor,
+          visitorBudget: visitorBudget,
+        );
+        if (stream != null) {
+          _rememberStream(videoId, stream);
+
+          return await _finish(videoId, stream, proxy);
+        }
+      }
+    } else {
+      // Signed out there is no session to solve ciphers with; the Android
+      // VR clients still serve part of the public catalogue directly.
+      for (final client in const [_androidVr165, _androidVr161]) {
+        final stream = await _resolveClient(
+          videoId,
+          client,
+          visitor,
+          visitorBudget: visitorBudget,
+        );
+        if (stream != null) {
+          _rememberStream(videoId, stream);
+
+          return await _finish(videoId, stream, proxy);
+        }
+      }
+    }
+    _log.w('No playable stream for $videoId');
+
+    return null;
+  }
 
   /// Cached visitor id, fetched from the YouTube homepage once. Stream URLs
   /// are bound to it; [refresh] re-fetches after a rejection (visitor ids
   /// rotate server-side).
   Future<String?> _visitorData(bool refresh) async {
+    final visitorAt = _visitorAt;
     if (!refresh &&
         _visitor != null &&
-        _visitorAt != null &&
-        DateTime.now().difference(_visitorAt!) < visitorTtl) {
+        visitorAt != null &&
+        DateTime.now().difference(visitorAt) < visitorTtl) {
       return _visitor;
     }
     // One fetch at a time: a burst of resolves (a shelf of tiles, a retry
@@ -489,13 +632,14 @@ class StreamResolver {
             options: Options(headers: {'User-Agent': _visionosUserAgent}),
           )
           .timeout(const Duration(seconds: 30));
-      final m = RegExp(r'"VISITOR_DATA":"([^"]+)"').firstMatch(res.data ?? '');
+      final m = RegExp('"VISITOR_DATA":"([^"]+)"').firstMatch(res.data ?? '');
       final visitor = m?.group(1);
       if (visitor == null || visitor.isEmpty) return _visitor;
       _visitor = visitor;
       _visitorAt = DateTime.now();
+
       return visitor;
-    } catch (_) {
+    } on Object catch (_) {
       return _visitor;
     }
   }
@@ -569,12 +713,14 @@ class StreamResolver {
       headers['X-Goog-Visitor-Id'] = visitor;
     }
     if (client.authenticated) {
-      if (_auth.cookie != null && _auth.cookie!.isNotEmpty) {
-        headers['Cookie'] = _auth.cookie!;
+      final cookie = _auth.cookie;
+      if (cookie != null && cookie.isNotEmpty) {
+        headers['Cookie'] = cookie;
       }
       headers['X-Goog-AuthUser'] = '0';
-      if (_auth.sapisidHash != null && _auth.sapisidHash!.isNotEmpty) {
-        headers['Authorization'] = 'SAPISIDHASH ${_auth.sapisidHash}';
+      final sapisidHash = _auth.sapisidHash;
+      if (sapisidHash != null && sapisidHash.isNotEmpty) {
+        headers['Authorization'] = 'SAPISIDHASH $sapisidHash';
       }
     }
 
@@ -590,6 +736,7 @@ class StreamResolver {
       'Player HTTP $videoId via ${client.name}/${client.version}: '
       'status=${res.statusCode} bytes=${data.length}',
     );
+
     return decodeJsonResponse(data);
   }
 
@@ -601,13 +748,15 @@ class StreamResolver {
       'User-Agent': _webRemix.userAgent,
       'Accept-Language': 'en-US,en;q=0.9',
     };
-    if (authenticated && _auth.cookie != null && _auth.cookie!.isNotEmpty) {
-      headers['Cookie'] = _auth.cookie!;
+    final cookie = _auth.cookie;
+    if (authenticated && cookie != null && cookie.isNotEmpty) {
+      headers['Cookie'] = cookie;
     }
     final cached = _bootstrapPlayerId;
+    final bootstrappedAt = _bootstrapAt;
     if (cached != null &&
-        _bootstrapAt != null &&
-        DateTime.now().difference(_bootstrapAt!) < _bootstrapTtl) {
+        bootstrappedAt != null &&
+        DateTime.now().difference(bootstrappedAt) < _bootstrapTtl) {
       return _PlayerBootstrap(
         signatureTimestamp: _bootstrapSts,
         playerId: cached,
@@ -664,12 +813,14 @@ class StreamResolver {
         );
       }
       if (timestamp != null) _bootstrapSts = timestamp;
+
       return _PlayerBootstrap(
         signatureTimestamp: timestamp ?? _bootstrapSts,
         playerId: playerId,
       );
-    } catch (error) {
+    } on Object catch (error) {
       _log.w('Watch bootstrap failed for $videoId: $error');
+
       return _PlayerBootstrap(
         signatureTimestamp: _bootstrapSts,
         playerId: _bootstrapPlayerId,
@@ -686,6 +837,7 @@ class StreamResolver {
     final js = await _playerScript(authenticated: authenticated);
     if (js == null || js.isEmpty) return null;
     final match = RegExp(r'signatureTimestamp\s*[:=]\s*(\d+)').firstMatch(js);
+
     return int.tryParse(match?.group(1) ?? '');
   }
 
@@ -702,8 +854,9 @@ class StreamResolver {
       'User-Agent': _webRemix.userAgent,
       'Accept-Language': 'en-US,en;q=0.9',
     };
-    if (authenticated && _auth.cookie != null && _auth.cookie!.isNotEmpty) {
-      headers['Cookie'] = _auth.cookie!;
+    final cookie = _auth.cookie;
+    if (authenticated && cookie != null && cookie.isNotEmpty) {
+      headers['Cookie'] = cookie;
     }
     try {
       final res = await _dio
@@ -716,9 +869,11 @@ class StreamResolver {
       _log.d('Player script ${res.statusCode}: ${js.length} bytes');
       if (js.isEmpty) return null;
       _bootstrapJs = js;
+
       return js;
-    } catch (error) {
+    } on Object catch (error) {
       _log.w('Player script download failed: $error');
+
       return null;
     }
   }
@@ -733,9 +888,11 @@ class StreamResolver {
       final presolved = _presolved ??=
           presolvedPlayers ?? PresolvedPlayers(dio: _dio);
       if (invalidate) await presolved.invalidate(playerId);
+
       return await presolved.fetch(playerId);
-    } catch (error) {
+    } on Object catch (error) {
       _log.d('pre-solved player lookup failed: $error');
+
       return null;
     }
   }
@@ -756,130 +913,8 @@ class StreamResolver {
     }
     final js = await _playerScript(authenticated: authenticated);
     if (js == null || js.isEmpty) return null;
+
     return _ChallengeSource(playerJs: js, playerId: bootstrap.playerId);
-  }
-
-  /// The bitrate ceiling the player asked for, re-read per resolve so a
-  /// settings change applies to the next track. Null or [AudioQuality.auto]
-  /// takes whatever is best.
-  final AudioQuality Function()? quality;
-
-  /// Resolves the highest-bitrate direct audio URL for [videoId], or null
-  /// when nothing playable is offered.
-  ///
-  /// The anonymous VISIONOS client comes first, signed in or not: its
-  /// audio URLs need no deciphering and serve arbitrary byte ranges, so a
-  /// normal track plays straight from the URL. Only when VISIONOS answers
-  /// with a login or age-restriction status does the resolver take the
-  /// authenticated WEB_REMIX route and solve that client's signature and
-  /// throttling challenges with the JS solver.
-  ///
-  /// [proxy] wraps range-limited URLs in the loopback proxy (the default).
-  /// [force] bypasses the cache; the proxy uses it when it needs a fresh
-  /// raw URL after the edge's per-URL budget runs out.
-  Future<ResolvedStream?> resolve(
-    String videoId, {
-    bool proxy = true,
-    bool force = false,
-  }) async {
-    // Shared by every client this resolve tries, so the visitor id is
-    // refreshed at most once for a track that no client can play.
-    final visitorBudget = _VisitorBudget();
-    final entry = _cache[videoId];
-    if (!force &&
-        entry != null &&
-        entry.stream.cacheable &&
-        DateTime.now().isBefore(entry.expiry)) {
-      // The cache keeps the URL the player request minted, not the loopback
-      // one the engine plays: finishing it here is what makes a cached
-      // stream as playable as a freshly resolved one. Handing the raw URL
-      // back instead skips the proxy, and a range-limited URL opens, plays
-      // a fraction of a second and then stalls — every skip served from
-      // this cache played the wrong thing or nothing at all.
-      return await _finish(videoId, entry.stream, proxy);
-    }
-
-    final provider = _authProvider;
-    if (provider != null) {
-      _auth = provider();
-    }
-    _log.d(
-      'Resolve auth for $videoId: '
-      'cookie=${_auth.cookie != null && _auth.cookie!.isNotEmpty} '
-      'sapisidHash=${_auth.sapisidHash != null && _auth.sapisidHash!.isNotEmpty} '
-      'bearer=${_auth.accessToken != null && _auth.accessToken!.isNotEmpty}',
-    );
-
-    final visitor = await _visitorData(false);
-    final anonymous = await _resolveClient(
-      videoId,
-      _visionos,
-      visitor,
-      visitorBudget: visitorBudget,
-    );
-    if (anonymous != null) {
-      _rememberStream(videoId, anonymous);
-      return await _finish(videoId, anonymous, proxy);
-    }
-    final hasCookie = _auth.cookie != null && _auth.cookie!.isNotEmpty;
-    if (hasCookie) {
-      // Age-restricted music: WEB_REMIX answers with signatureCipher
-      // only. Solving it needs the watch page's player version and
-      // signature timestamp; both are cached across tracks. The PO
-      // tokens are what let the deciphered URL serve the whole track.
-      final bootstrap = await _watchBootstrap(videoId, authenticated: true);
-      final tokens = await _mintPoTokens(videoId, visitor);
-      final solved = await _resolveClient(
-        videoId,
-        _webRemix,
-        visitor,
-        signatureTimestamp: bootstrap.signatureTimestamp,
-        challenges: () => _challenges(bootstrap, authenticated: true),
-        poToken: tokens?.playerRequest,
-        streamToken: tokens?.streamingData,
-        userAgent: tokens == null ? null : _poUserAgent,
-        visitorBudget: visitorBudget,
-      );
-      if (solved != null) {
-        _rememberStream(videoId, solved);
-        return await _finish(videoId, solved, proxy);
-      }
-      // The cookie session's other clients, for tracks WEB_REMIX refuses
-      // or the solver cannot read. Their URLs are range-limited too.
-      for (final client in const [
-        _tvHtml5Downgraded,
-        _androidVr165,
-        _androidVr161,
-      ]) {
-        final stream = await _resolveClient(
-          videoId,
-          client,
-          visitor,
-          visitorBudget: visitorBudget,
-        );
-        if (stream != null) {
-          _rememberStream(videoId, stream);
-          return await _finish(videoId, stream, proxy);
-        }
-      }
-    } else {
-      // Signed out there is no session to solve ciphers with; the Android
-      // VR clients still serve part of the public catalogue directly.
-      for (final client in const [_androidVr165, _androidVr161]) {
-        final stream = await _resolveClient(
-          videoId,
-          client,
-          visitor,
-          visitorBudget: visitorBudget,
-        );
-        if (stream != null) {
-          _rememberStream(videoId, stream);
-          return await _finish(videoId, stream, proxy);
-        }
-      }
-    }
-    _log.w('No playable stream for $videoId');
-    return null;
   }
 
   void _logFormatShape(
@@ -901,6 +936,7 @@ class StreamResolver {
           'has no streamingData',
         );
       }
+
       return;
     }
 
@@ -944,13 +980,15 @@ class StreamResolver {
         evaluate: _botGuardEval,
         userAgent: userAgent,
       );
+
       return await minter.mint(
         videoId: videoId,
         visitorData: visitor,
         cookie: _auth.cookie,
       );
-    } catch (error) {
+    } on Object catch (error) {
       _log.w('PO token unavailable for $videoId: $error');
+
       return null;
     }
   }
@@ -966,6 +1004,7 @@ class StreamResolver {
     if (cached != null) return cached;
     final reported = await _botGuardEval('navigator.userAgent');
     final trimmed = reported.replaceAll('"', '').trim();
+
     return _poUserAgent = trimmed.isEmpty ? webRemixUserAgent : trimmed;
   }
 
@@ -975,8 +1014,10 @@ class StreamResolver {
       if (hook == null) {
         throw const PoTokenException('solver WebView is not ready');
       }
+
       return hook(script);
     }
+
     return (_botGuard ??= DesktopBotGuardRuntime()).evaluate(script);
   }
 
@@ -1007,7 +1048,7 @@ class StreamResolver {
           poToken: poToken,
           userAgent: userAgent,
         );
-      } catch (error) {
+      } on Object catch (error) {
         _log.w(
           'Player request failed for $videoId via '
           '${client.name}/${client.version}: $error',
@@ -1057,6 +1098,7 @@ class StreamResolver {
       );
     }
     if (!client.rangeLimited) return stream;
+
     return ResolvedStream(
       url: stream.url,
       bitrate: stream.bitrate,
@@ -1089,10 +1131,12 @@ class StreamResolver {
         sigChallenges: [for (final format in ciphered) format.challenge],
         nChallenges: nChallenges.toList(),
       );
+
       // Reuse the ordinary post-solve URL assembly.
       return _streamFromSolved(ciphered, solved);
-    } catch (error) {
+    } on Object catch (error) {
       _log.w('Cipher solve fallback failed: $error');
+
       return null;
     }
   }
@@ -1115,12 +1159,14 @@ class StreamResolver {
         proxy && stream.codec != 'hls' && (stream.rangeLimited || cached);
     if (!wanted) {
       _log.d('stream for $videoId: ${_shapeOf(stream.url)}');
+
       return stream;
     }
     final proxied = await _proxyStream(stream, videoId);
     if (proxied != null) {
       _log.d('stream for $videoId: ${_shapeOf(proxied.url)}');
     }
+
     return proxied;
   }
 
@@ -1137,6 +1183,7 @@ class StreamResolver {
     if (uri.host == '127.0.0.1') return 'loopback';
     final params = uri.queryParameters;
     bool has(String name) => (params[name] ?? '').isNotEmpty;
+
     return 'host=${uri.host} sig=${has('sig')} n=${has('n')} pot=${has('pot')}';
   }
 
@@ -1157,6 +1204,7 @@ class StreamResolver {
         stream.url,
         videoId: videoId,
       );
+
       return ResolvedStream(
         url: playable,
         bitrate: stream.bitrate,
@@ -1165,8 +1213,9 @@ class StreamResolver {
         cacheable: stream.cacheable,
         loudnessDb: stream.loudnessDb,
       );
-    } catch (error) {
+    } on Object catch (error) {
       _log.w('stream proxy unavailable: $error');
+
       return stream;
     }
   }
@@ -1196,6 +1245,7 @@ class StreamResolver {
         );
       }
     }
+
     return _bestStream(direct) ?? _hlsStream(res, length);
   }
 
@@ -1285,6 +1335,7 @@ class StreamResolver {
     final source = await challenges();
     if (source == null) {
       _log.w('No player script to solve this response with');
+
       return _bestStream(direct) ?? _hlsStream(res, length);
     }
     final solver = challengeSolver ?? (_jsSolver ??= JsChallengeSolver());
@@ -1297,7 +1348,7 @@ class StreamResolver {
         sigChallenges: [for (final format in ciphered) format.challenge],
         nChallenges: nChallenges.toList(),
       );
-    } catch (error) {
+    } on Object catch (error) {
       _log.w('Cipher solve failed for a WEB_REMIX response: $error');
       // A published artifact can be wrong (the CI tool checks it against
       // the player it came from, not against live challenges). It used to
@@ -1312,6 +1363,7 @@ class StreamResolver {
         );
         if (retried != null) return retried;
       }
+
       return _bestStream(direct) ?? _hlsStream(res, length);
     }
 
@@ -1332,6 +1384,7 @@ class StreamResolver {
         );
       }
     }
+
     return _bestStream(direct) ?? _hlsStream(res, length);
   }
 
@@ -1348,6 +1401,7 @@ class StreamResolver {
       format.sigParam,
       sig,
     );
+
     return ResolvedStream(
       url: url,
       bitrate: format.bitrate,
@@ -1369,6 +1423,7 @@ class StreamResolver {
     final streams = [
       for (final format in ciphered) ?_solvedStream(format, solved),
     ];
+
     return streams.isEmpty ? null : _bestStream(streams);
   }
 
@@ -1393,6 +1448,7 @@ class StreamResolver {
   ResolvedStream? _hlsStream(dynamic res, int? length) {
     final hls = str(nav(res, const ['streamingData', 'hlsManifestUrl']));
     if (hls == null || hls.isEmpty) return null;
+
     return ResolvedStream(
       url: hls,
       bitrate: 0,
@@ -1413,6 +1469,7 @@ class StreamResolver {
     final value = solved[challenge];
     if (value == null || value.isEmpty) return url;
     final params = Map<String, String>.of(uri.queryParameters)..[name] = value;
+
     return uri.replace(queryParameters: params).toString();
   }
 
@@ -1421,6 +1478,7 @@ class StreamResolver {
     final uri = Uri.tryParse(url);
     if (uri == null) return url;
     final params = Map<String, String>.of(uri.queryParameters)..[name] = value;
+
     return uri.replace(queryParameters: params).toString();
   }
 }

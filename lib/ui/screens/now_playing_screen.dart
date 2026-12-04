@@ -6,31 +6,33 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart' hide RepeatMode;
+import 'package:nixietube/core/innertube/lyrics.dart' show LyricsSource;
+import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/core/player/player_state.dart';
+import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/format.dart';
+import 'package:nixietube/ui/motion.dart';
+import 'package:nixietube/ui/screens/now_playing_desktop.dart';
+import 'package:nixietube/ui/screens/now_playing_mobile.dart';
+import 'package:nixietube/ui/theme.dart';
+import 'package:nixietube/ui/widgets/artwork_image.dart';
+import 'package:nixietube/ui/widgets/loading_placeholders.dart';
+import 'package:nixietube/ui/widgets/lyrics_list.dart';
+import 'package:nixietube/ui/widgets/lyrics_providers_dialog.dart';
+import 'package:nixietube/ui/widgets/palette_backdrop.dart';
+import 'package:nixietube/ui/widgets/player_bar.dart';
+import 'package:nixietube/ui/widgets/seek_slider.dart';
+import 'package:nixietube/ui/widgets/sleep_timer.dart';
+import 'package:nixietube/ui/widgets/song_info.dart';
+import 'package:nixietube/ui/widgets/track_menu_scope.dart';
+import 'package:nixietube/ui/widgets/track_row.dart';
 import 'package:provider/provider.dart';
 import 'package:skeletonizer/skeletonizer.dart';
 
-import '../../core/innertube/lyrics.dart' show LyricsSource;
-import '../widgets/lyrics_providers_dialog.dart';
-import '../../core/models/models.dart';
-import '../../core/player/player_state.dart';
-import '../app_state.dart';
-import '../format.dart';
-import '../theme.dart';
-import '../widgets/artwork_image.dart';
-import '../widgets/loading_placeholders.dart';
-import '../widgets/lyrics_list.dart';
-import '../widgets/palette_backdrop.dart';
-import '../widgets/player_bar.dart';
-import '../widgets/seek_slider.dart';
-import '../widgets/sleep_timer.dart';
-import '../widgets/song_info.dart';
-import '../widgets/track_menu_scope.dart';
-import '../widgets/track_row.dart';
-import 'now_playing_desktop.dart';
-import 'now_playing_mobile.dart';
-
 /// Full Now Playing view with cover, transport, and tabs.
 class NowPlayingScreen extends StatelessWidget {
+  /// Builds the view, reading the track, its palette and the queue from the
+  /// app state above it.
   const NowPlayingScreen({super.key});
 
   @override
@@ -118,7 +120,7 @@ class NowPlayingScreen extends StatelessWidget {
     );
 
     if (!compact) {
-      page = ClipRRect(borderRadius: BorderRadius.zero, child: page);
+      page = ClipRRect(child: page);
     }
 
     return CoverAccent(palette: palette, child: page);
@@ -131,8 +133,11 @@ class NowPlayingScreen extends StatelessWidget {
 /// The pane stages in after the overlay's slide, so the transition's first
 /// frames only carry the cover and the dock.
 class NowStage extends StatefulWidget {
+  /// Takes the track the stage identifies and the shared tab index it opens
+  /// on.
   const NowStage({super.key, required this.track, required this.tab});
 
+  /// The track whose cover and credits the left column shows.
   final Track track;
 
   /// The shared tab index (0 Up next, 1 Lyrics, 2 Info).
@@ -148,9 +153,24 @@ class _NowStageState extends State<NowStage> {
   final _LyricsScroll _lyrics = _LyricsScroll();
 
   @override
-  void dispose() {
-    _lyrics.dispose();
-    super.dispose();
+  void initState() {
+    super.initState();
+    _tab = widget.tab;
+  }
+
+  /// The tab last shown, so a switch knows which way along the strip it
+  /// moved: the panes are laid out in strip order, and a lateral move that
+  /// always travelled one way would read as a rewind half the time.
+  int _tab = 0;
+  bool _forward = true;
+
+  @override
+  void didUpdateWidget(NowStage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.tab != _tab) {
+      _forward = widget.tab > _tab;
+      _tab = widget.tab;
+    }
   }
 
   @override
@@ -171,19 +191,41 @@ class _NowStageState extends State<NowStage> {
             Expanded(
               flex: 5,
               child: show
-                  ? switch (widget.tab) {
-                      // The strip in the header is the only way between
-                      // panes, so the lyrics list always follows playback.
-                      1 => _DesktopLyricsPane(ctrl: _lyrics.ctrl),
-                      2 => _InfoTab(theme: Theme.of(context)),
-                      _ => _UpNextTab(),
-                    }
+                  ? MotionSwap(
+                      // Three panes beside one another: peers, so the M3
+                      // lateral pattern — the two slide in unison along X
+                      // with no fade, which is what marks them as one set
+                      // and hints the row itself can be swiped. The strip is
+                      // the only way between them, and a cut made a change of
+                      // plate read like the page had been redrawn.
+                      pattern: MotionPattern.lateral,
+                      // The direction follows the strip: moving right slides
+                      // left, so the panes sit in the order the strip shows.
+                      forward: _forward,
+                      child: KeyedSubtree(
+                        key: ValueKey(widget.tab),
+                        child: switch (widget.tab) {
+                          // The strip in the header is the only way between
+                          // panes, so the lyrics list always follows
+                          // playback.
+                          1 => _DesktopLyricsPane(ctrl: _lyrics.ctrl),
+                          2 => _InfoTab(theme: Theme.of(context)),
+                          _ => _UpNextTab(),
+                        },
+                      ),
+                    )
                   : const SizedBox.shrink(),
             ),
           ],
         ),
       ),
     );
+  }
+
+  @override
+  void dispose() {
+    _lyrics.dispose();
+    super.dispose();
   }
 }
 
@@ -206,6 +248,7 @@ class _DesktopLyricsPane extends StatelessWidget {
       listenable: ctrl,
       builder: (context, child) {
         final position = ctrl.hasClients ? ctrl.position : null;
+
         return ShaderMask(
           shaderCallback: (bounds) => lyricsEdgeMask(
             offset: position?.pixels ?? 0,
@@ -238,16 +281,17 @@ LinearGradient lyricsEdgeMask({
   final top = progress(offset);
   final bottom = progress(maxScrollExtent - offset);
   final gone = Colors.black.withValues(alpha: 0);
+
   return LinearGradient(
     begin: Alignment.topCenter,
     end: Alignment.bottomCenter,
     colors: [
-      Color.lerp(Colors.black, gone, top)!,
+      Color.lerp(Colors.black, gone, top) ?? Colors.black,
       Colors.black,
       Colors.black,
-      Color.lerp(Colors.black, gone, bottom)!,
+      Color.lerp(Colors.black, gone, bottom) ?? Colors.black,
     ],
-    stops: const [0.0, 0.08, 0.90, 1.0],
+    stops: const [0, 0.08, 0.9, 1],
   );
 }
 
@@ -255,23 +299,55 @@ LinearGradient lyricsEdgeMask({
 /// beside a button that opens the priority sheet. Sits in the desktop
 /// header and above the lyrics in the mobile sheet.
 class LyricsProviderButton extends StatelessWidget {
-  const LyricsProviderButton({super.key, required this.state});
+  /// Takes the app state the sheet reads and writes, and the height the host's
+  /// control row locks its buttons to.
+  const LyricsProviderButton({
+    super.key,
+    required this.state,
+    this.height = 40,
+  });
 
+  /// The app state whose lyric provider the label names, and which the
+  /// priority sheet edits.
   final AppState state;
+
+  /// Height of the button's container. The desktop header locks every
+  /// control to one height; the lyrics sheet lets it sit lighter.
+  final double height;
 
   @override
   Widget build(BuildContext context) {
     final provider = context.select<AppState, LyricsSource?>(
       (s) => s.lyricsProvider,
     );
+    final scheme = Theme.of(context).colorScheme;
+
     return Tooltip(
       message: 'Lyrics providers',
-      child: TextButton.icon(
-        onPressed: () => showLyricsProvidersDialog(context, state: state),
-        icon: const Icon(Icons.tune_rounded, size: 18),
-        label: Text(provider?.label ?? 'Lyrics'),
-        style: TextButton.styleFrom(
-          foregroundColor: Theme.of(context).colorScheme.onSurfaceVariant,
+      child: SizedBox(
+        height: height,
+        child: TextButton.icon(
+          onPressed: () => showLyricsProvidersDialog(context, state: state),
+          icon: const Icon(Icons.tune_rounded, size: 18),
+          // A tonal pill rather than a bare label: borderless icon+text
+          // floats unanchored beside the filled circles, and the header's
+          // controls have to read as one set of buttons.
+          label: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 140),
+            child: Text(
+              provider?.label ?? 'Lyrics',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          style: TextButton.styleFrom(
+            foregroundColor: scheme.onSurfaceVariant,
+            backgroundColor: scheme.surfaceContainerHighest,
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            minimumSize: Size.zero,
+            shape: const StadiumBorder(),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
         ),
       ),
     );
@@ -302,7 +378,9 @@ class _StageIdentity extends StatelessWidget {
 
     void openAlbum() {
       state.closeNow();
-      unawaited(state.openAlbum(track, track.album!));
+      if (track.album case final album?) {
+        unawaited(state.openAlbum(track, album));
+      }
     }
 
     Widget dot() => Padding(
@@ -310,6 +388,10 @@ class _StageIdentity extends StatelessWidget {
       child: Text('·', style: secondary),
     );
 
+    // Who made the song, and nothing else: the album used to trail the
+    // credits after the same dot, where a name on a chip of its own read as
+    // one more artist. It gets a line beneath them instead, in the smaller
+    // body cut, so the hierarchy says which is which without a label.
     final credits = <Widget>[
       if (track.explicit)
         Padding(
@@ -324,11 +406,10 @@ class _StageIdentity extends StatelessWidget {
         ),
         if (i != track.artists.length - 1) dot(),
       ],
-      if (track.album != null) ...[
-        if (track.artists.isNotEmpty) dot(),
-        _LinkText(track.album!.name, style: secondary, onTap: openAlbum),
-      ],
     ];
+    final albumStyle = theme.textTheme.bodyMedium?.copyWith(
+      color: scheme.onSurfaceVariant,
+    );
 
     return LayoutBuilder(
       builder: (context, c) {
@@ -338,7 +419,7 @@ class _StageIdentity extends StatelessWidget {
           c.maxWidth,
           c.maxHeight * 0.64,
           400.0,
-        ].reduce((a, b) => a < b ? a : b).clamp(140.0, 400.0).toDouble();
+        ].reduce((a, b) => a < b ? a : b).clamp(140.0, 400.0);
 
         return Center(
           child: SizedBox(
@@ -350,7 +431,9 @@ class _StageIdentity extends StatelessWidget {
                 RepaintBoundary(
                   child: DecoratedBox(
                     decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(playerRadius),
+                      borderRadius: const BorderRadius.all(
+                        Radius.circular(playerRadius),
+                      ),
                       boxShadow: [
                         BoxShadow(
                           color: Colors.black.withValues(alpha: 0.36),
@@ -396,6 +479,14 @@ class _StageIdentity extends StatelessWidget {
                           children: credits,
                         ),
                       ],
+                      if (track.album case final album?) ...[
+                        const SizedBox(height: 2),
+                        _LinkText(
+                          album.name,
+                          style: albumStyle,
+                          onTap: openAlbum,
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -420,7 +511,7 @@ class _LinkText extends StatelessWidget {
   Widget build(BuildContext context) {
     return InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(4),
+      borderRadius: const BorderRadius.all(Radius.circular(4)),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
         child: Text(label, style: style, textAlign: TextAlign.start),
@@ -436,6 +527,8 @@ class _LinkText extends StatelessWidget {
 /// listeners (and repaint boundaries), so a tick never rebuilds — or
 /// repaints — the artwork, texts, and buttons above.
 class TransportProgress extends StatelessWidget {
+  /// Takes the app state the slider and the labels follow, and the width,
+  /// thumb height and label inset of the transport column they sit in.
   const TransportProgress({
     super.key,
     required this.state,
@@ -444,9 +537,18 @@ class TransportProgress extends StatelessWidget {
     this.labelHorizontalPadding = 0,
   });
 
+  /// The app state whose player position and duration the slider and the
+  /// labels read.
   final AppState state;
+
+  /// Share of the available width the slider and the labels take, 1.0 for all
+  /// of it.
   final double widthFactor;
+
+  /// Height of the slider's bar thumb in logical pixels.
   final double thumbHeight;
+
+  /// Inset of the time labels from the row's edges, in logical pixels.
   final double labelHorizontalPadding;
 
   @override
@@ -491,6 +593,7 @@ class _TimeLabels extends StatelessWidget {
       valueListenable: state.progressTick,
       builder: (context, _, _) {
         final s = state.player.state;
+
         return Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
@@ -509,7 +612,11 @@ class _TimeLabels extends StatelessWidget {
   }
 }
 
+/// The Up next / Lyrics / Info strip and its three panes, shown only once the
+/// Now Playing page has something to show.
 class TabsColumn extends StatelessWidget {
+  /// Takes the callback a host sheet closes itself with, and the tab to open
+  /// on, or null for the one the user chose last time.
   const TabsColumn({super.key, this.onNavigate, this.initialTab});
 
   /// Forwarded to the Info tab's song info, so a host that shows these
@@ -526,6 +633,7 @@ class TabsColumn extends StatelessWidget {
     final ready = context.select<AppState, bool>((s) => s.nowReady);
     final open = context.select<AppState, bool>((s) => s.nowOpen);
     final show = ready && open;
+
     return show
         ? _TabsContent(onNavigate: onNavigate, initialTab: initialTab)
         : const SizedBox.shrink();
@@ -545,11 +653,10 @@ class _LyricsScroll {
   /// Where the reader left the lyrics.
   double offset = 0;
 
+  void dispose() => ctrl.dispose();
   void _remember() {
     if (ctrl.hasClients) offset = ctrl.offset;
   }
-
-  void dispose() => ctrl.dispose();
 }
 
 class _TabsContent extends StatefulWidget {
@@ -584,13 +691,6 @@ class _TabsContentState extends State<_TabsContent>
   }
 
   @override
-  void dispose() {
-    _tabController.dispose();
-    _lyrics.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
     return Column(
       children: [
@@ -616,14 +716,31 @@ class _TabsContentState extends State<_TabsContent>
       ],
     );
   }
+
+  @override
+  void dispose() {
+    _tabController.dispose();
+    _lyrics.dispose();
+    super.dispose();
+  }
 }
 
 /// Actions in the Now Playing title-row overflow menu.
 enum NowMenuAction {
+  /// Copies the track's YouTube link to the clipboard.
   shareLink,
+
+  /// Opens the track's YouTube page in the browser.
   openYoutube,
+
+  /// Empties the queue, once the user has confirmed it.
   clearUpNext,
+
+  /// Opens the sheet that stops playback after a while, at the end of the
+  /// track or at the end of the queue.
   sleepTimer,
+
+  /// Flips gapless playback from wherever it stands.
   seamlessPlayback,
 }
 
@@ -679,6 +796,12 @@ String sleepMenuLabel(SleepTimerMode mode, int? endsAtMs) {
 }
 
 class _UpNextTab extends StatelessWidget {
+  /// Opacity of the black fill behind a queue chip, and of its white edge:
+  /// enough to separate the chip from a cover-tinted backdrop without
+  /// reading as a solid panel.
+  static const double _chipFillAlpha = 0.35;
+  static const double _chipEdgeAlpha = 0.16;
+
   @override
   Widget build(BuildContext context) {
     final state = context.read<AppState>();
@@ -693,8 +816,10 @@ class _UpNextTab extends StatelessWidget {
       (s) => s.playerState.current?.videoId,
     );
     final scheme = Theme.of(context).colorScheme;
-    final chipFill = Colors.black.withValues(alpha: 0.35);
-    final chipEdge = BorderSide(color: Colors.white.withValues(alpha: 0.16));
+    final chipFill = Colors.black.withValues(alpha: _chipFillAlpha);
+    final chipEdge = BorderSide(
+      color: Colors.white.withValues(alpha: _chipEdgeAlpha),
+    );
 
     final seenCounts = <String, int>{};
     final occurrences = List<int>.filled(queue.length, 0);
@@ -787,6 +912,7 @@ class _UpNextTab extends StatelessWidget {
                       state.player.moveQueue(oldIndex, newIndex),
                   itemBuilder: (context, i) {
                     final t = queue[i];
+
                     return Dismissible(
                       key: ValueKey('${t.videoId}#${occurrences[i]}'),
                       direction: DismissDirection.endToStart,
@@ -841,12 +967,74 @@ class _QueueRowState extends State<_QueueRow> with TrackMenuHost<_QueueRow> {
   bool _hovering = false;
   bool _menuOpen = false;
 
+  List<Widget> _queueMenuItems(BuildContext context) {
+    final state = widget.state;
+    final currentIndex = state.player.state.index;
+    final enabled = widget.index != currentIndex;
+
+    return [
+      M3EMenuItemButton(
+        onPressed: enabled
+            ? () => _runQueueAction(_QueueRowAction.playNext)
+            : null,
+        leadingIcon: const Icon(Icons.playlist_play_rounded),
+        child: const Text('Play next'),
+      ),
+      M3EMenuItemButton(
+        onPressed: () => _runQueueAction(_QueueRowAction.addToPlaylist),
+        leadingIcon: const Icon(Icons.playlist_add_rounded),
+        child: const Text('Add to playlist'),
+      ),
+      M3EMenuItemButton(
+        onPressed: () => _runQueueAction(_QueueRowAction.copyLink),
+        leadingIcon: const Icon(Icons.link_rounded),
+        child: const Text('Copy link'),
+      ),
+      M3EMenuItemButton(
+        onPressed: () => _runQueueAction(_QueueRowAction.remove),
+        leadingIcon: const Icon(Icons.delete_outline_rounded),
+        child: const Text('Remove from queue'),
+      ),
+    ];
+  }
+
+  void _runQueueAction(_QueueRowAction action) {
+    final state = widget.state;
+    final index = widget.index;
+    final track = widget.track;
+    switch (action) {
+      case _QueueRowAction.playNext:
+        final cur = state.player.state.index;
+        if (index != cur) {
+          state.player.moveQueue(index, index < cur ? cur : cur + 1);
+        }
+      case _QueueRowAction.addToPlaylist:
+        unawaited(state.openPlaylistDialog(track));
+      case _QueueRowAction.copyLink:
+        unawaited(
+          Clipboard.setData(
+            ClipboardData(text: 'https://youtu.be/${track.videoId}'),
+          ),
+        );
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Link copied to clipboard.')),
+          );
+        }
+      case _QueueRowAction.remove:
+        _removeQueueTrack(context, state, index, track);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final showAnchor = anchorWanted;
     updateAnchorVisibility(showAnchor);
-    final touch = isCompactLayout(context);
+    // The handle and the menu arrive under a mouse; a touch host has
+    // neither, so both are a press away there at any width — a tablet or
+    // a sideways phone takes the wide layout and keeps them.
+    final touch = holdOpensMenu(context);
     final revealed = _hovering || _menuOpen || touch;
     final content = MouseRegion(
       onEnter: (_) => setState(() => _hovering = true),
@@ -902,72 +1090,15 @@ class _QueueRowState extends State<_QueueRow> with TrackMenuHost<_QueueRow> {
     );
     final keyed = KeyedSubtree(key: menuChildKey, child: content);
     if (!showAnchor) return keyed;
+
     return M3EMenuAnchor(
       controller: menuController,
       menuChildren: _queueMenuItems(context),
-      builder: (ctx, controller, child) => child!,
+      builder: (ctx, controller, child) => child ?? keyed,
       onClose: () => closeTrackMenu(context, menuController),
       consumeOutsideTaps: false,
       child: keyed,
     );
-  }
-
-  List<Widget> _queueMenuItems(BuildContext context) {
-    final state = widget.state;
-    final currentIndex = state.player.state.index;
-    final enabled = widget.index != currentIndex;
-    return [
-      M3EMenuItemButton(
-        onPressed: enabled
-            ? () => _runQueueAction(_QueueRowAction.playNext)
-            : null,
-        leadingIcon: const Icon(Icons.playlist_play_rounded),
-        child: const Text('Play next'),
-      ),
-      M3EMenuItemButton(
-        onPressed: () => _runQueueAction(_QueueRowAction.addToPlaylist),
-        leadingIcon: const Icon(Icons.playlist_add_rounded),
-        child: const Text('Add to playlist'),
-      ),
-      M3EMenuItemButton(
-        onPressed: () => _runQueueAction(_QueueRowAction.copyLink),
-        leadingIcon: const Icon(Icons.link_rounded),
-        child: const Text('Copy link'),
-      ),
-      M3EMenuItemButton(
-        onPressed: () => _runQueueAction(_QueueRowAction.remove),
-        leadingIcon: const Icon(Icons.delete_outline_rounded),
-        child: const Text('Remove from queue'),
-      ),
-    ];
-  }
-
-  void _runQueueAction(_QueueRowAction action) {
-    final state = widget.state;
-    final index = widget.index;
-    final track = widget.track;
-    switch (action) {
-      case _QueueRowAction.playNext:
-        final cur = state.player.state.index;
-        if (index != cur) {
-          state.player.moveQueue(index, index < cur ? cur : cur + 1);
-        }
-      case _QueueRowAction.addToPlaylist:
-        unawaited(state.openPlaylistDialog(track));
-      case _QueueRowAction.copyLink:
-        unawaited(
-          Clipboard.setData(
-            ClipboardData(text: 'https://youtu.be/${track.videoId}'),
-          ),
-        );
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Link copied to clipboard.')),
-          );
-        }
-      case _QueueRowAction.remove:
-        _removeQueueTrack(context, state, index, track);
-    }
   }
 }
 
@@ -1024,6 +1155,7 @@ class _LyricsTab extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final state = context.read<AppState>();
+
     return Column(
       children: [
         Row(
@@ -1071,12 +1203,12 @@ class _LyricsBody extends StatelessWidget {
     this.tabController,
   });
 
+  static const int lyricsTabIndex = 1;
+
   final ScrollController ctrl;
   final bool large;
   final int? tabIndex;
   final TabController? tabController;
-
-  static const int lyricsTabIndex = 1;
 
   @override
   Widget build(BuildContext context) {
@@ -1085,7 +1217,6 @@ class _LyricsBody extends StatelessWidget {
     final state = context.read<AppState>();
     if (lyrics.isEmpty && loading) {
       return Skeletonizer(
-        enabled: true,
         enableSwitchAnimation: true,
         child: LyricsList(
           ctrl: ctrl,
@@ -1108,10 +1239,12 @@ class _LyricsBody extends StatelessWidget {
         ),
       );
     }
+
     return ValueListenableBuilder<int>(
       valueListenable: state.progressTick,
       builder: (context, _, _) {
         final positionMs = state.player.state.positionMs;
+
         return LyricsList(
           ctrl: ctrl,
           lyrics: lyrics,
@@ -1147,15 +1280,10 @@ class _FullscreenLyricsViewState extends State<_FullscreenLyricsView> {
   final ScrollController _ctrl = ScrollController();
 
   @override
-  void dispose() {
-    _ctrl.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
     final state = context.read<AppState>();
     final scheme = Theme.of(context).colorScheme;
+
     return Scaffold(
       backgroundColor: widget.backdrop,
       body: Stack(
@@ -1224,6 +1352,12 @@ class _FullscreenLyricsViewState extends State<_FullscreenLyricsView> {
       ),
     );
   }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
 }
 
 class _InfoTab extends StatelessWidget {
@@ -1238,6 +1372,7 @@ class _InfoTab extends StatelessWidget {
       (s) => s.playerState.current,
     );
     if (track == null) return const SizedBox.shrink();
+
     return SongInfoView(track: track, theme: theme, onNavigate: onNavigate);
   }
 }

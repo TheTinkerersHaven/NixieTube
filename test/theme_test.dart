@@ -11,6 +11,17 @@ import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/theme.dart';
 
+// The colours the tests hand in. None of them is the seed the app ships
+// with, which is what makes each resolved scheme differ from the built-in
+// one.
+const _blue = 0xff2196f3;
+const _green = 0xff4caf50;
+const _pink = 0xffe91e63;
+const _black = 0xff000000;
+
+/// The seed colour `SysConfig` defaults to.
+const _defaultSeed = 0xffff0000;
+
 void main() {
   group('resolveColorScheme', () {
     test('defaults resolve to null (built-in scheme kept)', () {
@@ -31,12 +42,13 @@ void main() {
     });
 
     test('custom non-default seed builds a dark seed scheme', () {
-      final scheme = resolveColorScheme(
-        source: ThemeSource.custom,
-        seedColor: 0xff2196f3,
-      );
-      expect(scheme, isNotNull);
-      expect(scheme!.brightness, Brightness.dark);
+      final scheme =
+          resolveColorScheme(
+            source: ThemeSource.custom,
+            seedColor: _blue,
+          ) ??
+          fail('expected a seed scheme');
+      expect(scheme.brightness, Brightness.dark);
       expect(scheme.primary, isNot(const Color(0xffffb3b3)));
     });
 
@@ -44,22 +56,21 @@ void main() {
       expect(
         resolveColorScheme(
           source: ThemeSource.system,
-          seedColor: 0xff2196f3,
-          systemDark: null,
+          seedColor: _blue,
         ),
         isNull,
       );
     });
 
     test('remembered system primary seeds a dark scheme', () {
-      final scheme = resolveColorScheme(
-        source: ThemeSource.system,
-        seedColor: defaultSeedColor,
-        systemDark: null,
-        rememberedSystemPrimary: 0xff2196f3,
-      );
-      expect(scheme, isNotNull);
-      expect(scheme!.brightness, Brightness.dark);
+      final scheme =
+          resolveColorScheme(
+            source: ThemeSource.system,
+            seedColor: defaultSeedColor,
+            rememberedSystemPrimary: _blue,
+          ) ??
+          fail('expected a scheme from the remembered primary');
+      expect(scheme.brightness, Brightness.dark);
     });
 
     test('live platform colors win over the remembered primary', () {
@@ -68,7 +79,7 @@ void main() {
         source: ThemeSource.system,
         seedColor: defaultSeedColor,
         systemDark: systemScheme,
-        rememberedSystemPrimary: 0xff2196f3,
+        rememberedSystemPrimary: _blue,
       );
       expect(scheme, same(systemScheme));
     });
@@ -78,7 +89,7 @@ void main() {
         resolveColorScheme(
           source: ThemeSource.custom,
           seedColor: defaultSeedColor,
-          rememberedSystemPrimary: 0xff2196f3,
+          rememberedSystemPrimary: _blue,
         ),
         isNull,
       );
@@ -117,13 +128,14 @@ void main() {
     });
 
     test('overrides apply on top of the built-in base', () {
-      final scheme = resolveColorScheme(
-        source: ThemeSource.custom,
-        seedColor: defaultSeedColor,
-        primaryOverride: 0xff2196f3,
-      );
-      expect(scheme, isNotNull);
-      expect(scheme!.primary, const Color(0xff2196f3));
+      final scheme =
+          resolveColorScheme(
+            source: ThemeSource.custom,
+            seedColor: defaultSeedColor,
+            primaryOverride: _blue,
+          ) ??
+          fail('expected a scheme with the primary override');
+      expect(scheme.primary, const Color(0xff2196f3));
       // Untouched roles keep the hand-tuned values.
       expect(scheme.surface, const Color(0xff131314));
       expect(scheme.secondary, const Color(0xffe7bdb7));
@@ -131,23 +143,25 @@ void main() {
 
     test('overrides apply on top of system and seed schemes', () {
       const seededSystem = ColorScheme.dark(primary: Color(0xff9e9e9e));
-      final onDynamic = resolveColorScheme(
-        source: ThemeSource.system,
-        seedColor: defaultSeedColor,
-        systemDark: seededSystem,
-        surfaceOverride: 0xff000000,
-      );
-      expect(onDynamic, isNotNull);
-      expect(onDynamic!.surface, const Color(0xff000000));
+      final onDynamic =
+          resolveColorScheme(
+            source: ThemeSource.system,
+            seedColor: defaultSeedColor,
+            systemDark: seededSystem,
+            surfaceOverride: _black,
+          ) ??
+          fail('expected a scheme with the surface override');
+      expect(onDynamic.surface, const Color(0xff000000));
       expect(onDynamic.primary, seededSystem.primary);
 
-      final onSeed = resolveColorScheme(
-        source: ThemeSource.custom,
-        seedColor: 0xff4caf50,
-        tertiaryOverride: 0xffe91e63,
-      );
-      expect(onSeed, isNotNull);
-      expect(onSeed!.tertiary, const Color(0xffe91e63));
+      final onSeed =
+          resolveColorScheme(
+            source: ThemeSource.custom,
+            seedColor: _green,
+            tertiaryOverride: _pink,
+          ) ??
+          fail('expected a scheme with the tertiary override');
+      expect(onSeed.tertiary, const Color(0xffe91e63));
     });
 
     test('unknown source keys fall back to custom', () {
@@ -180,7 +194,7 @@ void main() {
       addTearDown(() => dir.deleteSync(recursive: true));
       final config = SysConfig(configPath: '${dir.path}/config.properties');
       expect(config.themeSource, 'custom');
-      expect(config.themeSeedColor, 0xffff0000);
+      expect(config.themeSeedColor, _defaultSeed);
       expect(config.themePrimaryOverride, isNull);
       expect(config.themeSecondaryOverride, isNull);
       expect(config.themeTertiaryOverride, isNull);
@@ -193,15 +207,15 @@ void main() {
       final path = '${dir.path}/config.properties';
       final config = SysConfig(configPath: path);
       config.themeSource = 'system';
-      config.themeSeedColor = 0xff2196f3;
-      config.themePrimaryOverride = 0xffe91e63;
-      config.themeSurfaceOverride = 0xff000000;
+      config.themeSeedColor = _blue;
+      config.themePrimaryOverride = _pink;
+      config.themeSurfaceOverride = _black;
       final reloaded = SysConfig(configPath: path);
       expect(reloaded.themeSource, 'system');
-      expect(reloaded.themeSeedColor, 0xff2196f3);
-      expect(reloaded.themePrimaryOverride, 0xffe91e63);
+      expect(reloaded.themeSeedColor, _blue);
+      expect(reloaded.themePrimaryOverride, _pink);
       expect(reloaded.themeSecondaryOverride, isNull);
-      expect(reloaded.themeSurfaceOverride, 0xff000000);
+      expect(reloaded.themeSurfaceOverride, _black);
     });
 
     test('clearing an override removes the key', () {
@@ -209,8 +223,8 @@ void main() {
       addTearDown(() => dir.deleteSync(recursive: true));
       final path = '${dir.path}/config.properties';
       final config = SysConfig(configPath: path);
-      config.themePrimaryOverride = 0xffe91e63;
-      expect(config.themePrimaryOverride, 0xffe91e63);
+      config.themePrimaryOverride = _pink;
+      expect(config.themePrimaryOverride, _pink);
       config.themePrimaryOverride = null;
       expect(config.themePrimaryOverride, isNull);
       expect(SysConfig(configPath: path).themePrimaryOverride, isNull);
@@ -223,7 +237,7 @@ void main() {
       final config = SysConfig(configPath: path);
       config.set('theme.seedColor', 'not-a-color');
       config.set('theme.primary', 'xyz');
-      expect(config.themeSeedColor, 0xffff0000);
+      expect(config.themeSeedColor, _defaultSeed);
       expect(config.themePrimaryOverride, isNull);
     });
   });

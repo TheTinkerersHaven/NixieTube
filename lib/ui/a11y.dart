@@ -12,9 +12,8 @@
 // setting's off-by-default.
 
 import 'package:material_ui/material_ui.dart';
+import 'package:nixietube/ui/app_state.dart';
 import 'package:provider/provider.dart';
-
-import 'app_state.dart';
 
 /// Reads the reduced-motion flag, defaulting to false when no
 /// [AppState] is in scope.
@@ -30,6 +29,7 @@ bool _reduced(BuildContext context, bool listen) {
     if (listen) {
       return context.select<AppState, bool>((s) => s.config.reducedMotion);
     }
+
     return Provider.of<AppState>(context, listen: false).config.reducedMotion;
   } on ProviderNotFoundException {
     return false;
@@ -50,6 +50,11 @@ Duration readMotionDuration(BuildContext context, Duration d) =>
 /// (call it inside `build`), so a page transition rebuilds when the
 /// setting flips.
 bool reducedMotionOf(BuildContext context) => _reduced(context, true);
+
+/// True when motion is reduced, read without registering a dependency —
+/// safe to call from a callback, where a transition decides what it is
+/// about to play.
+bool readReducedMotion(BuildContext context) => _reduced(context, false);
 
 /// True when the high-contrast theme is on. Registers a
 /// dependency (call within `build`) so the widget rebuilds
@@ -78,6 +83,7 @@ void scrollToOffset(
 }) {
   if (readMotionDuration(context, duration) == Duration.zero) {
     controller.jumpTo(offset);
+
     return;
   }
   controller.animateTo(offset, duration: duration, curve: curve);

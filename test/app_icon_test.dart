@@ -5,36 +5,48 @@ import 'package:flutter/painting.dart' show Color;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nixietube/sys/app_icon.dart';
 
+// Hue angles in degrees: the two ends of the wheel, the 45° step per
+// bucket, the M3 baseline purple, and the bucket that purple lands in.
+const _barelyRedDeg = 20.0;
+const _justPastRedDeg = 25.0;
+const _bucketStepDeg = 45.0;
+const _violetEdgeDeg = 350.0;
+const _violetCornerDeg = 340.0;
+const _lastDegreeDeg = 359.0;
+const _fullTurnDeg = 360.0;
+const _baselinePurpleDeg = 258.0;
+const _baselinePurpleBucket = 6;
+
 void main() {
   group('appIconBucketFor', () {
     test('red is the first bucket', () {
       expect(appIconBucketFor(0), 0);
-      expect(appIconBucketFor(20), 0);
+      expect(appIconBucketFor(_barelyRedDeg), 0);
     });
 
     test('each 45° step moves one bucket', () {
       for (var bucket = 0; bucket < appIconBuckets; bucket++) {
-        expect(appIconBucketFor(bucket * 45.0), bucket);
+        expect(appIconBucketFor(bucket * _bucketStepDeg), bucket);
       }
     });
 
     test('wraps around the wheel', () {
       // 350° is nearer red than violet.
-      expect(appIconBucketFor(350), 0);
-      expect(appIconBucketFor(340), 0);
-      expect(appIconBucketFor(359), 0);
-      expect(appIconBucketFor(360), 0);
+      expect(appIconBucketFor(_violetEdgeDeg), 0);
+      expect(appIconBucketFor(_violetCornerDeg), 0);
+      expect(appIconBucketFor(_lastDegreeDeg), 0);
+      expect(appIconBucketFor(_fullTurnDeg), 0);
     });
 
     test('picks the nearest, not the lower', () {
       // 25° is closer to 45° (amber) than to 0° (red).
-      expect(appIconBucketFor(25), 1);
+      expect(appIconBucketFor(_justPastRedDeg), 1);
     });
 
     test('a real accent lands somewhere sane', () {
       // The M3 baseline purple: 258°.
-      expect(appIconBucketFor(258), 6);
-      expect(appIconAliasFor(6), 'IconHue6');
+      expect(appIconBucketFor(_baselinePurpleDeg), _baselinePurpleBucket);
+      expect(appIconAliasFor(_baselinePurpleBucket), 'IconHue6');
     });
   });
 

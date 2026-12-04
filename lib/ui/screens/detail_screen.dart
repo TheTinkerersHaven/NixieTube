@@ -2,42 +2,73 @@
 // page, or the shared album/playlist panel with its loading and error
 // states.
 
-import 'package:material_ui/material_ui.dart';
 import 'package:m3e_core/m3e_core.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/screens/artist_screen.dart';
+import 'package:nixietube/ui/theme.dart';
+import 'package:nixietube/ui/widgets/album_panel.dart';
+import 'package:nixietube/ui/widgets/detail_header.dart';
+import 'package:nixietube/ui/widgets/detail_menu.dart';
+import 'package:nixietube/ui/widgets/loading_placeholders.dart';
+import 'package:nixietube/ui/widgets/palette_backdrop.dart';
+import 'package:nixietube/ui/widgets/rails.dart';
 import 'package:provider/provider.dart';
 import 'package:skeletonizer/skeletonizer.dart';
-
-import '../../core/models/models.dart';
-import '../app_state.dart';
-import '../theme.dart';
-import '../widgets/album_panel.dart';
-import '../widgets/detail_header.dart';
-import '../widgets/detail_menu.dart';
-import '../widgets/loading_placeholders.dart';
-import '../widgets/palette_backdrop.dart';
-import '../widgets/rails.dart';
-import 'artist_screen.dart';
 
 /// Coarse kind derived from a browse id's prefix, used to pick the
 /// loading skeleton and the body layout without scattering `startsWith`
 /// checks across the build method.
-enum DetailKind { artist, album, playlist, unknown }
+enum DetailKind {
+  /// A channel: the artist page.
+  artist,
+
+  /// An album, the browse id's `MPRE` prefix.
+  album,
+
+  /// A playlist, which is what any other prefixed id turns out to be.
+  playlist,
+
+  /// A browse id of no known prefix, or no id at all.
+  unknown,
+}
 
 DetailKind _detailKind(String? browseId) {
   if (browseId == null || browseId.isEmpty) return DetailKind.unknown;
   if (browseId.startsWith('UC')) return DetailKind.artist;
   if (browseId.startsWith('MPRE')) return DetailKind.album;
+
   return DetailKind.playlist;
 }
 
 /// Album/artist/playlist detail page for one browse item.
 class DetailScreen extends StatelessWidget {
+  /// Creates the page for [item], or for the current navigation entry when it
+  /// is null.
   const DetailScreen({super.key, this.item});
 
   /// The item this page was opened for, as its navigation entry records
   /// it. Null reads the current entry instead, so the page can be built
   /// on its own (tests, previews) without a navigator around it.
   final BrowseItem? item;
+
+  /// Cover whose palette washes the background behind an open
+  /// album/playlist: the detail's own art, else the first track's
+  /// cover, else the originating card's thumbnail.
+  String? _artUrlFor(DetailUiState detail, BrowseItem item) {
+    final covers =
+        (detail.album?.tracks ?? detail.playlist?.tracks ?? const <Track>[])
+            .map((t) => t.displayArtwork)
+            .whereType<String>()
+            .where((u) => u.isNotEmpty)
+            .toSet()
+            .toList();
+
+    return detail.album?.artworkOr(item) ??
+        detail.playlist?.artworkOr(item) ??
+        (covers.isEmpty ? null : covers.first);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -47,6 +78,11 @@ class DetailScreen extends StatelessWidget {
       (s) => s.detailOf(target),
     );
     final state = context.read<AppState>();
+    // Read the three payloads once: they are mutable fields on the state,
+    // so a plain null check would not promote them.
+    final artist = detail.artist;
+    final album = detail.album;
+    final pl = detail.playlist;
     if (detail.loading) {
       switch (_detailKind(target?.browseId)) {
         case DetailKind.album:
@@ -59,16 +95,15 @@ class DetailScreen extends StatelessWidget {
           return const Center(child: M3ELoadingIndicator());
       }
     }
-    if (detail.error != null) {
+    if (detail.error case final error?) {
       return Center(
-        child: ErrorBox(message: detail.error!, onRetry: state.reloadDetail),
+        child: ErrorBox(message: error, onRetry: state.reloadDetail),
       );
     }
     Widget body;
-    if (detail.artist != null) {
-      body = ArtistScreen(artist: detail.artist!);
-    } else if (detail.album != null) {
-      final album = detail.album!;
+    if (artist != null) {
+      body = ArtistScreen(artist: artist);
+    } else if (album != null) {
       body = AlbumPlaylistView(
         title: album.title.isNotEmpty
             ? album.title
@@ -85,8 +120,7 @@ class DetailScreen extends StatelessWidget {
         showViews: true,
         topPadding: 16,
       );
-    } else if (detail.playlist != null) {
-      final pl = detail.playlist!;
+    } else if (pl != null) {
       body = AlbumPlaylistView(
         title: pl.title.isNotEmpty ? pl.title : (target?.title ?? 'Playlist'),
         subtitle: pl.subtitle.isNotEmpty
@@ -120,10 +154,10 @@ class DetailScreen extends StatelessWidget {
     }
     // Artist pages keep their own collapsing-banner app bar on every
     // layout; albums and playlists share the chrome below.
-    if (detail.artist != null) return body;
-    final title =
-        detail.album?.title ?? detail.playlist?.title ?? target?.title ?? '';
+    if (artist != null) return body;
+    final title = album?.title ?? pl?.title ?? target?.title ?? '';
     final artUrl = target == null ? null : _artUrlFor(detail, target);
+
     // The page's own controls (hero pills, the sort chip, like state,
     // sliders) take the cover's accent; the wash behind them was already
     // derived from the same palette. Rebuilt on paletteTick so a cover
@@ -151,8 +185,8 @@ class DetailScreen extends StatelessWidget {
               child: _DetailScrollFade(
                 title: title,
                 onBack: state.goBack,
-                trailing: target != null && detail.album != null
-                    ? DetailMenuButton(item: target, album: detail.album!)
+                trailing: target != null && album != null
+                    ? DetailMenuButton(item: target, album: album)
                     : null,
                 body: body,
               ),
@@ -161,22 +195,6 @@ class DetailScreen extends StatelessWidget {
         ),
       ),
     );
-  }
-
-  /// Cover whose palette washes the background behind an open
-  /// album/playlist: the detail's own art, else the first track's
-  /// cover, else the originating card's thumbnail.
-  String? _artUrlFor(DetailUiState detail, BrowseItem item) {
-    final covers =
-        (detail.album?.tracks ?? detail.playlist?.tracks ?? const <Track>[])
-            .map((t) => t.displayArtwork)
-            .whereType<String>()
-            .where((u) => u.isNotEmpty)
-            .toSet()
-            .toList();
-    return detail.album?.artworkOr(item) ??
-        detail.playlist?.artworkOr(item) ??
-        (covers.isEmpty ? null : covers.first);
   }
 }
 
@@ -207,13 +225,8 @@ class _DetailScrollFadeState extends State<_DetailScrollFade> {
   bool _onScroll(ScrollNotification notification) {
     final pixels = notification.metrics.pixels;
     if (pixels != _scrollPixels.value) _scrollPixels.value = pixels;
-    return false;
-  }
 
-  @override
-  void dispose() {
-    _scrollPixels.dispose();
-    super.dispose();
+    return false;
   }
 
   @override
@@ -236,6 +249,12 @@ class _DetailScrollFadeState extends State<_DetailScrollFade> {
       ],
     );
   }
+
+  @override
+  void dispose() {
+    _scrollPixels.dispose();
+    super.dispose();
+  }
 }
 
 /// Skeleton album/playlist detail: the same panel as the loaded
@@ -248,7 +267,6 @@ class _DetailSkeleton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Skeletonizer(
-      enabled: true,
       enableSwitchAnimation: true,
       child: AlbumPlaylistView(
         title: 'Loading songs',

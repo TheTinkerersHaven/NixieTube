@@ -6,6 +6,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:nixietube/core/innertube/track_merge.dart';
 import 'package:nixietube/core/models/models.dart';
 
+/// A known running time for the current track, in seconds: long enough to
+/// tell apart from the shorter duration an incoming row offers.
+const _knownDurationSec = 200;
+
 Track _track({
   String videoId = 'v1',
   String title = 'Title',
@@ -202,10 +206,10 @@ void main() {
     test('fills a missing duration but never overwrites a known one', () {
       expect(
         mergeTrack(
-          _track(durationSec: 200),
+          _track(durationSec: _knownDurationSec),
           _incoming(durationSec: 100),
         ).durationSec,
-        200,
+        _knownDurationSec,
       );
       expect(
         mergeTrack(_track(), _incoming(durationSec: 100)).durationSec,
@@ -240,7 +244,7 @@ void main() {
         title: 'Song',
         artists: const [ArtistRef('A', browseId: 'UC1')],
         album: const AlbumRef('Album', kind: ReleaseKind.album, year: '2024'),
-        durationSec: 200,
+        durationSec: _knownDurationSec,
         explicit: true,
       );
       final out = mergeTrack(current, _incoming());

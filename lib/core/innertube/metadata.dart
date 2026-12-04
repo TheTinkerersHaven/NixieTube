@@ -5,7 +5,7 @@
 
 import 'dart:io' show Platform;
 
-import '../models/models.dart';
+import 'package:nixietube/core/models/models.dart';
 
 /// YouTube topic id for music.
 const musicTopicId = '/m/04rlf';
@@ -21,8 +21,11 @@ final RegExp _nonAlnum = RegExp(r'[^\p{L}\p{N}]+', unicode: true);
 String canonical(String value) =>
     value.toLowerCase().replaceAll(_nonAlnum, ' ').trim();
 
+/// Digits in a year: the only bare four-digit run a subtitle carries.
+const _yearDigits = 4;
+
 bool _isFourDigitYear(String v) =>
-    v.length == 4 &&
+    v.length == _yearDigits &&
     (v.startsWith('19') || v.startsWith('20')) &&
     int.tryParse(v) != null;
 
@@ -31,7 +34,10 @@ final _featureCreditRe = RegExp(
   caseSensitive: false,
 );
 final _featureSegmentRe = RegExp(
-  r'''\s*[\(\[]?(?:feat\.?|ft\.?|featuring|w/)\s+[^)\]]+[\)\]]?''',
+  // The marker has to start a word of its own: an unbounded `ft` matched
+  // inside "left", "Soft" and the like, and then stripped the rest of the
+  // title along with it.
+  r'''\s*[\(\[]?\b(?:feat\.?|ft\.?|featuring|w/)\s+[^)\]]+[\)\]]?''',
   caseSensitive: false,
 );
 
@@ -58,6 +64,7 @@ String preferredTrackTitle(String current, String candidate) {
           canonical(newTitle.replaceAll(_featureSegmentRe, ''))) {
     return newTitle;
   }
+
   return oldTitle;
 }
 
@@ -81,6 +88,7 @@ bool isReleaseNoise(String value) {
   };
   final v = canonical(value);
   if (noise.contains(v)) return true;
+
   return _isFourDigitYear(v);
 }
 
@@ -88,12 +96,14 @@ bool isReleaseNoise(String value) {
 /// "Release - Topic") as opposed to real artist channels.
 bool isGenericReleaseOwner(String owner) {
   final t = owner.trim().toLowerCase();
+
   return t == 'release' || t == 'release - topic';
 }
 
 /// True for a bare release-type token ("album", "single", "EP").
 bool isReleaseTypeTag(String value) {
   const tags = {'album', 'single', 'compilation', 'mixtape', 'ep'};
+
   return tags.contains(canonical(value));
 }
 
@@ -101,8 +111,9 @@ bool isReleaseTypeTag(String value) {
 /// the spellings the token check misses ("E.P.", "eptrack"). Broader
 /// than [isReleaseTypeTag] for free-form subtitles.
 bool hasReleaseType(String value) {
-  final compact = value.toLowerCase().replaceAll(RegExp(r'[^a-z]'), '');
+  final compact = value.toLowerCase().replaceAll(RegExp('[^a-z]'), '');
   final tokens = canonical(value).split(' ');
+
   return isReleaseTypeTag(value) ||
       tokens.any(
         (t) =>
@@ -122,21 +133,29 @@ bool hasReleaseType(String value) {
 /// Distributor uploads ("Release - Topic" channels) often carry no
 /// artist in their tags, so `fixup` falls back to the
 /// placeholder and only InnerTube's watch-next panel names the real
-/// credit. Such tracks need [InnerTube.enrichTrack] to heal.
+/// credit. Such tracks need `InnerTube.enrichTrack` to heal.
 bool hasGenericReleaseArtist(Track track) {
   if (track.artists.isEmpty) return true;
+
   return canonical(track.artistNames()) == 'release';
 }
+
+/// Length of the `' - topic'` suffix a Topic channel name carries.
+const _topicSuffixLength = 8;
+
+/// Length of the `'VEVO'` suffix a label channel name carries.
+const _vevoSuffixLength = 4;
 
 /// "Daft Punk - Topic" -> "Daft Punk", "AdeleVEVO" -> "Adele".
 String normalizeArtist(String name) {
   var n = name.trim();
-  if (n.length > 8 && n.toLowerCase().endsWith(' - topic')) {
-    n = n.substring(0, n.length - 8).trim();
+  if (n.length > _topicSuffixLength && n.toLowerCase().endsWith(' - topic')) {
+    n = n.substring(0, n.length - _topicSuffixLength).trim();
   }
-  if (n.length > 4 && n.toUpperCase().endsWith('VEVO')) {
-    n = n.substring(0, n.length - 4).trim();
+  if (n.length > _vevoSuffixLength && n.toUpperCase().endsWith('VEVO')) {
+    n = n.substring(0, n.length - _vevoSuffixLength).trim();
   }
+
   return n.trim().isEmpty ? name : n;
 }
 
@@ -170,6 +189,7 @@ String? _artistFromTags(String title, List<String> tags) {
       if (t.isNotEmpty) return t;
     }
   }
+
   return null;
 }
 
@@ -205,11 +225,16 @@ String? _artistFromTags(String title, List<String> tags) {
   if (_versionWords.contains(suffixHead)) {
     return (artist: ownerArtist, title: cleanTitle);
   }
+
   return (artist: candidate, title: suffix);
 }
 
 String? _nonEmpty(String s) => s.isEmpty ? null : s;
 
+/// The album a distributor upload belongs to, read out of its tags with `title`
+/// and `artist` to recognise the release among them. Null when `rawOwner` is
+/// not a generic release channel, when there are no tags, or when the tags
+/// describe a single.
 String? albumFromTags(
   String title,
   String artist,
@@ -221,6 +246,7 @@ String? albumFromTags(
   final artistKey = canonical(artist);
   final meaningful = tags.where((tag) {
     final key = canonical(tag);
+
     return key.isNotEmpty && key != titleKey && !isReleaseNoise(key);
   }).toList();
   final meaningfulKeys = meaningful.map(canonical).toSet();
@@ -241,6 +267,7 @@ String? albumFromTags(
       if (beforeType.length == 1 && canonical(beforeType[0]) == artistKey) {
         return _nonEmpty(title.trim());
       }
+
       return null;
     }
     final explicitType = beforeTitle.any(hasReleaseType);
@@ -257,6 +284,7 @@ String? albumFromTags(
       canonical(meaningful.first) == artistKey) {
     return _nonEmpty(title.trim());
   }
+
   return null;
 }
 
@@ -271,7 +299,7 @@ ReleaseKind? albumKindFromTags(
 ) {
   if (album == null || !isGenericReleaseOwner(rawOwner)) return null;
   if (canonical(album) == canonical(title)) return ReleaseKind.single;
-  final text = ([album, ...tags]).join(' ');
+  final text = [album, ...tags].join(' ');
   final canon = canonical(text);
   final tokens = canon.split(' ').toSet();
   if (tokens.contains('ep') || text.toLowerCase().contains('e.p.')) {
@@ -280,8 +308,12 @@ ReleaseKind? albumKindFromTags(
   if (tokens.contains('single')) return ReleaseKind.single;
   if (tokens.contains('compilation')) return ReleaseKind.compilation;
   if (tokens.contains('album')) return ReleaseKind.album;
+
   return null;
 }
+
+/// Seconds in an hour, for the `H` field of an ISO-8601 duration.
+const _secondsPerHour = 3600;
 
 /// ISO-8601 durations ("PT4M13S") to seconds; 0 when unparseable.
 int isoDuration(String? raw) {
@@ -293,10 +325,11 @@ int isoDuration(String? raw) {
   final h = int.tryParse(m.group(1) ?? '') ?? 0;
   final min = int.tryParse(m.group(2) ?? '') ?? 0;
   final s = int.tryParse(m.group(3) ?? '') ?? 0;
-  return h * 3600 + min * 60 + s;
+
+  return h * _secondsPerHour + min * 60 + s;
 }
 
-bool _isRegionBlocked(Map video, String region) {
+bool _isRegionBlocked(Map<dynamic, dynamic> video, String region) {
   if (region.trim().isEmpty) return false;
   final content = video['contentDetails'];
   final rr = content is Map ? content['regionRestriction'] : null;
@@ -307,11 +340,12 @@ bool _isRegionBlocked(Map video, String region) {
   if (allowed != null) {
     return !allowed.whereType<String>().any((c) => c == region);
   }
+
   return false;
 }
 
 /// Keep iff YouTube classifies the video as music and it plays in-region.
-bool keepTrack(Map video, String region) {
+bool keepTrack(Map<dynamic, dynamic> video, String region) {
   final snippet = video['snippet'];
   if (snippet is Map && snippet['categoryId'] == '10') return true;
   final details = video['topicDetails'];
@@ -322,6 +356,7 @@ bool keepTrack(Map video, String region) {
   if (cats.isEmpty || !cats.any((c) => c.toLowerCase().contains('music'))) {
     return false;
   }
+
   return !_isRegionBlocked(video, region);
 }
 
@@ -330,9 +365,10 @@ bool keepTrack(Map video, String region) {
 String systemRegion() {
   final locale = Platform.localeName; // e.g. "it_IT"
   final country = locale.split('_').skip(1).firstOrNull;
-  final code = (country ?? '').split(RegExp(r'[.@]')).first.toUpperCase();
+  final code = (country ?? '').split(RegExp('[.@]')).first.toUpperCase();
   if (code.length == 2 && RegExp(r'^[A-Z]{2}$').hasMatch(code)) {
     return code;
   }
+
   return 'US';
 }

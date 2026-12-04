@@ -15,8 +15,8 @@
 // publishes per version (player_presolver.dart, produced by
 // tool/ejs_presolve.js) and only parses locally when no such copy exists.
 // That artifact is the whole player too, so it is shipped and compiled once
-// per version: the phone's WebView keeps the compiled `_result` on `window`,
-// and a later solve for the same version carries only the challenges.
+// per version: each engine keeps the compiled `_result` on `window`, and a
+// later solve for the same version carries only the challenges.
 //
 // The solver is a vendored, generated bundle (assets/js): `yt.solver.lib`
 // carries meriyah (ISC) and astring (MIT), and `yt.solver.core` is the
@@ -40,12 +40,15 @@ import 'dart:isolate';
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart' show rootBundle;
+import 'package:nixietube/core/innertube/desktop_webview_solver.dart';
+import 'package:nixietube/sys/log.dart';
 
-import '../../sys/log.dart';
-import 'desktop_webview_solver.dart';
+/// Tries spent waiting for the WebView host to publish its solve hook: each
+/// one waits 100 ms, so the solver gives the host about three seconds.
+const _webViewHookWaitTries = 30;
 
 /// Diagnostics for the JavaScript challenge solver.
-final _log = TaggedLog('jsc');
+const _log = TaggedLog('jsc');
 
 /// Runs one JavaScript expression in the platform WebView and returns its
 /// string result. Installed by the app's hidden WebView host on phones.
@@ -56,8 +59,10 @@ WebViewSolveHook? webviewSolveHook;
 
 /// A challenge the solver could not answer.
 class JsChallengeException implements Exception {
+  /// Carries the reason a challenge went unanswered.
   const JsChallengeException(this.message);
 
+  /// What went wrong, as a sentence for the log.
   final String message;
 
   @override
@@ -124,9 +129,9 @@ String _presolvedCall(
 /// Without [preprocessed] the script compiles nothing and reports `cold`
 /// when the engine does not hold the player yet.
 ///
-/// That state lives in the engine on purpose: a document the host reloaded,
-/// a WebView the system killed and the desktop solver's fresh page after
-/// every retire all start empty, and the next solve compiles again.
+/// That state lives in the engine on purpose: a document the host reloaded
+/// or a WebView the system killed starts empty, and the next solve compiles
+/// again — which is what the `cold` probe is for.
 @visibleForTesting
 String presolvedSolveScript({
   required String playerId,
@@ -140,6 +145,7 @@ String presolvedSolveScript({
     if (sigChallenges.isNotEmpty) {'type': 'sig', 'challenges': sigChallenges},
     if (nChallenges.isNotEmpty) {'type': 'n', 'challenges': nChallenges},
   ]);
+
   return '''
 (() => {
   const held = window.__jscPlayers || (window.__jscPlayers = {id: null, result: null});
@@ -180,40 +186,14 @@ Future<String> _encodeInput(Map<String, Object?> input) =>
 
 /// [ChallengeSolver] backed by the vendored EJS bundle.
 class JsChallengeSolver implements ChallengeSolver {
+  /// Gives up on a single solve after `timeout`, which defaults to 45 seconds.
   JsChallengeSolver({this.timeout = const Duration(seconds: 45)});
 
   /// Upper bound for one solve. A hung solve must not pin the player.
   final Duration timeout;
 
-  String? _lib;
-  String? _core;
-  Future<void>? _loading;
+  Future<({String lib, String core})>? _loading;
   DesktopWebViewChallengeSolver? _desktop;
-
-  /// Loads the vendored solver bundle once.
-  Future<void> _ensureLoaded() {
-    if (_lib != null && _core != null) return Future.value();
-    return _loading ??= () async {
-      final scripts = await Future.wait([
-        rootBundle.loadString('assets/js/yt.solver.lib.js'),
-        rootBundle.loadString('assets/js/yt.solver.core.min.js'),
-      ]);
-      _lib = scripts[0];
-      _core = scripts[1];
-    }();
-  }
-
-  /// The WebView solve hook, waiting briefly for the host to publish it.
-  /// The WebView host loads the solver bundle at startup; a play in the
-  /// first moments may beat it. Null when it never came up.
-  Future<WebViewSolveHook?> _waitForWebViewHook() async {
-    var hook = webviewSolveHook;
-    for (var i = 0; i < 30 && hook == null; i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-      hook = webviewSolveHook;
-    }
-    return hook;
-  }
 
   /// Creates the desktop solver window ahead of the first play, so the
   /// first age-restricted track does not pay for it. Best-effort.
@@ -223,11 +203,11 @@ class JsChallengeSolver implements ChallengeSolver {
     // WebView as soon as the host mounts.
     if (Platform.isAndroid || Platform.isIOS) return;
     try {
-      await _ensureLoaded();
+      final bundle = await _ensureLoaded();
       final desktop = _desktop ??= DesktopWebViewChallengeSolver();
-      await desktop.solve(lib: _lib!, core: _core!, script: '1', retire: false);
+      await desktop.solve(lib: bundle.lib, core: bundle.core, script: '1');
       _log.d('solver warm');
-    } catch (error) {
+    } on Object catch (error) {
       _log.w('solver warm-up failed: $error');
     }
   }
@@ -260,13 +240,13 @@ class JsChallengeSolver implements ChallengeSolver {
     }
     final watch = Stopwatch()..start();
     // A version the engine already holds answers from the compiled script,
-    // so only the first solve for it ships the artifact. Only the phone's
-    // WebView outlives a solve: the desktop solver retires its document
-    // after every script, so there the artifact always travels with the
-    // call. Asked without the source and reporting `cold`, a document that
-    // did not survive is noticed instead of answered with a broken solve.
-    final mobile = Platform.isAndroid || Platform.isIOS;
-    final retainId = usePresolved && mobile ? playerId : null;
+    // so only the first solve for it ships the artifact. Both engines keep
+    // their document now — the desktop solver stopped retiring it once a
+    // probe showed a blank page takes repeated `Function(...)` — so the
+    // 3.8 MB artifact travels once per player version, not once per solve.
+    // Asked without the source and reporting `cold`, a document that did
+    // not survive is noticed instead of answered with a broken solve.
+    final retainId = usePresolved ? playerId : null;
     String output;
     if (retainId != null && retainId.isNotEmpty) {
       // The artifact is megabytes: building the call string on the thread
@@ -293,7 +273,7 @@ class JsChallengeSolver implements ChallengeSolver {
           'preprocessed_player': presolved,
         } else ...{
           'type': 'player',
-          'player': raw!,
+          'player': raw,
         },
         'requests': [
           if (sigChallenges.isNotEmpty)
@@ -308,11 +288,11 @@ class JsChallengeSolver implements ChallengeSolver {
 
     final decoded = _decode(output);
     if (decoded is! Map || decoded['type'] != 'result') {
-      throw JsChallengeException('unexpected solver output');
+      throw const JsChallengeException('unexpected solver output');
     }
     final responses = decoded['responses'];
     if (responses is! List) {
-      throw JsChallengeException('missing responses');
+      throw const JsChallengeException('missing responses');
     }
     final solved = <String, String>{};
     for (final response in responses) {
@@ -324,7 +304,7 @@ class JsChallengeSolver implements ChallengeSolver {
       });
     }
     if (solved.isEmpty) {
-      throw JsChallengeException('no challenge was solved');
+      throw const JsChallengeException('no challenge was solved');
     }
     _log.d(
       'solved ${sigChallenges.length} sig / ${nChallenges.length} n '
@@ -333,7 +313,31 @@ class JsChallengeSolver implements ChallengeSolver {
       '(${usePresolved ? 'pre-solved' : 'local AST'}) '
       'in ${watch.elapsedMilliseconds} ms',
     );
+
     return solved;
+  }
+
+  /// Loads the vendored solver bundle once and hands back both scripts.
+  Future<({String lib, String core})> _ensureLoaded() => _loading ??= () async {
+    final scripts = await Future.wait([
+      rootBundle.loadString('assets/js/yt.solver.lib.js'),
+      rootBundle.loadString('assets/js/yt.solver.core.min.js'),
+    ]);
+
+    return (lib: scripts[0], core: scripts[1]);
+  }();
+
+  /// The WebView solve hook, waiting briefly for the host to publish it.
+  /// The WebView host loads the solver bundle at startup; a play in the
+  /// first moments may beat it. Null when it never came up.
+  Future<WebViewSolveHook?> _waitForWebViewHook() async {
+    var hook = webviewSolveHook;
+    for (var i = 0; i < _webViewHookWaitTries && hook == null; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      hook = webviewSolveHook;
+    }
+
+    return hook;
   }
 
   /// Runs [script] in the solver engine and returns what it produced.
@@ -346,15 +350,17 @@ class JsChallengeSolver implements ChallengeSolver {
       if (hook == null) {
         throw const JsChallengeException('solver WebView is not ready');
       }
+
       return hook(script).timeout(timeout);
     }
     // The desktop WebView carries the bundle so it can parse a raw player
     // script. A pre-solved one answers without it, but the document is
     // shared with the fallback, so it is loaded either way.
-    await _ensureLoaded();
+    final bundle = await _ensureLoaded();
     final desktop = _desktop ??= DesktopWebViewChallengeSolver();
+
     return desktop
-        .solve(lib: _lib!, core: _core!, script: script)
+        .solve(lib: bundle.lib, core: bundle.core, script: script)
         .timeout(timeout);
   }
 
@@ -362,6 +368,7 @@ class JsChallengeSolver implements ChallengeSolver {
   /// JSON-encoded result string, desktop returns the object directly.
   static Object? _decode(String output) {
     final decoded = jsonDecode(output);
+
     return decoded is String ? jsonDecode(decoded) : decoded;
   }
 

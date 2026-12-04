@@ -64,6 +64,17 @@ Future<void> _pumpHeader(
   );
 }
 
+// The rail's viewport is 400px over 20 cards of 200px: a page is 400px,
+// so the end of the list sits at 3600 and one page back from it at 3200.
+const _viewportWidthPx = 400;
+const _secondPagePx = 800;
+const _maxExtentPx = 3600;
+const _lastPageStartPx = 3200;
+const _cardCount = 20;
+
+/// Layout sizes are asserted to within half a pixel.
+const _heightTolerancePx = 0.5;
+
 void main() {
   testWidgets('arrows move exactly one viewport page', (tester) async {
     final controller = ScrollController();
@@ -72,15 +83,15 @@ void main() {
 
     await tester.tap(find.byTooltip('Scroll right'));
     await tester.pumpAndSettle();
-    expect(controller.offset, 400);
+    expect(controller.offset, _viewportWidthPx);
 
     await tester.tap(find.byTooltip('Scroll right'));
     await tester.pumpAndSettle();
-    expect(controller.offset, 800);
+    expect(controller.offset, _secondPagePx);
 
     await tester.tap(find.byTooltip('Scroll left'));
     await tester.pumpAndSettle();
-    expect(controller.offset, 400);
+    expect(controller.offset, _viewportWidthPx);
   });
 
   testWidgets('paging clamps at the end instead of overshooting', (
@@ -91,15 +102,15 @@ void main() {
     await _pumpRail(tester, controller);
 
     // 20 × 200px cards in a 400px viewport: max extent is 3600.
-    for (var i = 0; i < 20; i++) {
+    for (var i = 0; i < _cardCount; i++) {
       await tester.tap(find.byTooltip('Scroll right'));
       await tester.pumpAndSettle();
     }
-    expect(controller.offset, 3600);
+    expect(controller.offset, _maxExtentPx);
 
     await tester.tap(find.byTooltip('Scroll left'));
     await tester.pumpAndSettle();
-    expect(controller.offset, 3200);
+    expect(controller.offset, _lastPageStartPx);
   });
 
   testWidgets('a trailing button cannot make the heading taller', (
@@ -120,7 +131,7 @@ void main() {
     expect(plain, greaterThan(sectionHeaderGap));
   });
 
-  testWidgets('a desk heading is the arrows\' row, with or without a button', (
+  testWidgets("a desk heading is the arrows' row, with or without a button", (
     tester,
   ) async {
     await _pumpHeader(tester, size: const Size(1200, 800));
@@ -132,7 +143,10 @@ void main() {
       trailing: (height) => SizedBox(height: height, width: 80),
     );
     expect(tester.getSize(find.byType(RailHeader)).height, arrows);
-    expect(arrows, closeTo(railHeadingHeight + sectionHeaderGap, 0.5));
+    expect(
+      arrows,
+      closeTo(railHeadingHeight + sectionHeaderGap, _heightTolerancePx),
+    );
 
     // A rail with nothing to scroll draws no arrows but keeps the same
     // row, so its heading is not shorter than the ones beside it.

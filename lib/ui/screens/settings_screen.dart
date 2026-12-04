@@ -8,32 +8,32 @@
 
 import 'dart:async' show unawaited;
 
-import 'package:material_ui/material_ui.dart';
 import 'package:m3e_core/m3e_core.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:nixietube/core/models/audio_quality.dart';
+import 'package:nixietube/core/player/stream_proxy.dart';
+import 'package:nixietube/sys/discord.dart';
+import 'package:nixietube/sys/lastfm.dart';
+import 'package:nixietube/sys/listenbrainz.dart';
+import 'package:nixietube/sys/mpris.dart';
+import 'package:nixietube/sys/platform_features.dart';
+import 'package:nixietube/sys/sys_config.dart';
+import 'package:nixietube/sys/updater.dart';
+import 'package:nixietube/sys/version.dart';
+import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/theme.dart';
+import 'package:nixietube/ui/widgets/browser_login_dialog.dart';
+import 'package:nixietube/ui/widgets/lastfm_auth_actions.dart';
+import 'package:nixietube/ui/widgets/page_swap.dart';
+import 'package:nixietube/ui/widgets/screen_list.dart';
 import 'package:provider/provider.dart';
-
-import '../../core/models/audio_quality.dart';
-import '../../core/player/stream_proxy.dart';
-import '../../sys/discord.dart';
-import '../../sys/lastfm.dart';
-import '../../sys/listenbrainz.dart';
-import '../../sys/mpris.dart';
-import '../../sys/platform_features.dart';
-import '../../sys/sys_config.dart';
-import '../../sys/updater.dart';
-import '../../sys/version.dart';
-import '../app_state.dart';
-import '../theme.dart';
-import '../widgets/page_swap.dart';
-import '../widgets/screen_list.dart';
-import '../widgets/browser_login_dialog.dart';
-import '../widgets/lastfm_auth_actions.dart';
 
 /// Whether the settings list has the MPRIS row at all: MPRIS is a Linux
 /// session-bus interface, so on any other host the integrations section
 /// is Discord only and says so in its heading.
 /// Account, playback, accessibility and app settings.
 class SettingsScreen extends StatefulWidget {
+  /// Creates the settings screen; it reads its state from the context.
   const SettingsScreen({super.key});
 
   @override
@@ -50,7 +50,7 @@ enum _SettingsCategory {
   ),
   playback(
     'Playback',
-    'Listening history reporting and offline audio.',
+    'Transitions, output and offline audio.',
     Icons.play_circle_rounded,
   ),
   appearance(
@@ -65,7 +65,7 @@ enum _SettingsCategory {
   ),
   connections(
     'Connections',
-    'Media keys, Discord presence and play scrobbling.',
+    'Listening history, scrobbling and integrations.',
     Icons.hub_rounded,
   ),
   updates(
@@ -91,6 +91,15 @@ enum _SettingsCategory {
   final IconData icon;
 }
 
+/// Whether the index offers [category] on this host.
+///
+/// Only App updates is host-dependent: a phone build cannot replace its own
+/// binary, and the release page it would send the user to carries the Linux
+/// AppImage alone.
+bool _offeredHere(_SettingsCategory category) =>
+    category != _SettingsCategory.updates ||
+    supportsSelfUpdate(currentPlatform());
+
 class _SettingsScreenState extends State<SettingsScreen> {
   /// The category the user opened, or null while the index is showing.
   _SettingsCategory? _open;
@@ -109,45 +118,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _open = null;
   });
 
-  @override
-  Widget build(BuildContext context) {
-    // The update banner opens Settings with App updates in mind: jump
-    // straight into that category instead of making the user find it.
-    final state = context.read<AppState>();
-    if (state.focusAppUpdates && _open == null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        state.clearAppUpdatesFocus();
-        setState(() => _open = _SettingsCategory.updates);
-      });
-    }
-    final open = _open;
-    // A phone's back press asks the app to go back: while a category is
-    // open that means returning to the index, not leaving Settings.
-    // Vetoing the pop also keeps the system from previewing a pop this
-    // page would then refuse.
-    return PopScope(
-      canPop: open == null,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _closeCategory();
-      },
-      // The index and a category are two pages of one slot: swap them
-      // with the app's page motion instead of cutting between them.
-      child: PageSwap(
-        forward: _forward,
-        child: KeyedSubtree(
-          key: ValueKey(open),
-          child: open == null
-              ? _index(context, state)
-              : _category(context, state, open),
-        ),
-      ),
-    );
-  }
+  /// The categories this host offers, in the order the index shows them.
+  ///
+  /// A phone drops App updates: the release page carries the Linux
+  /// AppImage, and a phone build has no executable of its own to replace,
+  /// so the row would open a page with nothing usable on it. The version is
+  /// still on the index footer.
+  List<_SettingsCategory> _categories() => [
+    for (final category in _SettingsCategory.values)
+      if (_offeredHere(category)) category,
+  ];
 
   /// The first screen: one row per category, each opening its own page.
   Widget _index(BuildContext context, AppState state) {
     final scheme = Theme.of(context).colorScheme;
+    final categories = _categories();
+
     return _page(
       context,
       title: 'Settings',
@@ -158,10 +144,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _SettingsSegments(
           // The list owns the tap, so the whole segment is the target —
           // padding included — and the press animation covers it.
-          onTap: (i) => _openCategory(_SettingsCategory.values[i]),
+          onTap: (i) => _openCategory(categories[i]),
           children: [
-            for (final category in _SettingsCategory.values)
-              _CategoryRow(category: category),
+            for (final category in categories) _CategoryRow(category: category),
           ],
         ),
         const SizedBox(height: 24),
@@ -190,16 +175,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
     title: category.title,
     subtitle: category.subtitle,
     onBack: _closeCategory,
+    backOnWide: true,
     children: _controls(context, state, category),
   );
 
   /// The page shell shared by the index and every category: a large title
-  /// (with the app's back button on a phone) above the scrolling body.
+  /// with the app's back button beside it — in a phone's top bar, or on
+  /// the title line itself on a wide window when [backOnWide] asks for it
+  /// — above the scrolling body.
   Widget _page(
     BuildContext context, {
     required String title,
     String? subtitle,
     VoidCallback? onBack,
+    bool backOnWide = false,
     required List<Widget> children,
   }) {
     final compact = isCompactLayout(context);
@@ -216,11 +205,38 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ],
     ];
     if (!compact) {
+      // A wide window has no top bar to carry the way back, so a
+      // category's arrow rides on the title's own line — the layout the
+      // album pages' header already uses. Without it a category
+      // stranded whoever opened it: nothing else on the page leads to
+      // the index. The index itself is reached from the rail, so it
+      // keeps the bare heading it has always had.
       return screenColumn(
         context: context,
-        children: [...heading, const SizedBox(height: 16), ...children],
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (backOnWide && onBack != null)
+                IconButton(
+                  icon: const Icon(Icons.arrow_back_rounded),
+                  tooltip: 'Back',
+                  onPressed: onBack,
+                ),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: heading,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          ...children,
+        ],
       );
     }
+
     return Column(
       children: [
         SafeArea(
@@ -270,13 +286,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
   ) {
     switch (category) {
       case _SettingsCategory.account:
-        return [_SettingsCard(child: const _AccountCard())];
+        return [
+          const _SettingsGroup(
+            title: 'Session',
+            subtitle: 'The YouTube Music account the app reads and plays with.',
+            // Not a segmented list: the card owns a text field, and the list
+            // rebuilds its children on focus changes.
+            segmented: false,
+            children: [_AccountCard()],
+          ),
+        ];
       case _SettingsCategory.playback:
         // Selected here rather than in build: only this page rebuilds
-        // when the toggle flips.
-        final reportPlayback = context.select<AppState, bool>(
-          (s) => s.config.reportPlayback,
-        );
+        // when a toggle flips.
         final audioCache = context.select<AppState, bool>(
           (s) => s.config.audioCacheEnabled,
         );
@@ -302,19 +324,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
           (s) => s.config.loudnessNormalization,
         );
         return [
-          _SettingsSegments(
+          _SettingsGroup(
+            title: 'Track transitions',
+            subtitle: 'How one song hands over to the next.',
             children: [
-              _ToggleRow(
-                title: 'Report listening history',
-                subtitle:
-                    'Send watchtime beacons so plays appear in your '
-                    'YouTube history.',
-                value: reportPlayback,
-                onChanged: (v) {
-                  state.config.setBool('reportPlayback', v);
-                  state.refreshConfig();
-                },
-              ),
               _ToggleRow(
                 title: 'Seamless playback',
                 subtitle: seamless
@@ -343,6 +356,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     state.refreshConfig();
                   },
                 ),
+            ],
+          ),
+          _SettingsGroup(
+            title: 'Output',
+            subtitle: 'What the player asks for and what it gives back.',
+            children: [
               _ChoiceRow<AudioQuality>(
                 title: 'Audio quality',
                 subtitle:
@@ -357,10 +376,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
               _SteppedSliderRow(
                 title: 'Output attenuation',
-                subtitle:
-                    'Takes this much off every track, under the volume '
-                    'slider, for a mix that sits too hot or a system that '
-                    'needs the headroom.',
+                // A phone has no volume slider in the player, so the trim is
+                // described on its own there instead of under a control that
+                // is not on screen.
+                subtitle: supportsVolumeSlider(currentPlatform())
+                    ? 'Takes this much off every track, under the volume '
+                          'slider, for a mix that sits too hot or a system '
+                          'that needs the headroom.'
+                    : 'Takes this much off every track, for a mix that sits '
+                          'too hot or a system that needs the headroom. The '
+                          'volume keys still set the level.',
                 values: attenuationDbSteps,
                 value: attenuationDb,
                 format: _formatAttenuation,
@@ -376,9 +401,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
               _ToggleRow(
                 title: 'Volume normalization',
                 subtitle: normalize
-                    ? 'Tracks sit at YouTube\'s reference level: a '
-                          'loudly mastered song is brought down to match '
-                          'the ones around it.'
+                    ? "Tracks sit at YouTube's reference level: a loudly "
+                          'mastered song is brought down and a quiet one '
+                          'brought up, so they match. The correction stops '
+                          'at 12 dB either way.'
                     : 'Each track plays at the level it was mastered at, so '
                           'some are noticeably louder than others.',
                 value: normalize,
@@ -388,6 +414,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   state.refreshConfig();
                 },
               ),
+            ],
+          ),
+          _SettingsGroup(
+            title: 'Offline',
+            subtitle: 'Songs kept on disk so the queue survives the network.',
+            children: [
               _ToggleRow(
                 title: 'Keep audio on disk',
                 subtitle:
@@ -444,7 +476,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ];
       case _SettingsCategory.appearance:
         return [
-          _SettingsSegments(children: const [_ThemeCard()]),
+          const _SettingsGroup(
+            title: 'Colour',
+            subtitle: 'Where the palette comes from and how it is pinned.',
+            children: [_ThemeCard()],
+          ),
         ];
       case _SettingsCategory.accessibility:
         final highContrast = context.select<AppState, bool>(
@@ -457,7 +493,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
           (s) => s.config.underlineLinks,
         );
         return [
-          _SettingsSegments(
+          _SettingsGroup(
+            title: 'Display',
+            subtitle: 'How much the interface leans on colour and motion.',
             children: [
               _ToggleRow(
                 title: 'High contrast',
@@ -481,6 +519,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   state.refreshConfig();
                 },
               ),
+            ],
+          ),
+          _SettingsGroup(
+            title: 'Links',
+            subtitle: 'How tappable text reads in the info tab.',
+            children: [
               _ToggleRow(
                 title: 'Underline links',
                 subtitle:
@@ -499,7 +543,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         return [const _ConnectionsSegments()];
       case _SettingsCategory.updates:
         return [
-          _SettingsSegments(children: const [_AppUpdatesCard()]),
+          const _SettingsSegments(children: [_AppUpdatesCard()]),
         ];
       case _SettingsCategory.debug:
         return [
@@ -518,9 +562,51 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ];
       case _SettingsCategory.setup:
         return [
-          _SettingsSegments(children: const [_OnboardingCard()]),
+          const _SettingsSegments(children: [_OnboardingCard()]),
         ];
     }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    // The update banner opens Settings with App updates in mind: jump
+    // straight into that category instead of making the user find it.
+    final state = context.read<AppState>();
+    if (state.focusAppUpdates && _open == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        state.clearAppUpdatesFocus();
+        setState(() => _open = _SettingsCategory.updates);
+      });
+    }
+    final open = _open;
+
+    // A phone's back press asks the app to go back: while a category is
+    // open that means returning to the index, not leaving Settings.
+    // Vetoing the pop also keeps the system from previewing a pop this
+    // page would then refuse.
+    return PopScope(
+      canPop: open == null,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _closeCategory();
+      },
+      // The index and a category are two pages of one slot: swap them
+      // with the app's page motion instead of cutting between them. A
+      // category is one level down the hierarchy, so it arrives along the
+      // axis from the end — in from the right, the way a pushed page comes
+      // in — and the index comes back the same way in reverse. It is the
+      // horizontal move on every layout: a vertical one on a tall window
+      // travelled so far it read as a scroll through the page.
+      child: PageSwap(
+        forward: _forward,
+        child: KeyedSubtree(
+          key: ValueKey(open),
+          child: open == null
+              ? _index(context, state)
+              : _category(context, state, open),
+        ),
+      ),
+    );
   }
 }
 
@@ -535,6 +621,7 @@ class _CategoryRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+
     return Row(
       children: [
         Icon(category.icon, color: scheme.primary),
@@ -568,32 +655,106 @@ const double _settingsSurfaceRadius = 24.0;
 
 /// Inner padding of a settings surface: 16dp horizontal so row content
 /// aligns inside segments and cards alike, 12dp vertical.
-const EdgeInsets _settingsSurfacePadding = EdgeInsets.fromLTRB(16, 12, 16, 12);
+const EdgeInsets _settingsSurfacePadding = EdgeInsets.symmetric(
+  horizontal: 16,
+  vertical: 12,
+);
 
 /// A standalone settings card surface matching the M3 segmented group
 /// styling (expressive radius, surfaceContainer background) without
 /// the list focus-traversal wrappers that disrupt embedded text fields.
-class _SettingsCard extends StatelessWidget {
-  const _SettingsCard({required this.child});
+/// A settings group drawn as one M3 Expressive segmented list: each child
+/// is a segment, so related controls share a surface without divider
+/// lines. Uses the M3E default outer radius and even inner padding so the
+/// segments and their content align on every width.
+/// A labelled block of rows: a small heading over its own card.
+///
+/// A category used to be one flat card, which read as a wall once Playback
+/// held ten rows of very different kinds. Each block now says what its rows
+/// are about, so "Audio quality" and "Keep audio on disk" are visibly about
+/// different things.
+class _SettingsGroup extends StatelessWidget {
+  const _SettingsGroup({
+    required this.title,
+    this.subtitle,
+    required this.children,
+    this.segmented = true,
+  });
+
+  final String title;
+  final String? subtitle;
+  final List<Widget> children;
+
+  /// Whether the rows are segments of one list.
+  ///
+  /// False for a block that is a single card with state of its own — the
+  /// account card holds a text field, and a segmented list re-creates its
+  /// children on focus changes, which used to wipe a pasted cookie.
+  final bool segmented;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(left: 8, right: 8, bottom: 8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                title,
+                style: theme.textTheme.titleSmall?.copyWith(
+                  color: scheme.primary,
+                  letterSpacing: 0.2,
+                ),
+              ),
+              if (subtitle case final String text) ...[
+                const SizedBox(height: 2),
+                Text(
+                  text,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        if (segmented)
+          _SettingsSegments(children: children)
+        else
+          _SettingsSurface(child: Column(children: children)),
+        const SizedBox(height: 20),
+      ],
+    );
+  }
+}
+
+/// The plain card a group uses when its content is one widget of its own.
+class _SettingsSurface extends StatelessWidget {
+  const _SettingsSurface({required this.child});
 
   final Widget child;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+
     return Material(
       color: scheme.surfaceContainer,
-      borderRadius: BorderRadius.circular(_settingsSurfaceRadius),
+      borderRadius: const BorderRadius.all(
+        Radius.circular(_settingsSurfaceRadius),
+      ),
       clipBehavior: Clip.antiAlias,
       child: Padding(padding: _settingsSurfacePadding, child: child),
     );
   }
 }
 
-/// A settings group drawn as one M3 Expressive segmented list: each child
-/// is a segment, so related controls share a surface without divider
-/// lines. Uses the M3E default outer radius and even inner padding so the
-/// segments and their content align on every width.
 class _SettingsSegments extends StatelessWidget {
   const _SettingsSegments({required this.children, this.onTap});
 
@@ -609,7 +770,6 @@ class _SettingsSegments extends StatelessWidget {
   Widget build(BuildContext context) => M3ESegmentedList(
     itemCount: children.length,
     itemBuilder: (context, i) => children[i],
-    outerRadius: _settingsSurfaceRadius,
     padding: _settingsSurfacePadding,
     onTap: onTap,
   );
@@ -671,6 +831,7 @@ class _ChoiceRow<T> extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+
     return Row(
       children: [
         Expanded(
@@ -730,6 +891,7 @@ class _ToggleRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+
     return Row(
       children: [
         Expanded(
@@ -773,6 +935,7 @@ String _formatTrackGap(int ms) {
   if (ms <= 0) return 'no pause';
   if (ms < 1000) return '$ms ms';
   final seconds = ms / 1000;
+
   return '${seconds == seconds.roundToDouble() ? seconds.round() : seconds} s';
 }
 
@@ -805,16 +968,17 @@ class _SteppedSliderRow extends StatefulWidget {
 }
 
 class _SteppedSliderRowState extends State<_SteppedSliderRow> {
-  late int _index = _nearestIndex(widget.values, widget.value);
-
   /// The nearest step, matching how the config reads a stray value.
   static int _nearestIndex(List<int> values, int value) {
     var best = 0;
     for (var i = 1; i < values.length; i++) {
       if ((values[i] - value).abs() < (values[best] - value).abs()) best = i;
     }
+
     return best;
   }
+
+  late int _index = _nearestIndex(widget.values, widget.value);
 
   @override
   void didUpdateWidget(_SteppedSliderRow oldWidget) {
@@ -829,6 +993,7 @@ class _SteppedSliderRowState extends State<_SteppedSliderRow> {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final label = widget.format(widget.values[_index]);
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -941,6 +1106,7 @@ class _ThemeCard extends StatelessWidget {
     );
     final scheme = Theme.of(context).colorScheme;
     final state = context.read<AppState>();
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -948,7 +1114,6 @@ class _ThemeCard extends StatelessWidget {
         const SizedBox(height: 8),
         M3EToggleButtonGroup(
           type: M3EButtonGroupType.connected,
-          size: M3EButtonSize.sm,
           semanticLabel: 'Theme color source',
           selectedIndex: source == ThemeSource.system ? 0 : 1,
           onSelectedIndexChanged: (i) {
@@ -1139,11 +1304,12 @@ class _SwatchDot extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+
     return Tooltip(
       message: '#${value.toRadixString(16).padLeft(8, '0')}',
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(999),
+        borderRadius: const BorderRadius.all(Radius.circular(999)),
         child: Container(
           width: 32,
           height: 32,
@@ -1170,6 +1336,7 @@ class _DebugCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1221,50 +1388,83 @@ class _ConnectionsSegments extends StatelessWidget {
     final mpris = context.watch<MprisService>();
     final discord = context.watch<DiscordPresenceBase>();
     final scheme = Theme.of(context).colorScheme;
+    final reportPlayback = context.select<AppState, bool>(
+      (s) => s.config.reportPlayback,
+    );
     // MPRIS is a Linux session-bus interface: on any other host the
     // service reports itself unsupported and the row is dropped rather
     // than shown dead.
     final showMpris = mpris.supported;
-    return _SettingsSegments(
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (showMpris)
-          _ToggleRow(
-            title: 'MPRIS (media keys, playerctl)',
-            subtitle:
-                mpris.lastError ??
-                (mpris.active ? 'Active on the session bus' : 'Inactive'),
-            subtitleColor: mpris.lastError != null ? scheme.error : null,
-            value: state.config.mprisEnabled,
-            onChanged: (v) {
-              state.config.setBool('mpris.enabled', v);
-              mpris.setEnabled(v);
-              if (v && !mpris.active) {
-                unawaited(mpris.start());
-              }
-              state.refreshConfig();
-            },
-          ),
-        _ToggleRow(
-          title: 'Discord Rich Presence',
-          subtitle: discord.supported
-              ? 'Status: ${discord.status}'
-              : discord.status,
-          value: state.config.discordEnabled && discord.supported,
-          enabled: discord.supported,
-          onChanged: (v) {
-            state.config.setBool('discord.enabled', v);
-            discord.setEnabled(v);
-            state.refreshConfig();
-          },
-          onSettings: !discord.supported
-              ? null
-              : () => showDialog(
-                  context: context,
-                  builder: (context) => const _DiscordAppIdDialog(),
-                ),
+        _SettingsGroup(
+          title: 'Listening history',
+          subtitle: 'What the app tells YouTube Music about your plays.',
+          children: [
+            _ToggleRow(
+              title: 'Report listening history',
+              subtitle:
+                  'Send watchtime beacons so plays appear in your '
+                  'YouTube history.',
+              value: reportPlayback,
+              onChanged: (v) {
+                state.config.setBool('reportPlayback', v);
+                state.refreshConfig();
+              },
+            ),
+          ],
         ),
-        const _LastFmCard(),
-        const _ListenBrainzCard(),
+        const _SettingsGroup(
+          title: 'Scrobbling',
+          subtitle: 'Where else your plays are counted.',
+          children: [_LastFmCard(), _ListenBrainzCard()],
+        ),
+        _SettingsGroup(
+          title: 'Integrations',
+          // "the desktop" was wrong on a phone, where the same rows exist:
+          // MPRIS on Linux, Discord presence on desktop and Android.
+          subtitle: 'What the app tells the rest of the system.',
+          children: [
+            if (showMpris)
+              _ToggleRow(
+                title: 'MPRIS (media keys, playerctl)',
+                subtitle:
+                    mpris.lastError ??
+                    (mpris.active ? 'Active on the session bus' : 'Inactive'),
+                subtitleColor: mpris.lastError != null ? scheme.error : null,
+                value: state.config.mprisEnabled,
+                onChanged: (v) {
+                  state.config.setBool('mpris.enabled', v);
+                  mpris.setEnabled(v);
+                  if (v && !mpris.active) {
+                    unawaited(mpris.start());
+                  }
+                  state.refreshConfig();
+                },
+              ),
+            _ToggleRow(
+              title: 'Discord Rich Presence',
+              subtitle: discord.supported
+                  ? 'Status: ${discord.status}'
+                  : discord.status,
+              value: state.config.discordEnabled && discord.supported,
+              enabled: discord.supported,
+              onChanged: (v) {
+                state.config.setBool('discord.enabled', v);
+                discord.setEnabled(v);
+                state.refreshConfig();
+              },
+              onSettings: !discord.supported
+                  ? null
+                  : () => showDialog(
+                      context: context,
+                      builder: (context) => const _DiscordAppIdDialog(),
+                    ),
+            ),
+          ],
+        ),
       ],
     );
   }
@@ -1291,15 +1491,10 @@ class _DiscordAppIdDialogState extends State<_DiscordAppIdDialog> {
   }
 
   @override
-  void dispose() {
-    _appId.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
     final state = context.read<AppState>();
     final discord = context.read<DiscordPresenceBase>();
+
     return Dialog(
       child: SizedBox(
         width: 560,
@@ -1358,6 +1553,12 @@ class _DiscordAppIdDialogState extends State<_DiscordAppIdDialog> {
       ),
     );
   }
+
+  @override
+  void dispose() {
+    _appId.dispose();
+    super.dispose();
+  }
 }
 
 /// Status-line choice: app name, song title, song artist or song album.
@@ -1374,10 +1575,10 @@ class _DiscordStatusLinePicker extends StatelessWidget {
   Widget build(BuildContext context) {
     final discord = context.watch<DiscordPresenceBase>();
     final scheme = Theme.of(context).colorScheme;
-    final modes = DiscordStatusText.values;
+    const modes = DiscordStatusText.values;
+
     return M3EToggleButtonGroup(
       type: M3EButtonGroupType.connected,
-      size: M3EButtonSize.sm,
       semanticLabel: 'Discord status line',
       selectedIndex: modes.indexOf(discord.statusText),
       onSelectedIndexChanged: (i) {
@@ -1406,12 +1607,6 @@ class _AccountCard extends StatefulWidget {
 class _AccountCardState extends State<_AccountCard> {
   final TextEditingController _cookie = TextEditingController();
 
-  @override
-  void dispose() {
-    _cookie.dispose();
-    super.dispose();
-  }
-
   /// Runs the embedded login window, then signs in with the fresh
   /// session it returns (if any).
   Future<void> _loginWithBrowserWindow() async {
@@ -1420,7 +1615,7 @@ class _AccountCardState extends State<_AccountCard> {
     if (cookie == null || cookie.isEmpty || !context.mounted) return;
     try {
       await state.login(cookie);
-    } catch (_) {
+    } on Object catch (_) {
       // login() reports known failures via loginDetail; never let a
       // transport error escape the button handler.
     }
@@ -1440,10 +1635,14 @@ class _AccountCardState extends State<_AccountCard> {
     final loginValid = context.select<AppState, bool>((s) => s.loginValid);
     final loginBusy = context.select<AppState, bool>((s) => s.loginBusy);
     final loginDetail = context.select<AppState, String?>((s) => s.loginDetail);
+    // Whether this host can hand a browser's session to the app: the
+    // desktop reads the browser's own cookie store, a phone cannot.
+    final desktopHost = isDesktop(currentPlatform());
     final account = context.select<AppState, String?>((s) => s.account);
     final scheme = Theme.of(context).colorScheme;
     final state = context.read<AppState>();
     final connected = hasCookieSession && loginValid;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1496,8 +1695,9 @@ class _AccountCardState extends State<_AccountCard> {
         ],
         if (!connected) ...[
           const SizedBox(height: 12),
-          // The built-in login window is a desktop WebKit view; phones
-          // sign in by importing a cookie from a browser.
+          // The built-in login window is a WebKit view on desktop and the
+          // system WebView on Android; iOS has neither, so there the
+          // cookie import below is the whole flow.
           if (supportsEmbeddedLogin(currentPlatform())) ...[
             Text(
               'Method 1 — Built-in browser',
@@ -1537,15 +1737,23 @@ class _AccountCardState extends State<_AccountCard> {
                   ?.copyWith(color: scheme.onSurfaceVariant),
             ),
           ],
-          M3EButton.icon(
-            style: M3EButtonStyle.outlined,
-            onPressed: loginBusy ? null : _openSystemBrowser,
-            icon: const Icon(Icons.open_in_new_rounded),
-            label: const Text('Open YouTube Music in your browser'),
-          ),
-          const SizedBox(height: 8),
+          // The browser is part of the flow only where the app can read
+          // its session: the desktop scans the local cookie store, while a
+          // phone's browser keeps its cookies to itself.
+          if (desktopHost) ...[
+            M3EButton.icon(
+              style: M3EButtonStyle.outlined,
+              onPressed: loginBusy ? null : _openSystemBrowser,
+              icon: const Icon(Icons.open_in_new_rounded),
+              label: const Text('Open YouTube Music in your browser'),
+            ),
+            const SizedBox(height: 8),
+          ],
           Text(
-            supportsEmbeddedLogin(currentPlatform())
+            // The DevTools recipe needs a desktop browser: a phone's has no
+            // request inspector, so a phone is told to read the cookie off a
+            // computer instead.
+            desktopHost
                 ? '1. In your browser, open music.youtube.com while logged in.\n'
                       '2. Open DevTools (F12) → Network tab, then play any song.\n'
                       '3. Click any youtubei/v1/ request → Headers → view '
@@ -1584,6 +1792,12 @@ class _AccountCardState extends State<_AccountCard> {
       ],
     );
   }
+
+  @override
+  void dispose() {
+    _cookie.dispose();
+    super.dispose();
+  }
 }
 
 /// Runs the first-run setup again.
@@ -1594,6 +1808,7 @@ class _OnboardingCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final state = context.read<AppState>();
     final scheme = Theme.of(context).colorScheme;
+
     return Column(
       // Stretch so the trailing-aligned action button reaches the card's
       // right edge instead of hugging the widest text.
@@ -1612,7 +1827,7 @@ class _OnboardingCard extends StatelessWidget {
           alignment: Alignment.centerRight,
           child: M3EButton.icon(
             style: M3EButtonStyle.outlined,
-            onPressed: () => state.restartOnboarding(),
+            onPressed: state.restartOnboarding,
             icon: const Icon(Icons.replay_rounded),
             label: const Text('Run the setup again'),
           ),
@@ -1642,11 +1857,12 @@ class _AuthStatus extends StatelessWidget {
         : expired
         ? scheme.error
         : scheme.onSurfaceVariant;
+
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
       decoration: BoxDecoration(
         color: color.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(999),
+        borderRadius: const BorderRadius.all(Radius.circular(999)),
         border: Border.all(color: color.withValues(alpha: 0.4)),
       ),
       child: Text(
@@ -1667,13 +1883,13 @@ class _LastFmCard extends StatefulWidget {
 }
 
 class _LastFmCardState extends State<_LastFmCard> {
-  late bool _enabled;
-
   @override
   void initState() {
     super.initState();
     _enabled = context.read<AppState>().config.lastfmEnabled;
   }
+
+  late bool _enabled;
 
   /// Persists the toggle.
   void _save({bool? enabled}) {
@@ -1692,6 +1908,7 @@ class _LastFmCardState extends State<_LastFmCard> {
     final scheme = Theme.of(context).colorScheme;
     final status = lastfm.status;
     final signedIn = status.startsWith('signed in as');
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1736,6 +1953,7 @@ class _LastFmKeysDialog extends StatefulWidget {
 
 class _LastFmKeysDialogState extends State<_LastFmKeysDialog> {
   late final TextEditingController _apiKey;
+
   late final TextEditingController _secret;
 
   @override
@@ -1744,13 +1962,6 @@ class _LastFmKeysDialogState extends State<_LastFmKeysDialog> {
     final config = context.read<AppState>().config;
     _apiKey = TextEditingController(text: config.lastfmApiKey);
     _secret = TextEditingController(text: config.lastfmSecret);
-  }
-
-  @override
-  void dispose() {
-    _apiKey.dispose();
-    _secret.dispose();
-    super.dispose();
   }
 
   void _save({String? apiKey, String? secret}) {
@@ -1795,6 +2006,13 @@ class _LastFmKeysDialogState extends State<_LastFmKeysDialog> {
       ],
     );
   }
+
+  @override
+  void dispose() {
+    _apiKey.dispose();
+    _secret.dispose();
+    super.dispose();
+  }
 }
 
 /// ListenBrainz scrobbling card: enable toggle, token status, and a
@@ -1807,13 +2025,18 @@ class _ListenBrainzCard extends StatefulWidget {
 }
 
 class _ListenBrainzCardState extends State<_ListenBrainzCard> {
-  late bool _enabled;
-
   @override
   void initState() {
     super.initState();
     _enabled = context.read<AppState>().config.listenbrainzEnabled;
   }
+
+  late bool _enabled;
+
+  /// The service this row listens to, so saving a token (or a status
+  /// refresh) repaints it. Without this the row kept saying "token
+  /// needed" until something unrelated rebuilt the card.
+  ListenBrainzService? _watched;
 
   /// Persists the toggle.
   void _save({bool? enabled}) {
@@ -1831,15 +2054,14 @@ class _ListenBrainzCardState extends State<_ListenBrainzCard> {
   ListenBrainzService? _service(BuildContext context) {
     try {
       return context.read<ListenBrainzService>();
-    } catch (_) {
+    } on Object catch (_) {
       return null;
     }
   }
 
-  /// The service this row listens to, so saving a token (or a status
-  /// refresh) repaints it. Without this the row kept saying "token
-  /// needed" until something unrelated rebuilt the card.
-  ListenBrainzService? _watched;
+  void _onServiceChanged() {
+    if (mounted) setState(() {});
+  }
 
   @override
   void didChangeDependencies() {
@@ -1849,16 +2071,6 @@ class _ListenBrainzCardState extends State<_ListenBrainzCard> {
     _watched?.removeListener(_onServiceChanged);
     _watched = service;
     _watched?.addListener(_onServiceChanged);
-  }
-
-  void _onServiceChanged() {
-    if (mounted) setState(() {});
-  }
-
-  @override
-  void dispose() {
-    _watched?.removeListener(_onServiceChanged);
-    super.dispose();
   }
 
   @override
@@ -1871,6 +2083,7 @@ class _ListenBrainzCardState extends State<_ListenBrainzCard> {
         : hasToken
         ? 'token set'
         : 'token needed';
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1898,6 +2111,12 @@ class _ListenBrainzCardState extends State<_ListenBrainzCard> {
       ],
     );
   }
+
+  @override
+  void dispose() {
+    _watched?.removeListener(_onServiceChanged);
+    super.dispose();
+  }
 }
 
 /// ListenBrainz user token, kept behind the card's cog. The token lives
@@ -1920,18 +2139,12 @@ class _ListenBrainzTokenDialogState extends State<_ListenBrainzTokenDialog> {
     _token = TextEditingController(text: config.listenbrainzToken);
   }
 
-  @override
-  void dispose() {
-    _token.dispose();
-    super.dispose();
-  }
-
   void _save(String value) {
     final config = context.read<AppState>().config;
     config.listenbrainzToken = value.trim();
     try {
       context.read<ListenBrainzService>().refreshStatus();
-    } catch (_) {
+    } on Object catch (_) {
       // Sandbox settings without the service: the config write is enough.
     }
   }
@@ -1953,6 +2166,12 @@ class _ListenBrainzTokenDialogState extends State<_ListenBrainzTokenDialog> {
         ),
       ],
     );
+  }
+
+  @override
+  void dispose() {
+    _token.dispose();
+    super.dispose();
   }
 }
 
@@ -1983,6 +2202,7 @@ class _AppUpdatesCard extends StatelessWidget {
     final busy = checking || applying;
     final bodyStyle = Theme.of(context).textTheme.bodySmall
         ?.copyWith(color: scheme.onSurfaceVariant);
+
     return Column(
       // Stretch so the trailing-aligned action buttons reach the card's
       // right edge instead of hugging the widest text.
@@ -2070,12 +2290,14 @@ class _AppUpdatesCard extends StatelessWidget {
 /// The short version from a label like "0.4.1+123" or just "0.3.1".
 String _shortVersion(String label) {
   final parts = label.split('+');
+
   return parts.first;
 }
 
 /// The build number from a label like "0.4.1+123", or "unknown" when absent.
 String _buildNumber(String label) {
   final parts = label.split('+');
+
   return parts.length > 1 ? parts[1] : 'unknown';
 }
 
@@ -2083,17 +2305,17 @@ String _buildNumber(String label) {
 class _DiscordPauseHidePicker extends StatelessWidget {
   const _DiscordPauseHidePicker({required this.config});
 
-  final SysConfig config;
-
   static const _options = [5, 10, 15];
+
+  final SysConfig config;
 
   @override
   Widget build(BuildContext context) {
     final discord = context.watch<DiscordPresenceBase>();
     final scheme = Theme.of(context).colorScheme;
+
     return M3EToggleButtonGroup(
       type: M3EButtonGroupType.connected,
-      size: M3EButtonSize.sm,
       semanticLabel: 'Discord pause hide timeout',
       selectedIndex: _options.indexOf(discord.pauseHideAfter.inMinutes),
       onSelectedIndexChanged: (i) {

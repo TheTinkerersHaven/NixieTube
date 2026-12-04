@@ -3,26 +3,28 @@
 // row layout the song-only sections use, and the cover-rail treatment
 // opted into by sections like Forgotten favorites.
 
-import 'dart:io';
-
 import 'package:flutter_test/flutter_test.dart';
-
-import 'fakes.dart';
-
 import 'package:material_ui/material_ui.dart';
-import 'package:provider/provider.dart';
-
-import 'package:nixietube/core/artwork/artwork_store.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/innertube/stream_resolver.dart';
 import 'package:nixietube/core/models/models.dart';
-import 'package:nixietube/core/player/player_controller.dart';
-import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/screens/home_screen.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/cards.dart';
 import 'package:nixietube/ui/widgets/rails.dart';
+import 'package:provider/provider.dart';
+
+import 'fakes.dart';
+
+/// Items fed to [TrackColumns]: three columns of five, the last one short.
+const _trackColumnItems = 12;
+
+/// Sub-pixel slack when asserting that two items share a row.
+const _rowAlignTolerancePx = 0.5;
+
+/// Chart tracks the scripted Charts read carries.
+const _scriptedGlobalTracks = 4;
 
 Shelf _shelf(String title) => Shelf(title, const []);
 
@@ -57,6 +59,7 @@ class _FeedTube extends InnerTube {
     String continuation,
   ) async {
     lastLoadMoreContinuation = continuation;
+
     return (items: loadMoreItems, continuation: null);
   }
 
@@ -70,28 +73,14 @@ class _FeedTube extends InnerTube {
 Future<({AppState state, _FeedTube tube})> _bootHome(
   WidgetTester tester,
 ) async {
-  final dir = Directory.systemTemp.createTempSync('nt-home-sections');
-  addTearDown(() => dir.deleteSync(recursive: true));
   final tube = _FeedTube();
   addTearDown(tube.close);
-  final player = PlayerController(
-    engine: FakeEngine(),
+  final state = await bootAppState(
     tube: tube,
     resolveStream: (id) async =>
         ResolvedStream(url: 'https://x/$id', bitrate: 1),
-    configDirPath: dir.path,
   );
-  addTearDown(player.dispose);
-  final art = ArtworkStore(cacheDirPath: '${dir.path}/art');
-  addTearDown(art.close);
-  final state = AppState(
-    tube: tube,
-    player: player,
-    art: art,
-    config: SysConfig(configPath: '${dir.path}/config.properties'),
-    openUrl: (_) async {},
-  );
-  addTearDown(state.dispose);
+
   return (state: state, tube: tube);
 }
 
@@ -178,6 +167,7 @@ void main() {
       tester.view.physicalSize = const Size(1000, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
+
       return tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
@@ -198,7 +188,7 @@ void main() {
     testWidgets('stacks rows in columns of five, scrolling sideways', (
       tester,
     ) async {
-      await pump(tester, count: 12);
+      await pump(tester, count: _trackColumnItems);
       expect(find.text('Trending'), findsOneWidget);
       final p0 = tester.getTopLeft(find.text('item 0'));
       final p4 = tester.getTopLeft(find.text('item 4'));
@@ -207,12 +197,12 @@ void main() {
       // 1000px / 460px min column width → two columns per screen.
       // The next column starts at the same row as column 0, to its right.
       expect(p5.dx, greaterThan(p0.dx));
-      expect(p5.dy, closeTo(p0.dy, 0.5));
+      expect(p5.dy, closeTo(p0.dy, _rowAlignTolerancePx));
       expect(p4.dy, greaterThan(p0.dy));
       // The 11th item opens a third column further right instead of a
       // second band below: the section never grows past one screenful.
       expect(p10.dx, greaterThan(p5.dx));
-      expect(p10.dy, closeTo(p0.dy, 0.5));
+      expect(p10.dy, closeTo(p0.dy, _rowAlignTolerancePx));
     });
 
     testWidgets('renders nothing for an empty section', (tester) async {
@@ -334,11 +324,11 @@ void main() {
               browseId: 'VLRDmix0',
               thumbnails: const [],
             ),
-            ShelfItem.song(
+            const ShelfItem.song(
               Track(
                 videoId: 'autumn-song-0',
                 title: 'Song 0',
-                artists: const [ArtistRef('An Artist')],
+                artists: [ArtistRef('An Artist')],
               ),
             ),
           ]),
@@ -365,22 +355,26 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       final env = await _bootHome(tester);
       env.tube.shelves = [
-        Shelf('The sound of autumn', [
-          ShelfItem.song(
-            Track(
-              videoId: 'autumn-0',
-              title: 'Song 0',
-              artists: const [ArtistRef('An Artist')],
+        const Shelf(
+          'The sound of autumn',
+          [
+            ShelfItem.song(
+              Track(
+                videoId: 'autumn-0',
+                title: 'Song 0',
+                artists: [ArtistRef('An Artist')],
+              ),
             ),
-          ),
-        ], continuation: 'tok'),
+          ],
+          continuation: 'tok',
+        ),
       ];
       env.tube.loadMoreItems = [
-        ShelfItem.song(
+        const ShelfItem.song(
           Track(
             videoId: 'autumn-1',
             title: 'Song 1',
-            artists: const [ArtistRef('An Artist')],
+            artists: [ArtistRef('An Artist')],
           ),
         ),
       ];
@@ -452,7 +446,7 @@ void main() {
       ];
       env.tube.country = 'Italy';
       env.tube.globalTracks = [
-        for (var i = 0; i < 4; i++)
+        for (var i = 0; i < _scriptedGlobalTracks; i++)
           Track(
             videoId: 'global-$i',
             title: 'Global $i',

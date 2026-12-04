@@ -96,6 +96,7 @@ void main() {
           ),
         );
       }
+
       return (200, jsonEncode(_continuedPage([_row('e', 'E')])));
     });
     final tube = InnerTube(dio: client);
@@ -117,6 +118,7 @@ void main() {
     var calls = 0;
     final client = mockDio((options) async {
       calls++;
+
       return (200, jsonEncode(_playlistPage([_row('a', 'A'), _row('b', 'B')])));
     });
     final tube = InnerTube(dio: client);

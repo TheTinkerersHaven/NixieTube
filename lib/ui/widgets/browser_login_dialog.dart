@@ -11,12 +11,11 @@
 import 'dart:async';
 
 import 'package:desktop_webview_window/desktop_webview_window.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:m3e_core/m3e_core.dart';
-
-import '../../sys/browser_login.dart';
-import '../../sys/platform_features.dart';
-import 'browser_login_mobile.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:nixietube/sys/browser_login.dart';
+import 'package:nixietube/sys/platform_features.dart';
+import 'package:nixietube/ui/widgets/browser_login_mobile.dart';
 
 /// Injected into every new document at document-start (login redirects
 /// create fresh documents, so per-document injection is what keeps the
@@ -42,7 +41,7 @@ const _loginButtonScript =
     'background-color:#0b57d0;border:none;border-radius:999px;cursor:pointer;'
     'box-shadow:0 2px 8px rgba(0,0,0,.4);";'
     'b.addEventListener("click",function(){'
-    'b.disabled=true;b.textContent="Reading session\\u2026";'
+    r'b.disabled=true;b.textContent="Reading session\u2026";'
     'try{window.desktopWebview.postMessage("nixietubeLogin");}'
     'catch(e){b.disabled=false;b.textContent="I\'ve signed in \\u2014 import session";}'
     '});'
@@ -67,6 +66,7 @@ Future<String?> showBrowserLoginDialog(
   if (currentPlatform() == AppPlatform.android) {
     return showMobileBrowserLoginDialog(context, timeout: timeout);
   }
+
   return showDesktopBrowserLoginDialog(context, timeout: timeout);
 }
 
@@ -77,7 +77,6 @@ Future<String?> showDesktopBrowserLoginDialog(
 }) {
   return showDialog<String>(
     context: context,
-    barrierDismissible: true,
     builder: (context) => _BrowserLoginWindow(timeout: timeout),
   );
 }
@@ -123,6 +122,7 @@ class _BrowserLoginWindowState extends State<_BrowserLoginWindow> {
       );
       if (!mounted || _done) {
         _safeClose(webview);
+
         return;
       }
       _webview = webview;
@@ -136,7 +136,7 @@ class _BrowserLoginWindowState extends State<_BrowserLoginWindow> {
       // dispose() never issues a second native close.
       _watchClose(webview);
       _timeoutTimer = Timer(widget.timeout, () => _finish(null));
-    } catch (_) {
+    } on Object catch (_) {
       if (!mounted) return;
       setState(() => _error = 'Could not open the login window.');
     }
@@ -146,10 +146,13 @@ class _BrowserLoginWindowState extends State<_BrowserLoginWindow> {
   /// never issues a second native close.
   void _watchClose(Webview webview) {
     unawaited(
-      webview.onClose.then((_) {
-        _closed = true;
-        if (!_done) unawaited(_finish(null));
-      }, onError: (_) {}),
+      webview.onClose.then(
+        (_) {
+          _closed = true;
+          if (!_done) unawaited(_finish(null));
+        },
+        onError: (_) {},
+      ),
     );
   }
 
@@ -169,6 +172,7 @@ class _BrowserLoginWindowState extends State<_BrowserLoginWindow> {
         setState(
           () => _status = 'Page still loading — wait a moment and try again.',
         );
+
         return;
       }
       final all = await webview.getAllCookies().timeout(
@@ -183,14 +187,16 @@ class _BrowserLoginWindowState extends State<_BrowserLoginWindow> {
       );
       if (header != null && header.isNotEmpty) {
         await _finish(header);
-      } else if (mounted) {
-        setState(
-          () => _status =
-              'No signed-in YouTube session found yet — complete the '
-              'Google login in the other window, then press again.',
-        );
+
+        return;
       }
-    } catch (_) {
+      if (!mounted || _done) return;
+      setState(
+        () => _status =
+            'No signed-in YouTube session found yet — complete the '
+            'Google login in the other window, then press again.',
+      );
+    } on Object catch (_) {
       if (!mounted || _done) return;
       setState(() => _status = 'Could not read the session — try again.');
     } finally {
@@ -215,32 +221,23 @@ class _BrowserLoginWindowState extends State<_BrowserLoginWindow> {
     Timer(const Duration(milliseconds: 500), () {
       try {
         unawaited(webview.close());
-      } catch (_) {}
+      } on Object catch (_) {}
     });
-  }
-
-  @override
-  void dispose() {
-    _timeoutTimer?.cancel();
-    final webview = _webview;
-    _webview = null;
-    if (webview != null) _safeClose(webview);
-    _done = true;
-    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final ready = _webview != null && _error == null;
+
     return AlertDialog(
       title: const Text('Log in with Google'),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (_error != null)
-            Text(_error!, style: TextStyle(color: scheme.error))
+          if (_error case final error?)
+            Text(error, style: TextStyle(color: scheme.error))
           else if (!ready) ...[
             const M3ELoadingIndicator(),
             const SizedBox(height: 12),
@@ -265,10 +262,10 @@ class _BrowserLoginWindowState extends State<_BrowserLoginWindow> {
               const SizedBox(height: 12),
               const M3ELoadingIndicator(),
             ],
-            if (_status != null) ...[
+            if (_status case final status?) ...[
               const SizedBox(height: 8),
               Text(
-                _status!,
+                status,
                 style: Theme.of(context).textTheme.bodySmall
                     ?.copyWith(color: scheme.onSurfaceVariant),
               ),
@@ -288,5 +285,15 @@ class _BrowserLoginWindowState extends State<_BrowserLoginWindow> {
           ),
       ],
     );
+  }
+
+  @override
+  void dispose() {
+    _timeoutTimer?.cancel();
+    final webview = _webview;
+    _webview = null;
+    if (webview != null) _safeClose(webview);
+    _done = true;
+    super.dispose();
   }
 }

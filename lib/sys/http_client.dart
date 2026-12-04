@@ -38,6 +38,9 @@ Dio newHttpClient() => Dio(
 /// Retry budget for [newResilientClient]: how many tries a transient
 /// failure is worth and how long to wait between them.
 class RetryPolicy {
+  /// The app's budget, or one a caller or test narrows: the defaults are
+  /// five tries, backing off from 400 ms to 10 s, and at most 20 s spent
+  /// honouring a server's `Retry-After`.
   const RetryPolicy({
     this.maxAttempts = 5,
     this.baseDelay = const Duration(milliseconds: 400),
@@ -91,6 +94,7 @@ Dio newResilientClient({
       ..connectionTimeout = connectTimeout
       ..idleTimeout = const Duration(seconds: 15),
   );
+
   return dio;
 }
 
@@ -119,29 +123,17 @@ class _RetryInterceptor extends Interceptor {
   /// Methods whose send has no further effect, so a re-fire is safe.
   static const _replayableMethods = {'GET', 'HEAD', 'OPTIONS', 'TRACE'};
 
-  /// Whether [options] may be sent a second time without duplicating what
-  /// it does. A write that is re-fired after a timeout can create the
-  /// playlist twice or scrobble the same play twice, so only reads (and
-  /// callers that opted in) are retried.
-  static bool _replayable(RequestOptions options) =>
-      _replayableMethods.contains(options.method.toUpperCase()) ||
-      options.extra[retryIdempotentKey] == true;
+  /// The status that means "slow down": worth another try once the
+  /// backoff has passed.
+  static const _tooManyRequestsStatus = 429;
 
-  /// `429` (throttled) and `5xx` (server-side) are worth another try;
-  /// no other status is.
-  static bool _transientStatus(int? status) =>
-      status == 429 || (status != null && status >= 500 && status <= 599);
+  /// The server-error range (`500..599`): worth another try, unlike the
+  /// other statuses, which are a verdict.
+  static const _serverErrorMinStatus = 500;
+  static const _serverErrorMaxStatus = 599;
 
-  /// Transport-level failures worth another try. A cancelled request
-  /// or a rejected certificate is not a blip.
-  static bool _transientError(DioException e) => switch (e.type) {
-    DioExceptionType.connectionTimeout ||
-    DioExceptionType.sendTimeout ||
-    DioExceptionType.receiveTimeout ||
-    DioExceptionType.connectionError ||
-    DioExceptionType.unknown => true,
-    _ => false,
-  };
+  /// Retry nesting of the request being handled right now.
+  int get _depth => (Zone.current[_depthKey] as int?) ?? 0;
 
   @override
   Future<void> onResponse(
@@ -177,6 +169,33 @@ class _RetryInterceptor extends Interceptor {
     if (!retried) handler.next(err);
   }
 
+  /// Whether [options] may be sent a second time without duplicating what
+  /// it does. A write that is re-fired after a timeout can create the
+  /// playlist twice or scrobble the same play twice, so only reads (and
+  /// callers that opted in) are retried.
+  static bool _replayable(RequestOptions options) =>
+      _replayableMethods.contains(options.method.toUpperCase()) ||
+      options.extra[retryIdempotentKey] == true;
+
+  /// `429` (throttled) and `5xx` (server-side) are worth another try;
+  /// no other status is.
+  static bool _transientStatus(int? status) =>
+      status == _tooManyRequestsStatus ||
+      (status != null &&
+          status >= _serverErrorMinStatus &&
+          status <= _serverErrorMaxStatus);
+
+  /// Transport-level failures worth another try. A cancelled request
+  /// or a rejected certificate is not a blip.
+  static bool _transientError(DioException e) => switch (e.type) {
+    DioExceptionType.connectionTimeout ||
+    DioExceptionType.sendTimeout ||
+    DioExceptionType.receiveTimeout ||
+    DioExceptionType.connectionError ||
+    DioExceptionType.unknown => true,
+    _ => false,
+  };
+
   /// Spends one retry on [options] and hands the reply to [resolve] or
   /// [reject]; returns false once the budget is spent, leaving the
   /// caller to forward its own outcome. The re-fire re-enters this
@@ -208,14 +227,12 @@ class _RetryInterceptor extends Interceptor {
       );
     } on DioException catch (e) {
       reject(e);
-    } catch (e) {
+    } on Object catch (e) {
       reject(DioException(requestOptions: options, error: e));
     }
+
     return true;
   }
-
-  /// Retry nesting of the request being handled right now.
-  int get _depth => (Zone.current[_depthKey] as int?) ?? 0;
 
   /// Exponential backoff with jitter, never shorter than a server
   /// `Retry-After` hint.
@@ -226,6 +243,7 @@ class _RetryInterceptor extends Interceptor {
     // spreads out instead of marching back in lockstep.
     final jittered = capped ~/ 2 + _random.nextInt(capped ~/ 2 + 1);
     final hinted = _retryAfter(retryAfter)?.inMilliseconds;
+
     return Duration(
       milliseconds: hinted == null ? jittered : max(jittered, hinted),
     );
@@ -244,10 +262,11 @@ class _RetryInterceptor extends Interceptor {
     try {
       final delta = HttpDate.parse(value.trim()).difference(DateTime.now());
       if (delta.isNegative) return Duration.zero;
+
       return delta.compareTo(_policy.maxRetryAfter) > 0
           ? _policy.maxRetryAfter
           : delta;
-    } catch (_) {
+    } on Object catch (_) {
       return null;
     }
   }

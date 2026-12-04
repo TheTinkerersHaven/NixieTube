@@ -1,19 +1,18 @@
 // Mobile album and playlist panel: hero glass card, action row and
 // tracklist header scrolling as one unified view with the tracks.
 
-import 'package:material_ui/material_ui.dart';
 import 'package:m3e_core/m3e_core.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/format.dart';
+import 'package:nixietube/ui/theme.dart';
+import 'package:nixietube/ui/widgets/album_panel.dart';
+import 'package:nixietube/ui/widgets/loading_placeholders.dart';
+import 'package:nixietube/ui/widgets/track_row.dart';
 import 'package:provider/provider.dart';
 import 'package:silky_scroll/silky_scroll.dart';
 import 'package:skeletonizer/skeletonizer.dart';
-
-import '../../core/models/models.dart';
-import '../app_state.dart';
-import '../format.dart';
-import '../theme.dart';
-import 'album_panel.dart';
-import 'loading_placeholders.dart';
-import 'track_row.dart';
 
 /// Horizontal outer margin shared by the hero card, the action row,
 /// the tracklist header and the track rows.
@@ -22,6 +21,8 @@ const double _headerMargin = 16;
 /// Mobile stacked layout for albums and playlists, scrolling as a single
 /// unified view with the tracks.
 class AlbumPlaylistViewMobile extends StatelessWidget {
+  /// Creates the phone panel: a hero card and the action row above the
+  /// list of `sortedTracks`, all scrolling as one view.
   const AlbumPlaylistViewMobile({
     super.key,
     required this.title,
@@ -42,21 +43,61 @@ class AlbumPlaylistViewMobile extends StatelessWidget {
     required this.showViews,
   });
 
+  /// The album's or playlist's name, set in the hero card's largest text.
   final String title;
+
+  /// The album's or playlist's own prose under the action row; clipped
+  /// after 280 characters, and left out when it is blank.
   final String description;
+
+  /// The single cover already resolved from the panel's art and its first
+  /// track's artwork; null draws the placeholder.
   final String? effectiveArt;
+
+  /// Collage sources for the hero cover: two or more tile as a grid, and
+  /// an empty list falls back to `effectiveArt`.
   final List<String> effectiveArts;
+
+  /// The creator credit under the title; nothing is drawn when it is null
+  /// or nameless.
   final ArtistRef? owner;
+
+  /// Avatar shown until the owner's own channel avatar is known.
   final String? ownerAvatarUrl;
+
+  /// Every track of the album or playlist, unsorted: the header counts and
+  /// sums these.
   final List<Track> tracks;
+
+  /// The tracks the list shows, already in display order; the play and
+  /// shuffle buttons act on this copy.
   final List<Track> sortedTracks;
+
+  /// Which sort the header names, as an index into the Default, Title,
+  /// Artist and Duration menu.
   final int sort;
+
+  /// Called when the user picks another sort order.
   final ValueChanged<int> onSortChanged;
+
+  /// Whether each row shows its place in the list.
   final bool numbered;
+
+  /// True on album pages: the header counts an album, and the rows drop
+  /// the repeated cover and album name.
   final bool isAlbum;
+
+  /// Whether the list is still loading: while no track has arrived,
+  /// placeholder rows shimmer under the header.
   final bool listLoading;
+
+  /// Whether each row offers a remove action (user-editable playlists).
   final bool removable;
+
+  /// Invoked with the track to remove; only used when `removable` is true.
   final void Function(Track track)? onRemoveTrack;
+
+  /// Whether each row shows its play count when the backend provided one.
   final bool showViews;
 
   @override
@@ -121,7 +162,7 @@ class AlbumPlaylistViewMobile extends StatelessWidget {
     final countLabel = '${tracks.length} songs';
 
     final header = Padding(
-      padding: const EdgeInsets.only(top: 8, bottom: 8),
+      padding: const EdgeInsets.symmetric(vertical: 8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -153,7 +194,6 @@ class AlbumPlaylistViewMobile extends StatelessWidget {
                     height: 44,
                     iconSize: 24,
                   ),
-                  shape: M3EButtonShape.round,
                 ),
               ),
               const SizedBox(width: 12),
@@ -170,11 +210,34 @@ class AlbumPlaylistViewMobile extends StatelessWidget {
                     height: 44,
                     iconSize: 24,
                   ),
-                  shape: M3EButtonShape.round,
                   // Plain tonal: the theme's secondaryContainer +
                   // onSecondaryContainer pair keeps the button clearly
                   // tappable on every seed (a translucent wash read as
                   // disabled gray on light seeds like peach).
+                ),
+              ),
+              const SizedBox(width: 8),
+              // Queueing a whole record: the same 44dp tone as the
+              // Shuffle pill, square, so the row stays two labels and
+              // one quiet icon rather than three competing pills.
+              SizedBox.square(
+                dimension: 44,
+                child: IconButton.filledTonal(
+                  icon: const Icon(Icons.queue_music_rounded, size: 22),
+                  tooltip: 'Add to queue',
+                  padding: EdgeInsets.zero,
+                  style: IconButton.styleFrom(
+                    fixedSize: const Size(44, 44),
+                    minimumSize: const Size(44, 44),
+                  ),
+                  onPressed: sortedTracks.isEmpty
+                      ? null
+                      : () => enqueuePanelTracks(
+                          context,
+                          state,
+                          sortedTracks,
+                          title,
+                        ),
                 ),
               ),
             ],
@@ -218,10 +281,9 @@ class AlbumPlaylistViewMobile extends StatelessWidget {
 
     if (listLoading && sortedTracks.isEmpty) {
       return Skeletonizer(
-        enabled: true,
         enableSwitchAnimation: true,
         child: SilkyListView.builder(
-          padding: EdgeInsets.fromLTRB(
+          padding: const EdgeInsets.fromLTRB(
             _headerMargin,
             0,
             _headerMargin,
@@ -231,6 +293,7 @@ class AlbumPlaylistViewMobile extends StatelessWidget {
           itemBuilder: (context, i) {
             if (i == 0) return header;
             final t = placeholderTracks[i - 1];
+
             return TrackRow(
               track: t,
               index: numbered ? i : null,
@@ -245,8 +308,10 @@ class AlbumPlaylistViewMobile extends StatelessWidget {
       );
     }
 
+    final removeTrack = onRemoveTrack;
+
     return SilkyListView.builder(
-      padding: EdgeInsets.fromLTRB(
+      padding: const EdgeInsets.fromLTRB(
         _headerMargin,
         0,
         _headerMargin,
@@ -258,6 +323,7 @@ class AlbumPlaylistViewMobile extends StatelessWidget {
         final t = sortedTracks[i - 1];
         var idx = sortedTracks.indexWhere((e) => e.videoId == t.videoId);
         if (idx < 0) idx = 0;
+
         return TrackRow(
           track: t,
           index: numbered ? i : null,
@@ -268,7 +334,7 @@ class AlbumPlaylistViewMobile extends StatelessWidget {
           showPlaylists: true,
           showViews: showViews,
           removable: removable,
-          onRemove: onRemoveTrack == null ? null : () => onRemoveTrack!(t),
+          onRemove: removeTrack == null ? null : () => removeTrack(t),
         );
       },
     );
@@ -291,6 +357,12 @@ class _AlbumHeaderCard extends StatelessWidget {
     required this.tracks,
   });
 
+  static const double _radius = 20;
+  static const double _padding = 16;
+  static const double _artSize = 120;
+  static const double _artRadius = 12;
+  static const double _gap = 16;
+
   final String title;
   final ArtistRef? owner;
   final String? ownerAvatarUrl;
@@ -299,19 +371,14 @@ class _AlbumHeaderCard extends StatelessWidget {
   final List<String> arts;
   final List<Track> tracks;
 
-  static const double _radius = 20;
-  static const double _padding = 16;
-  static const double _artSize = 120;
-  static const double _artRadius = 12;
-  static const double _gap = 16;
-
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+
     return Container(
       decoration: BoxDecoration(
         color: Colors.white.withValues(alpha: 0.08),
-        borderRadius: BorderRadius.circular(_radius),
+        borderRadius: const BorderRadius.all(Radius.circular(_radius)),
         border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
       ),
       padding: const EdgeInsets.all(_padding),
@@ -352,7 +419,7 @@ class _AlbumHeaderCard extends StatelessWidget {
                     ],
                   ),
                 ),
-                if (owner != null && owner!.name.trim().isNotEmpty) ...[
+                if (owner?.name.trim().isNotEmpty ?? false) ...[
                   const SizedBox(height: 6),
                   OwnerRow(
                     owner: owner,

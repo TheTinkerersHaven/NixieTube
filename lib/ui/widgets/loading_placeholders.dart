@@ -5,10 +5,10 @@
 // its length matters, sizing the bones — so the strings are
 // deliberately varied in length.
 
-import '../../core/models/models.dart';
+import 'package:nixietube/core/models/models.dart';
 
 /// Placeholder song rows (8) for skeleton track lists: real
-/// [TrackRow]s with inert callbacks, so the skeleton matches the
+/// `TrackRow`s with inert callbacks, so the skeleton matches the
 /// loaded geometry (index, art, two text lines, duration).
 /// No artwork URLs: tiles render full bones under the skeleton
 /// scope without touching the artwork store.

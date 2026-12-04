@@ -29,7 +29,7 @@ abstract interface class PlayerEngineListener {
   void onError(String message);
 }
 
-/// Replaceable audio backend behind [PlayerController].
+/// Replaceable audio backend behind `PlayerController`.
 abstract interface class PlayerEngine {
   /// Opens [url] as the playing entry and, when [nextUrl] is given, queues
   /// it behind in the same player, so the backend reaches it without

@@ -17,10 +17,8 @@ Widget pumpMenu(WidgetTester tester, {required List<M3EFabMenuItem> items}) {
         alignment: Alignment.topRight,
         child: M3EFabMenuDown(
           icon: const Icon(Icons.more_vert_rounded),
-          closeIcon: const Icon(Icons.close_rounded),
           size: M3EFabSize.small,
           color: M3EFabColor.surface,
-          position: M3EFabMenuPosition.right,
           items: items,
         ),
       ),

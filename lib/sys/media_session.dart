@@ -20,11 +20,11 @@ import 'dart:io' show File;
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/services.dart';
 
-import '../core/models/models.dart';
-import '../core/player/player_controller.dart';
-import '../core/player/player_state.dart';
-import 'log.dart';
-import 'paths.dart';
+import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/core/player/player_controller.dart';
+import 'package:nixietube/core/player/player_state.dart';
+import 'package:nixietube/sys/log.dart';
+import 'package:nixietube/sys/paths.dart';
 
 const _log = TaggedLog('media');
 
@@ -44,6 +44,8 @@ const likeActionName = 'nixietube_like';
 /// [playbackSignature] are top-level so the mapping is testable without
 /// a platform.
 class PlaybackAudioHandler extends BaseAudioHandler {
+  /// Creates the handler for a player, which `startBackgroundAudio` then
+  /// registers with the audio service and connects.
   PlaybackAudioHandler(this._controller);
 
   final PlayerController _controller;
@@ -54,6 +56,11 @@ class PlaybackAudioHandler extends BaseAudioHandler {
   String _mediaKey = '';
   String _queueKey = '';
   String _playbackKey = '';
+
+  /// The queue list the keys were built from. A queue edit is the only
+  /// thing that replaces the list — 500 ms ticks carry the same instance —
+  /// so identity is the whole test for "the queue changed".
+  List<Track>? _queueIdentity;
 
   /// Whether the last mirrored state was playing, so a pause can be
   /// noticed and [PlaybackAudioHandler._syncWakeLock] can act on it.
@@ -94,6 +101,7 @@ class PlaybackAudioHandler extends BaseAudioHandler {
     if (!_connected) return;
     _mediaKey = '';
     _queueKey = '';
+    _queueIdentity = null;
     _playbackKey = '';
     _onState(_controller.state);
   }
@@ -113,12 +121,13 @@ class PlaybackAudioHandler extends BaseAudioHandler {
     _sub = null;
     _mediaKey = '';
     _queueKey = '';
+    _queueIdentity = null;
     _playbackKey = '';
     _sentAt = null;
     mediaItem.add(null);
     queue.add(const []);
     playbackState.add(
-      PlaybackState(processingState: AudioProcessingState.idle),
+      PlaybackState(),
     );
   }
 
@@ -137,7 +146,7 @@ class PlaybackAudioHandler extends BaseAudioHandler {
     mediaItem.add(null);
     queue.add(const []);
     playbackState.add(
-      PlaybackState(processingState: AudioProcessingState.idle),
+      PlaybackState(),
     );
   }
 
@@ -145,108 +154,6 @@ class PlaybackAudioHandler extends BaseAudioHandler {
   /// for good instead of leaving the notification up.
   @override
   Future<void> onTaskRemoved() async => closeForGood();
-
-  void _onState(PlayerState s) {
-    if (!_connected) return;
-    final track = s.current;
-
-    // --- now playing ---------------------------------------------------
-    // Rebuilt only when the track, its length or its cover changes: the
-    // 500ms position ticks must not re-send the artwork.
-    // Title, credits and album go in the key too: enrichment lands right
-    // after a track starts and can fill in an artist and album the row
-    // was missing, and the notification would otherwise keep showing the
-    // sparse ones for the whole song.
-    final mediaKey = track == null
-        ? ''
-        : '${track.videoId}|${s.durationMs}|${track.displayArtwork ?? ''}'
-              '|${track.title}|${track.artistNames()}|${track.album?.name ?? ''}';
-    if (mediaKey != _mediaKey) {
-      _mediaKey = mediaKey;
-      mediaItem.add(track == null ? null : mediaItemFor(track, s.durationMs));
-    }
-
-    // --- queue ---------------------------------------------------------
-    // Ids only: a few hundred cheap strings, and the OS reads them
-    // lazily. [PlaybackState.queueIndex] keeps the position in step.
-    final queueKey = s.queue.map((t) => t.videoId).join(',');
-    if (queueKey != _queueKey) {
-      _queueKey = queueKey;
-      queue.add([
-        for (final t in s.queue) mediaItemFor(t, t.durationSec * 1000),
-      ]);
-    }
-
-    // --- playback state ------------------------------------------------
-    // The signature changes only for something the notification shows, so
-    // a state is emitted only when it matters. Every emission carries the
-    // real position: [PlaybackState.updatePosition] is the position at
-    // [updateTime], and clients project the live value from there, so a
-    // zero would jump the seek bar back to the start.
-    //
-    // That projection is also why an unchanged signature is not enough to
-    // skip an emission: a seek changes nothing the signature covers, and
-    // the OS would keep projecting the pre-seek position as if the track
-    // were still running from there. A position that no longer matches
-    // what the last emission implies re-sends the state.
-    final canRate = _canRate?.call() ?? false;
-    final signature = playbackSignature(
-      state: s,
-      mediaKey: mediaKey,
-      queueKey: queueKey,
-      canRate: canRate,
-    );
-    if (signature == _playbackKey && !_positionDrifted(s)) return;
-    _playbackKey = signature;
-    _sentPosition = Duration(milliseconds: s.positionMs);
-    _sentAt = DateTime.now();
-
-    playbackState.add(playbackStateFor(s, canRate: canRate));
-    _syncWakeLock(s.playing);
-  }
-
-  /// Drops the CPU wake lock a paused session would otherwise hold.
-  ///
-  /// audio_service acquires a `PARTIAL_WAKE_LOCK` when its foreground
-  /// service starts playing and releases it on pause only when
-  /// `androidStopForegroundOnPause` is set. That flag cannot be set here:
-  /// the plugin's README is explicit that stopping the foreground on
-  /// pause makes its own `startForegroundService` throw
-  /// `ForegroundServiceStartNotAllowedException` on Android 12+ when
-  /// playback resumes from the notification in the background. Keeping
-  /// the service and releasing the lock by hand keeps both: the
-  /// notification survives a pause, and a paused app lets the phone
-  /// suspend. Playback re-acquires the lock in the plugin's own
-  /// `enterPlayingState`.
-  void _syncWakeLock(bool playing) {
-    final wasPlaying = _wasPlaying;
-    _wasPlaying = playing;
-    if (!wasPlaying || playing) return;
-    unawaited(_lifecycle('releaseWakeLock'));
-  }
-
-  Future<void> _lifecycle(String method) async {
-    try {
-      await const MethodChannel('nixietube/lifecycle')
-          .invokeMethod<void>(method);
-    } catch (error) {
-      _log.w('$method unavailable: $error');
-    }
-  }
-
-  /// Whether [s]'s position has left the window the last emission
-  /// implies, which means the OS is projecting a position the player no
-  /// longer has (a seek, or a stream restarting).
-  bool _positionDrifted(PlayerState s) {
-    final at = _sentAt;
-    if (at == null) return true;
-    return positionDrifted(
-      sent: _sentPosition,
-      elapsed: DateTime.now().difference(at),
-      live: Duration(milliseconds: s.positionMs),
-      playing: s.playing && processingStateOf(s) == AudioProcessingState.ready,
-    );
-  }
 
   // --- requests from the OS -------------------------------------------
 
@@ -263,7 +170,7 @@ class PlaybackAudioHandler extends BaseAudioHandler {
   Future<void> stop() async {
     _controller.stop();
     playbackState.add(
-      PlaybackState(processingState: AudioProcessingState.idle),
+      PlaybackState(),
     );
   }
 
@@ -280,14 +187,6 @@ class PlaybackAudioHandler extends BaseAudioHandler {
   @override
   Future<void> rewind() async {
     await seek(_targetFrom(-forwardInterval));
-  }
-
-  /// Seeks by [delta] from the current position, clamped by the
-  /// controller.
-  Duration _targetFrom(Duration delta) {
-    final current = playbackState.value.position;
-    final target = current + delta;
-    return target < Duration.zero ? Duration.zero : target;
   }
 
   @override
@@ -329,9 +228,135 @@ class PlaybackAudioHandler extends BaseAudioHandler {
             : RatingStatus.like;
         await onLike(track.videoId, next);
       }
+
       return null;
     }
+
     return super.customAction(name, extras);
+  }
+
+  void _onState(PlayerState s) {
+    if (!_connected) return;
+    final track = s.current;
+
+    // --- now playing ---------------------------------------------------
+    // Rebuilt only when the track, its length or its cover changes: the
+    // 500ms position ticks must not re-send the artwork.
+    // Title, credits and album go in the key too: enrichment lands right
+    // after a track starts and can fill in an artist and album the row
+    // was missing, and the notification would otherwise keep showing the
+    // sparse ones for the whole song.
+    final mediaKey = track == null
+        ? ''
+        : '${track.videoId}|${s.durationMs}|${track.displayArtwork ?? ''}'
+              '|${track.title}|${track.artistNames()}|${track.album?.name ?? ''}';
+    if (mediaKey != _mediaKey) {
+      _mediaKey = mediaKey;
+      mediaItem.add(track == null ? null : mediaItemFor(track, s.durationMs));
+    }
+
+    // --- queue ---------------------------------------------------------
+    // Ids only: a few hundred cheap strings, and the OS reads them
+    // lazily. [PlaybackState.queueIndex] keeps the position in step.
+    //
+    // The join is O(queue) and used to run on every 500 ms tick: twice a
+    // second over the whole queue, for a string nothing had changed. A
+    // queue edit builds a new list, so identity answers whether there is
+    // anything to join at all.
+    final queueEdited = !identical(s.queue, _queueIdentity);
+    if (queueEdited) {
+      _queueIdentity = s.queue;
+      final queueKey = s.queue.map((t) => t.videoId).join(',');
+      if (queueKey != _queueKey) {
+        _queueKey = queueKey;
+        queue.add([
+          for (final t in s.queue) mediaItemFor(t, t.durationSec * 1000),
+        ]);
+      }
+    }
+
+    // --- playback state ------------------------------------------------
+    // The signature changes only for something the notification shows, so
+    // a state is emitted only when it matters. Every emission carries the
+    // real position: [PlaybackState.updatePosition] is the position at
+    // [updateTime], and clients project the live value from there, so a
+    // zero would jump the seek bar back to the start.
+    //
+    // That projection is also why an unchanged signature is not enough to
+    // skip an emission: a seek changes nothing the signature covers, and
+    // the OS would keep projecting the pre-seek position as if the track
+    // were still running from there. A position that no longer matches
+    // what the last emission implies re-sends the state.
+    final canRate = _canRate?.call() ?? false;
+    final signature = playbackSignature(
+      state: s,
+      mediaKey: mediaKey,
+      canRate: canRate,
+    );
+    // A queue edit is its own reason to re-send: it is what the signature
+    // no longer carries a copy of.
+    if (signature == _playbackKey && !queueEdited && !_positionDrifted(s)) {
+      return;
+    }
+    _playbackKey = signature;
+    _sentPosition = Duration(milliseconds: s.positionMs);
+    _sentAt = DateTime.now();
+
+    playbackState.add(playbackStateFor(s, canRate: canRate));
+    _syncWakeLock(s.playing);
+  }
+
+  /// Drops the CPU wake lock a paused session would otherwise hold.
+  ///
+  /// audio_service acquires a `PARTIAL_WAKE_LOCK` when its foreground
+  /// service starts playing and releases it on pause only when
+  /// `androidStopForegroundOnPause` is set. That flag cannot be set here:
+  /// the plugin's README is explicit that stopping the foreground on
+  /// pause makes its own `startForegroundService` throw
+  /// `ForegroundServiceStartNotAllowedException` on Android 12+ when
+  /// playback resumes from the notification in the background. Keeping
+  /// the service and releasing the lock by hand keeps both: the
+  /// notification survives a pause, and a paused app lets the phone
+  /// suspend. Playback re-acquires the lock in the plugin's own
+  /// `enterPlayingState`.
+  void _syncWakeLock(bool playing) {
+    final wasPlaying = _wasPlaying;
+    _wasPlaying = playing;
+    if (!wasPlaying || playing) return;
+    unawaited(_lifecycle('releaseWakeLock'));
+  }
+
+  Future<void> _lifecycle(String method) async {
+    try {
+      await const MethodChannel('nixietube/lifecycle')
+          .invokeMethod<void>(method);
+    } on Object catch (error) {
+      _log.w('$method unavailable: $error');
+    }
+  }
+
+  /// Whether [s]'s position has left the window the last emission
+  /// implies, which means the OS is projecting a position the player no
+  /// longer has (a seek, or a stream restarting).
+  bool _positionDrifted(PlayerState s) {
+    final at = _sentAt;
+    if (at == null) return true;
+
+    return positionDrifted(
+      sent: _sentPosition,
+      elapsed: DateTime.now().difference(at),
+      live: Duration(milliseconds: s.positionMs),
+      playing: s.playing && processingStateOf(s) == AudioProcessingState.ready,
+    );
+  }
+
+  /// Seeks by [delta] from the current position, clamped by the
+  /// controller.
+  Duration _targetFrom(Duration delta) {
+    final current = playbackState.value.position;
+    final target = current + delta;
+
+    return target < Duration.zero ? Duration.zero : target;
   }
 }
 
@@ -350,9 +375,9 @@ MediaItem mediaItemFor(Track track, int durationMs) {
       : null;
   // No cover at all: fall back to the app's own logo, so the card is
   // never a blank square. The path is written at startup.
-  final artUri =
-      parsed ??
-      (notificationLogoPath == null ? null : Uri.file(notificationLogoPath!));
+  final logoPath = notificationLogoPath;
+  final artUri = parsed ?? (logoPath == null ? null : Uri.file(logoPath));
+
   return MediaItem(
     id: track.videoId,
     title: track.title,
@@ -368,6 +393,7 @@ AudioProcessingState processingStateOf(PlayerState s) {
   if (s.stopped || s.current == null) return AudioProcessingState.idle;
   if (s.error != null) return AudioProcessingState.error;
   if (s.loading) return AudioProcessingState.buffering;
+
   return AudioProcessingState.ready;
 }
 
@@ -380,6 +406,7 @@ bool canMoveBy(PlayerState s, int offset) {
   final target = s.index + offset;
   if (target >= 0 && target < s.queue.length) return true;
   if (offset > 0) return s.autoplay || s.repeat != RepeatMode.off;
+
   return false;
 }
 
@@ -388,13 +415,17 @@ bool canMoveBy(PlayerState s, int offset) {
 /// transport cannot act on it. There is deliberately no stop button: the
 /// notification is taken down when playback stops, and a stop control
 /// would only crowd the row.
-List<MediaControl> mediaControlsFor(PlayerState s, {bool canRate = false}) => [
-  if (canMoveBy(s, -1)) MediaControl.skipToPrevious,
-  s.playing ? MediaControl.pause : MediaControl.play,
-  if (canMoveBy(s, 1)) MediaControl.skipToNext,
-  if (canRate && s.current != null)
-    likeControl(liked: s.current!.rating == RatingStatus.like),
-];
+List<MediaControl> mediaControlsFor(PlayerState s, {bool canRate = false}) {
+  final current = s.current;
+
+  return [
+    if (canMoveBy(s, -1)) MediaControl.skipToPrevious,
+    if (s.playing) MediaControl.pause else MediaControl.play,
+    if (canMoveBy(s, 1)) MediaControl.skipToNext,
+    if (canRate && current != null)
+      likeControl(liked: current.rating == RatingStatus.like),
+  ];
+}
 
 /// The custom notification button that likes or unlikes the current
 /// track. [liked] only changes the label; the icon stays a thumb up.
@@ -424,6 +455,7 @@ PlaybackState playbackStateFor(
   }
   final playing =
       s.playing && processingStateOf(s) == AudioProcessingState.ready;
+
   return PlaybackState(
     processingState: processingStateOf(s),
     playing: playing,
@@ -438,7 +470,6 @@ PlaybackState playbackStateFor(
           },
     updatePosition: positionOverride ?? Duration(milliseconds: s.positionMs),
     bufferedPosition: Duration(milliseconds: s.positionMs),
-    speed: 1.0,
     queueIndex: s.index >= 0 ? s.index : null,
     repeatMode: switch (s.repeat) {
       RepeatMode.one => AudioServiceRepeatMode.one,
@@ -461,14 +492,16 @@ RepeatMode repeatModeOf(AudioServiceRepeatMode mode) => switch (mode) {
 /// Identity of everything the notification shows, so a 500ms position
 /// tick that changes nothing does not re-broadcast the state. [canRate]
 /// and the current track's rating change the like button.
+///
+/// The queue is deliberately absent: its key is O(queue) to build, and
+/// the caller knows whether the list changed at all (it compares the
+/// instance), so folding the key in here made every tick re-join it.
 String playbackSignature({
   required PlayerState state,
   required String mediaKey,
-  required String queueKey,
   bool canRate = false,
 }) => [
   mediaKey,
-  queueKey,
   state.index,
   state.playing,
   state.loading,
@@ -504,6 +537,7 @@ bool positionDrifted({
   Duration tolerance = playbackDriftTolerance,
 }) {
   final expected = playing ? sent + elapsed : sent;
+
   return (live - expected).abs() > tolerance;
 }
 
@@ -519,10 +553,12 @@ Future<String?> cacheNotificationLogo() async {
   try {
     final data = await rootBundle.load('assets/icon/app_icon.png');
     final file = File('${cacheDir().path}/notification-logo.png');
-    await file.writeAsBytes(data.buffer.asUint8List(), flush: false);
+    await file.writeAsBytes(data.buffer.asUint8List());
+
     return notificationLogoPath = file.path;
-  } catch (error) {
+  } on Object catch (error) {
     _log.d('notification logo unavailable: $error');
+
     return null;
   }
 }
@@ -541,8 +577,9 @@ Future<PlaybackAudioHandler?> startBackgroundAudio(
   PlayerController controller,
 ) async {
   final handler = PlaybackAudioHandler(controller);
+  late final PlaybackAudioHandler audio;
   try {
-    backgroundAudio = await AudioService.init(
+    audio = await AudioService.init(
       builder: () => handler,
       config: const AudioServiceConfig(
         androidNotificationChannelId: androidNotificationChannelId,
@@ -557,14 +594,17 @@ Future<PlaybackAudioHandler?> startBackgroundAudio(
         androidNotificationIcon: 'drawable/ic_stat_nixietube',
       ),
     );
-  } catch (error) {
+    backgroundAudio = audio;
+  } on Object catch (error) {
     _log.w('media session unavailable: $error');
     backgroundAudio = null;
+
     return null;
   }
-  backgroundAudio!.connect();
+  audio.connect();
   unawaited(_askForNotifications());
-  return backgroundAudio;
+
+  return audio;
 }
 
 /// Asks for the notification permission (Android 13+).
@@ -583,10 +623,11 @@ Future<void> _askForNotifications() async {
       if (call.method == 'notificationsResult' && call.arguments == true) {
         backgroundAudio?.repost();
       }
+
       return null;
     });
     await channel.invokeMethod<bool>('requestNotifications');
-  } catch (error) {
+  } on Object catch (error) {
     _log.w('notification permission unavailable: $error');
   }
 }

@@ -12,20 +12,23 @@
 import 'dart:async';
 import 'dart:io' show Platform;
 
-import 'package:flutter/widgets.dart';
 import 'package:flutter/services.dart' show rootBundle;
+import 'package:flutter/widgets.dart';
+import 'package:nixietube/core/innertube/js_challenge_solver.dart';
+import 'package:nixietube/core/innertube/stream_resolver.dart'
+    show webRemixUserAgent;
+import 'package:nixietube/sys/log.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
-import '../../core/innertube/js_challenge_solver.dart';
-import '../../core/innertube/stream_resolver.dart' show webRemixUserAgent;
-import '../../sys/log.dart';
-
-final _log = TaggedLog('jsc');
+const _log = TaggedLog('jsc');
 
 /// Wraps [child] with the hidden solver WebView on Android/iOS.
 class JsSolverHost extends StatefulWidget {
+  /// Creates the host around `child`, which keeps its place while the
+  /// hidden WebView is stacked over it.
   const JsSolverHost({super.key, required this.child});
 
+  /// The widget tree the host wraps.
   final Widget child;
 
   @override
@@ -115,11 +118,12 @@ class _JsSolverHostState extends State<JsSolverHost> {
         final result = await controller
             .runJavaScriptReturningResult(script)
             .timeout(_evalTimeout);
+
         return result.toString();
       };
       webviewSolveHook = _hook;
       if (mounted) setState(() {});
-    } catch (error) {
+    } on Object catch (error) {
       // The core solver falls back to its own engine; a failed WebView
       // must not take the app down.
       _failed = true;
@@ -128,15 +132,10 @@ class _JsSolverHostState extends State<JsSolverHost> {
   }
 
   @override
-  void dispose() {
-    if (identical(webviewSolveHook, _hook)) webviewSolveHook = null;
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
     final controller = _controller;
     if (controller == null) return widget.child;
+
     return Stack(
       children: [
         widget.child,
@@ -149,6 +148,12 @@ class _JsSolverHostState extends State<JsSolverHost> {
         ),
       ],
     );
+  }
+
+  @override
+  void dispose() {
+    if (identical(webviewSolveHook, _hook)) webviewSolveHook = null;
+    super.dispose();
   }
 }
 

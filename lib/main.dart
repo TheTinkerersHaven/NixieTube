@@ -1,60 +1,104 @@
 import 'dart:async' show unawaited;
-import 'dart:io' show Platform, exit;
+import 'dart:io' show exit;
+import 'dart:ui' show PlatformDispatcher;
 
 import 'package:dynamic_color/dynamic_color.dart';
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/services.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:just_audio_media_kit/just_audio_media_kit.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:nixietube/core/artwork/artwork_store.dart';
+import 'package:nixietube/core/innertube/inner_tube.dart';
+import 'package:nixietube/core/innertube/stream_resolver.dart';
+import 'package:nixietube/core/player/audio_backend.dart';
+import 'package:nixietube/core/player/audio_cache.dart';
+import 'package:nixietube/core/player/just_audio_player_engine.dart';
+import 'package:nixietube/core/player/player_controller.dart';
+import 'package:nixietube/core/player/stream_proxy.dart';
+import 'package:nixietube/sys/app_icon.dart';
+import 'package:nixietube/sys/cache_store.dart';
+import 'package:nixietube/sys/discord.dart';
+import 'package:nixietube/sys/discord_sdk_mobile.dart';
+import 'package:nixietube/sys/facts.dart';
+import 'package:nixietube/sys/lastfm.dart';
+import 'package:nixietube/sys/listenbrainz.dart';
+import 'package:nixietube/sys/log.dart';
+import 'package:nixietube/sys/media_session.dart';
+import 'package:nixietube/sys/mpris.dart';
+import 'package:nixietube/sys/musicbrainz.dart';
+import 'package:nixietube/sys/paths.dart' show initPlatformPaths;
+import 'package:nixietube/sys/platform_features.dart';
+import 'package:nixietube/sys/sleep_inhibit.dart';
+import 'package:nixietube/sys/sys_config.dart';
+import 'package:nixietube/sys/system_accent.dart';
+import 'package:nixietube/sys/tray_service.dart';
+import 'package:nixietube/sys/version.dart';
+import 'package:nixietube/ui/app.dart';
+import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/theme.dart';
+import 'package:nixietube/ui/widgets/js_solver_host.dart';
+import 'package:nixietube/ui/widgets/track_menu_scope.dart';
 import 'package:provider/provider.dart';
 import 'package:skeletonizer/skeletonizer.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-import 'core/artwork/artwork_store.dart';
-import 'core/innertube/inner_tube.dart';
-import 'core/innertube/stream_resolver.dart';
-import 'core/player/audio_backend.dart';
-import 'core/player/audio_cache.dart';
-import 'core/player/just_audio_player_engine.dart';
-import 'core/player/player_controller.dart';
-import 'core/player/stream_proxy.dart';
-import 'sys/app_icon.dart';
-import 'sys/discord.dart';
-import 'sys/discord_sdk_mobile.dart';
-import 'sys/lastfm.dart';
-import 'sys/listenbrainz.dart';
-import 'sys/log.dart';
-import 'sys/media_session.dart';
-import 'sys/mpris.dart';
-import 'sys/musicbrainz.dart';
-import 'sys/paths.dart' show initPlatformPaths;
-import 'sys/platform_features.dart';
-import 'sys/sleep_inhibit.dart';
-import 'sys/sys_config.dart';
-import 'sys/tray_service.dart';
-import 'ui/app.dart';
-import 'ui/app_state.dart';
-import 'ui/theme.dart';
-import 'ui/widgets/js_solver_host.dart';
-import 'ui/widgets/track_menu_scope.dart';
+/// Image cache ceilings, in megabytes: a desktop keeps more covers around
+/// than a phone needs.
+const _desktopCacheMb = 64;
+const _mobileCacheMb = 32;
+
+/// What the audio backend pre-buffers, in megabytes.
+const _audioBufferMb = 8;
+
+/// Radix of the hex ARGB the accent log prints.
+const _hexRadix = 16;
 
 /// Caps the in-memory image cache. `maximumSizeBytes` is the memory bound;
 /// `maximumSize` (entry count) is left at its default — setting it to a byte
 /// value would conflate count with bytes and disable the entry-count LRU.
-void _configureImageCache() {
-  // Tile decodes are bounded to the box they show (typically a few
-  // hundred KB of bitmap), so a moderate byte bound keeps an afternoon
-  // of browsing resident — hundreds of covers — and turns scroll-back
-  // reloads into cache hits. The OS memory-pressure observer and the
-  // debug clear action empty it regardless.
-  const desktopCache = 256 * 1024 * 1024;
-  const mobileCache = 64 * 1024 * 1024;
+void _configureImageCache(AppPlatform platform) {
+  // Every entry is decoded at the box it is painted in (`ResizeImage` with
+  // 1.5x headroom, DPI-correct), so the cost is set by the display: a
+  // 280dp cover is ~2.8 MB of bitmap at 2x and ~6.3 MB at 3x, a 200dp tile
+  // ~1.4 MB at 2x. A cap of 256 MB therefore held an afternoon of covers —
+  // and never grew past whatever was browsed, since the bound is a ceiling,
+  // not a reservation — while still letting one long scroll own most of the
+  // process's memory. These numbers keep about two screens of covers either
+  // side of where the user is, and the disk cache absorbs the scroll-back:
+  // a miss is a re-decode from a local file, not a download.
+  const desktopCache = _desktopCacheMb * 1024 * 1024;
+  const mobileCache = _mobileCacheMb * 1024 * 1024;
 
-  final int cacheSizeBytes =
-      Platform.isLinux || Platform.isWindows || Platform.isMacOS
-      ? desktopCache
-      : mobileCache;
+  final int cacheSizeBytes = isDesktop(platform) ? desktopCache : mobileCache;
 
   PaintingBinding.instance.imageCache.maximumSizeBytes = cacheSizeBytes;
+}
+
+/// Writes uncaught errors to the app log.
+///
+/// Nothing caught them before, and a desktop app launched from a menu has no
+/// console to print to: a failure could stop the UI, and the log simply
+/// ended mid-sentence with no way to tell what had happened. Both channels
+/// now record the error and its stack, and keep Flutter's own reporting so
+/// `flutter run` still shows the red screen.
+void _logUncaughtErrors() {
+  const log = TaggedLog('error');
+  final previous = FlutterError.onError;
+  FlutterError.onError = (details) {
+    log.e(
+      'framework: ${details.exceptionAsString()}',
+      error: details.exception,
+      stackTrace: details.stack,
+    );
+    (previous ?? FlutterError.presentError)(details);
+  };
+  PlatformDispatcher.instance.onError = (error, stack) {
+    log.e('uncaught: $error', error: error, stackTrace: stack);
+
+    // Debug keeps Flutter's own reporting (the console banner); a release
+    // build has no console, and the log entry is the record.
+    return !kDebugMode;
+  };
 }
 
 /// Clears the in-memory image cache when the OS reports memory
@@ -90,7 +134,16 @@ void main(List<String> args) async {
   // before anything (logging, settings, caches) asks for a path.
   await initPlatformPaths();
   WidgetsBinding.instance.addObserver(_ImageCachePressureObserver());
-  _configureImageCache();
+  _configureImageCache(platform);
+  // libmpv's demuxer cache defaults to 32 MB, and it fills as far ahead as
+  // the network and the seal allow. What it reads here is either the
+  // loopback proxy in front of the disk cache (`StreamProxy`, which every
+  // stream goes through while the cache is on) or a 128–256 kbps audio
+  // stream, so a fraction of that still buffers minutes ahead — far more
+  // than a skip or a gapless handover needs. It is a per-player field and
+  // the app runs one player, but it has to be set before the backend
+  // registers the plugin, which is why it sits above ensureInitialized.
+  JustAudioMediaKit.bufferSize = _audioBufferMb * 1024 * 1024;
   JustAudioMediaKit.ensureInitialized();
   // Opens the next entry of the two-track window while the current one
   // plays, so the handover at a track boundary is already buffered.
@@ -98,6 +151,11 @@ void main(List<String> args) async {
   // Console and file logging for the stream resolver, updater and the
   // rest of the app.
   initLogging();
+  _logUncaughtErrors();
+  // A run's start and end in the log, so a log that stops mid-sentence can
+  // be told from a log that was closed properly.
+  const lifecycle = TaggedLog('app');
+  lifecycle.i('$appVersionLabel starting on ${platform.name}');
   final config = SysConfig();
   final tube = InnerTube();
   final streamResolver = StreamResolver(
@@ -124,6 +182,7 @@ void main(List<String> args) async {
       force: true,
     );
     if (stream == null || stream.codec == 'hls') return null;
+
     return stream.url;
   }
 
@@ -169,6 +228,7 @@ void main(List<String> args) async {
       if (call.method == 'closeForGood') {
         await closeBackgroundAudioForGood();
       }
+
       return null;
     });
   }
@@ -206,7 +266,6 @@ void main(List<String> args) async {
           enabled: config.discordEnabled,
           statusText: discordStatusTextFromKey(config.discordStatusText),
           pauseHideAfter: Duration(minutes: config.discordPauseHideMinutes),
-          supported: true,
         )
       : DiscordPresence(
           appId: config.discordAppId,
@@ -220,8 +279,10 @@ void main(List<String> args) async {
 
   final sleepInhibit = SleepInhibitService(controller: player);
   Future<void> quitApp() async {
+    lifecycle.i('quitting');
     await sleepInhibit.dispose();
     await StreamProxy.instance.close();
+    audioCache.close();
     streamResolver.close();
     // Covers resolved in the last couple of seconds are still waiting on
     // their debounce: close() only schedules the write, and exit() would
@@ -236,7 +297,7 @@ void main(List<String> args) async {
     );
     try {
       await discord.shutdown().timeout(const Duration(seconds: 2));
-    } catch (_) {}
+    } on Object catch (_) {}
     // Queued cache writes (recents, play counts, enrichment) are flushed
     // in a microtask; exit() would drop them. Credential writes are queued
     // on the secret store the same way, and a keyring that is slow to
@@ -254,18 +315,31 @@ void main(List<String> args) async {
   if (config.mprisEnabled && supportsMpris(platform)) {
     unawaited(mpris.start());
   }
-  final tray = TrayService(
-    controller: player,
-    onQuit: quitApp,
-    scheme: state.displayScheme,
-  );
-  unawaited(tray.start().catchError((_) {}));
+  // The tray is a desktop thing, and so is everything the service builds
+  // — its own update checker included. A phone has no tray to show, no
+  // window to hide on close and no binary to replace, so nothing of it is
+  // constructed there.
+  if (supportsTray(platform)) {
+    final tray = TrayService(
+      controller: player,
+      onQuit: quitApp,
+      scheme: state.displayScheme,
+    );
+    unawaited(tray.start().catchError((_) {}));
+  }
 
   final lastfm = LastFmService(config: config);
   unawaited(player.states.forEach(lastfm.update));
   final listenbrainz = ListenBrainzService(config: config);
   unawaited(player.states.forEach(listenbrainz.update));
   final musicbrainz = MusicBrainzService();
+  // The info panels' facts: MusicBrainz, Wikipedia, TheAudioDB and Deezer
+  // behind one cache that keeps an answer for a fortnight. It shares the
+  // MusicBrainz client, so its rate gate covers the whole app.
+  final facts = FactsService(
+    musicbrainz: musicbrainz,
+    cache: CacheStore(dir: config.directory),
+  );
 
   // The credentials live in the platform secret store: load them in
   // the background (the legacy plain-text file is migrated into the
@@ -310,8 +384,8 @@ void main(List<String> args) async {
       mpris: mpris,
       discord: discord,
       lastfm: lastfm,
-      musicbrainz: musicbrainz,
       listenbrainz: listenbrainz,
+      facts: facts,
     ),
   );
 }
@@ -328,22 +402,43 @@ Future<void> _probeAudioBackend(AppState state) async {
 
 /// Application root.
 class NixieTubeApp extends StatelessWidget {
+  /// Creates the root that provides `state` and the integrations to everything
+  /// below it.
   const NixieTubeApp({
     super.key,
     required this.state,
     required this.mpris,
     required this.discord,
     required this.lastfm,
-    this.musicbrainz,
     this.listenbrainz,
+    this.facts,
+    this.systemAccent,
   });
 
+  /// The app's own state: account, navigation, library and the player.
   final AppState state;
+
+  /// The MPRIS service that publishes the player to the desktop's media
+  /// controls.
   final MprisService mpris;
+
+  /// The Discord Rich Presence client, whichever transport the platform uses.
   final DiscordPresenceBase discord;
+
+  /// The Last.fm scrobbler, which also publishes what is playing.
   final LastFmService lastfm;
-  final MusicBrainzService? musicbrainz;
+
+  /// The ListenBrainz scrobbler; null leaves it out of the tree, as a test
+  /// would.
   final ListenBrainzService? listenbrainz;
+
+  /// The keyless metadata lookup behind the info panels; null leaves it out
+  /// of the tree, as a test would.
+  final FactsService? facts;
+
+  /// Reads the desktop accent (GTK stylesheet, then the XDG portal).
+  /// Injectable so a test can hand the theme a colour without either.
+  final Future<Color?> Function()? systemAccent;
 
   @override
   Widget build(BuildContext context) {
@@ -353,12 +448,12 @@ class NixieTubeApp extends StatelessWidget {
         ChangeNotifierProvider.value(value: mpris),
         ChangeNotifierProvider.value(value: discord),
         ChangeNotifierProvider.value(value: lastfm),
-        if (musicbrainz != null)
-          Provider<MusicBrainzService>.value(value: musicbrainz!),
-        if (listenbrainz != null)
-          ChangeNotifierProvider.value(value: listenbrainz!),
+        if (listenbrainz case final service?)
+          ChangeNotifierProvider.value(value: service),
+        if (facts case final service?)
+          Provider<FactsService>.value(value: service),
       ],
-      child: const _ThemedApp(),
+      child: _ThemedApp(systemAccent: systemAccent),
     );
   }
 }
@@ -368,14 +463,70 @@ class NixieTubeApp extends StatelessWidget {
 /// GTK theme on Linux) asynchronously and rebuilds exactly here
 /// when it lands — [ColorScheme]s cannot travel through the
 /// config notifier, so they enter the tree at this boundary.
-class _ThemedApp extends StatelessWidget {
-  const _ThemedApp();
+class _ThemedApp extends StatefulWidget {
+  const _ThemedApp({this.systemAccent});
+
+  final Future<Color?> Function()? systemAccent;
+
+  @override
+  State<_ThemedApp> createState() => _ThemedAppState();
+}
+
+const _accentLog = TaggedLog('accent');
+
+class _ThemedAppState extends State<_ThemedApp> {
+  /// Scheme built from the accent read from the desktop itself.
+  ColorScheme? _desktopScheme;
+  bool _asked = false;
+
+  /// Reads the desktop's accent once, and builds the system scheme from it.
+  ///
+  /// `dynamic_color` asks GTK, and GTK's answer is only as good as the theme
+  /// it resolves: on XWayland — where every Linux session now runs, because
+  /// the Wayland surface path freezes on a resize — it either answers
+  /// nothing or answers the *theme's* selection colour instead of the one the
+  /// wallpaper engine wrote. The stylesheet is that answer's source, so it is
+  /// read directly and the plugin is the fallback, not the other way round.
+  /// Asking from build is safe: the answer arrives later, and nothing is set
+  /// while the frame is built.
+  ///
+  /// Only a Linux session has a stylesheet or a portal to ask. A phone's
+  /// accent arrives through `DynamicColorBuilder` on its own, and on any
+  /// other host the lookup would only go looking for files that are not
+  /// there — so there the plugin's answer is the whole of it.
+  void _readDesktopAccent() {
+    if (_asked) return;
+    _asked = true;
+    final injected = widget.systemAccent;
+    final read =
+        injected ??
+        (supportsSessionAccent(currentPlatform()) ? readSystemAccent : null);
+    if (read == null) return;
+    unawaited(
+      read()
+          .then((accent) {
+            if (!mounted || accent == null) return;
+            _accentLog.i(
+              'system accent ${accent.toARGB32().toRadixString(_hexRadix)}',
+            );
+            setState(() {
+              _desktopScheme = ColorScheme.fromSeed(
+                seedColor: accent,
+                brightness: Brightness.dark,
+              );
+            });
+          })
+          .catchError((Object _) {}),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     return DynamicColorBuilder(
       builder: (lightDynamic, darkDynamic) {
-        return _ThemedMaterialApp(darkDynamic: darkDynamic);
+        _readDesktopAccent();
+
+        return _ThemedMaterialApp(darkDynamic: _desktopScheme ?? darkDynamic);
       },
     );
   }
@@ -387,6 +538,7 @@ class _ThemedApp extends StatelessWidget {
 ColorScheme? _publishScheme(BuildContext context, ColorScheme? scheme) {
   final displayScheme = context.read<AppState>().displayScheme;
   if (displayScheme.value != scheme) displayScheme.value = scheme;
+
   return scheme;
 }
 
@@ -410,12 +562,6 @@ class _ThemedMaterialAppState extends State<_ThemedMaterialApp> {
   /// whichever one is already open, so a right-click elsewhere swaps the
   /// menu in the same gesture.
   final _menus = TrackMenuCoordinator();
-
-  @override
-  void dispose() {
-    _menus.dispose();
-    super.dispose();
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -487,6 +633,7 @@ class _ThemedMaterialAppState extends State<_ThemedMaterialApp> {
       reducedMotion: reducedMotion,
       child: const Scaffold(body: AppShell()),
     );
+
     return MaterialApp(
       title: 'NixieTube',
       theme: theme,
@@ -502,6 +649,7 @@ class _ThemedMaterialAppState extends State<_ThemedMaterialApp> {
       // therefore the icon colours) follows the live theme.
       builder: (context, child) {
         final isDark = Theme.of(context).brightness == Brightness.dark;
+
         return AnnotatedRegion<SystemUiOverlayStyle>(
           value: SystemUiOverlayStyle(
             statusBarColor: Colors.transparent,
@@ -541,11 +689,18 @@ class _ThemedMaterialAppState extends State<_ThemedMaterialApp> {
             WidgetsBinding.instance.addPostFrameCallback((_) {
               if (context.mounted) Navigator.of(context).pop();
             });
+
             return buildHome();
           },
         );
       },
     );
+  }
+
+  @override
+  void dispose() {
+    _menus.dispose();
+    super.dispose();
   }
 }
 
@@ -555,7 +710,7 @@ class _ThemedMaterialAppState extends State<_ThemedMaterialApp> {
 /// The OS "Reduce Motion" flag is OR-ed with the in-app toggle:
 /// [MediaQuery.maybeReduceMotionOf] rebuilds this widget when the system
 /// setting flips, so the shimmer stops without an app restart. This keeps
-/// the skeleton effect consistent with [motionDuration] in `a11y.dart`,
+/// the skeleton effect consistent with `motionDuration` in `a11y.dart`,
 /// which honors the same flag for every other animation.
 class _SkeletonConfig extends StatelessWidget {
   const _SkeletonConfig({required this.reducedMotion, required this.child});
@@ -568,6 +723,7 @@ class _SkeletonConfig extends StatelessWidget {
   Widget build(BuildContext context) {
     final reduced =
         reducedMotion || (MediaQuery.maybeReduceMotionOf(context) ?? false);
+
     return SkeletonizerConfig(
       // One shimmer for every skeleton in the app (home feed, artwork
       // tiles, …); reduced motion swaps it for a static solid

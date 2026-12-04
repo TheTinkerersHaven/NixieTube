@@ -14,6 +14,25 @@ import 'package:skeletonizer/skeletonizer.dart';
 const _width = 240;
 const _height = 8;
 
+/// Bytes per pixel in the recorded RGBA row (the green channel is the one
+/// the samples read).
+const _bytesPerPixel = 4;
+
+/// How far above the bare bone the crest has to rise to read as a wave.
+const _minCrestLift = 12;
+
+/// The share of the bone the lit band has to cover.
+const _minLitShare = 0.5;
+
+/// How far off the middle the crest may sit, in columns.
+const _centreTolerancePx = 12;
+
+/// Columns either side of the crest compared for symmetry.
+const _crestProbePx = 40;
+
+/// A quarter of the sweep's period: where the band is still entering.
+const _quarterPeriod = 0.25;
+
 /// Luminance of the effect across x at animation value [t], one sample
 /// per column (the green channel: all three tones are near-grey).
 Future<List<int>> _row(
@@ -27,11 +46,16 @@ Future<List<int>> _row(
     final rect = ui.Rect.fromLTWH(0, 0, _width.toDouble(), _height.toDouble());
     canvas.drawRect(rect, effect.createPaint(t, rect, ui.TextDirection.ltr));
     final image = await recorder.endRecording().toImage(_width, _height);
-    final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
-    final bytes = data!.buffer.asUint8List();
-    return [for (var x = 0; x < _width; x++) bytes[x * 4 + 1]];
+    final data = await image.toByteData();
+    if (data == null) fail('the shimmer effect painted nothing');
+    final bytes = data.buffer.asUint8List();
+
+    return [for (var x = 0; x < _width; x++) bytes[x * _bytesPerPixel + 1]];
   });
-  return samples!;
+
+  if (samples == null) fail('the shimmer effect did not record');
+
+  return samples;
 }
 
 void main() {
@@ -41,22 +65,29 @@ void main() {
     final bone = row.first;
     final crest = row.reduce((a, b) => a > b ? a : b);
     expect(row.last, bone, reason: 'both edges stay flat bone');
-    expect(crest - bone, greaterThan(12), reason: 'the wave still shows');
+    expect(
+      crest - bone,
+      greaterThan(_minCrestLift),
+      reason: 'the wave still shows',
+    );
 
     // Columns carrying light: the whole band, not a thin line. The
     // package's own shimmer lights under a third of the width.
     final lit = row.where((v) => v > bone + 3).length;
     expect(
       lit / _width,
-      greaterThan(0.5),
+      greaterThan(_minLitShare),
       reason: 'the highlight spans most of the bone',
     );
 
     // Symmetric: the crest sits at the middle at t = 0, so the light
     // rolls both ways instead of leaning to one side.
     final peak = row.indexOf(crest);
-    expect((peak - _width / 2).abs(), lessThan(12));
-    expect(row[peak - 40] - row[peak + 40], inInclusiveRange(-1, 1));
+    expect((peak - _width / 2).abs(), lessThan(_centreTolerancePx));
+    expect(
+      row[peak - _crestProbePx] - row[peak + _crestProbePx],
+      inInclusiveRange(-1, 1),
+    );
   });
 
   testWidgets('the wave starts and wraps outside the bone', (tester) async {
@@ -78,7 +109,8 @@ void main() {
     final entering = await _row(
       tester,
       effect,
-      effect.lowerBound + (effect.upperBound - effect.lowerBound) * 0.25,
+      effect.lowerBound +
+          (effect.upperBound - effect.lowerBound) * _quarterPeriod,
     );
     final crest = entering.reduce((a, b) => a > b ? a : b);
     expect(crest, greaterThan(bone));

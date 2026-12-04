@@ -6,10 +6,6 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:provider/provider.dart';
-
-import 'fakes.dart';
-
 import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/innertube/stream_resolver.dart';
 import 'package:nixietube/core/models/models.dart';
@@ -19,6 +15,18 @@ import 'package:nixietube/ui/screens/now_playing_mobile.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/player_dock.dart';
 import 'package:nixietube/ui/widgets/quality_pill.dart';
+import 'package:provider/provider.dart';
+
+import 'fakes.dart';
+
+/// What the fake resolver opens every stream at, and the loudness it reads
+/// off the stream (the pill prints neither the codec choice nor this).
+const _bitrate = 160000;
+const _loudnessDb = 2.29;
+
+/// The share of the surface behind a control the glass may take before it
+/// stops reading as glass.
+const _maxGlassAlpha = 0.2;
 
 const _track = Track(
   videoId: 'v1',
@@ -54,14 +62,13 @@ Future<AppState> _boot(
   final dir = Directory.systemTemp.createTempSync('nt-quality-pill');
   addTearDown(() => dir.deleteSync(recursive: true));
   final state = await bootAppState(
-    tester,
     tube: _QuietTube(),
     configDirPath: dir.path,
     resolveStream: (id) async => ResolvedStream(
       url: 'https://x/$id',
-      bitrate: 160000,
+      bitrate: _bitrate,
       codec: 'opus',
-      loudnessDb: 2.29,
+      loudnessDb: _loudnessDb,
     ),
   );
   await tester.pumpWidget(
@@ -74,6 +81,7 @@ Future<AppState> _boot(
     ),
   );
   await tester.pump();
+
   return state;
 }
 
@@ -114,7 +122,7 @@ void main() {
 
     await _play(state, tester);
 
-    expect(state.playerState.quality?.loudnessDb, 2.29);
+    expect(state.playerState.quality?.loudnessDb, _loudnessDb);
   });
 
   testWidgets('the pill wears the same glass as the transport thumbs', (
@@ -141,15 +149,32 @@ void main() {
     );
     await tester.pump();
 
-    BoxDecoration glassOf(Finder pill) =>
-        tester
-                .widget<Container>(
-                  find
-                      .descendant(of: pill, matching: find.byType(Container))
-                      .first,
-                )
-                .decoration!
-            as BoxDecoration;
+    Container pillOf(Finder finder) => tester.widget<Container>(
+      find.descendant(of: finder, matching: find.byType(Container)).first,
+    );
+
+    BoxDecoration glassOf(Finder finder) {
+      final decoration = pillOf(finder).decoration;
+      if (decoration is! BoxDecoration) {
+        fail('the pill should paint a BoxDecoration');
+      }
+
+      return decoration;
+    }
+
+    Border borderOf(BoxDecoration decoration) {
+      final border = decoration.border;
+      if (border is! Border) fail('the pill should draw a Border');
+
+      return border;
+    }
+
+    BorderRadius radiusOf(BoxDecoration decoration) {
+      final radius = decoration.borderRadius;
+      if (radius is! BorderRadius) fail('the pill should round its corners');
+
+      return radius;
+    }
 
     final pill = glassOf(find.byType(QualityPill));
     final thumbs = glassOf(find.byType(PlayerThumbPair));
@@ -157,16 +182,10 @@ void main() {
     // One recipe for the header's chrome: the same wash, the same hairline,
     // and the same capsule edge as the thumbs in the bottom bar.
     expect(pill.color, thumbs.color);
-    expect(
-      (pill.border! as Border).top.color,
-      (thumbs.border! as Border).top.color,
-    );
-    expect(
-      (pill.borderRadius! as BorderRadius).topLeft.x,
-      (thumbs.borderRadius! as BorderRadius).topLeft.x,
-    );
+    expect(borderOf(pill).top.color, borderOf(thumbs).top.color);
+    expect(radiusOf(pill).topLeft.x, radiusOf(thumbs).topLeft.x);
     // Glass, not a painted chip: the surface behind it shows through.
-    expect(pill.color!.a, lessThan(0.2));
+    expect(pill.color?.a, lessThan(_maxGlassAlpha));
   });
 
   testWidgets(

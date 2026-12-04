@@ -13,9 +13,9 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
-import '../core/player/player_state.dart';
-import 'discord_ipc.dart';
-import 'sys_config.dart'
+import 'package:nixietube/core/player/player_state.dart';
+import 'package:nixietube/sys/discord_ipc.dart';
+import 'package:nixietube/sys/sys_config.dart'
     show defaultDiscordAppId, defaultDiscordPauseHideMinutes;
 
 // The presence contract and its activity payload live with the pure-Dart
@@ -40,30 +40,62 @@ abstract class DiscordPresenceBase extends ChangeNotifier {
   /// Human-readable link state for the Settings row.
   String get status;
 
+  /// Whether the user has presence switched on. A host with no Discord
+  /// socket keeps this false whatever is requested.
   bool get enabled;
+
+  /// The Discord application id presence is registered under.
   String get appId;
+
+  /// Which text the status line shows, above the song and artist lines.
   DiscordStatusText get statusText;
 
   /// How long a track may stay paused before its presence is withdrawn.
   Duration get pauseHideAfter;
   set pauseHideAfter(Duration value);
+
+  /// Changes the pause-hide wait, re-evaluating the presence that is up so
+  /// the new wait applies at once.
   void setPauseHideMinutes(int minutes);
 
+  /// Switches presence on or off: connecting at once when it goes on, and
+  /// dropping the link when it goes off.
   void setEnabled(bool value);
+
+  /// Swaps the application id, dropping the live session so the next
+  /// update reconnects under the new one.
   void setAppId(String value);
+
+  /// Changes the status-line mode and re-pushes the presence showing.
   void setStatusText(DiscordStatusText mode);
 
   /// Starts background work (mobile: restore the token, listen for the
   /// deep link, connect the gateway). No-op on desktop.
   Future<void> start() async {}
 
+  /// Pushes presence for `s`: the current track, its artists and the
+  /// elapsed clock, or a withdrawal when nothing is playing.
   Future<void> update(PlayerState s);
+
+  /// Clears the activity and drops the link; the next `update` reconnects.
   Future<void> shutdown() async {}
 }
 
 /// What the user picks for Discord's status line (persisted as
 /// `discord.statusText`), sent as the activity's `name`.
-enum DiscordStatusText { app, song, artists, album }
+enum DiscordStatusText {
+  /// The status line shows the application's own name.
+  app,
+
+  /// The status line shows the song's title.
+  song,
+
+  /// The status line shows the song's artists.
+  artists,
+
+  /// The status line shows the song's album.
+  album,
+}
 
 /// Settings-row label for each status-line choice.
 String discordStatusTextLabel(DiscordStatusText mode) => switch (mode) {
@@ -99,6 +131,7 @@ String? discordArtwork(String? url) {
   if (url.contains('googleusercontent')) {
     final m = RegExp(r'=w(\d+)-h(\d+)').firstMatch(url);
     if (m == null) return null;
+
     return url.replaceFirst(RegExp(r'=w\d+-h\d+[^?]*'), '=w540-h540-l90-rj');
   }
   if (url.contains('i.ytimg.com')) {
@@ -108,8 +141,10 @@ String? discordArtwork(String? url) {
     var u = url;
     if (u.startsWith('//')) u = 'https:$u';
     if (u.startsWith('http://')) u = u.replaceFirst('http://', 'https://');
+
     return u;
   }
+
   return null;
 }
 
@@ -143,6 +178,7 @@ DiscordActivity? presenceActivity(
   final posSec = s.positionMs ~/ 1000;
   final durSec = s.durationMs ~/ 1000;
   final art = discordArtwork(track.bestArtwork);
+
   return DiscordActivity(
     name: name,
     details: title,
@@ -158,7 +194,6 @@ DiscordActivity? presenceActivity(
         url: 'https://music.youtube.com/watch?v=${track.videoId}',
       ),
     ],
-    type: DiscordActivityType.listening,
   );
 }
 
@@ -166,6 +201,41 @@ DiscordActivity? presenceActivity(
 /// there is no local IPC socket to connect to, so the row says so instead
 /// of sitting at a retry loop that can never succeed.
 const discordUnsupportedStatus = 'not available on this platform';
+
+/// Status shown while the presence is enabled but Discord is not up: the
+/// ordinary state on a desktop where the client is closed, or has been
+/// restarted, and the retry timer will hook up on its own.
+const discordNotRunningStatus = 'Discord app not running';
+
+/// The status line for a failed handshake or push, in words.
+///
+/// The cause arrives as an exception, and its own text is a wall of errno,
+/// socket paths and `Bad state:` prefixes — Discord not being up yet is
+/// the ordinary case, not a fault, and a settings row is no place for a
+/// stack trace. So each cause we recognise becomes a sentence in the same
+/// vocabulary the phone build uses ([discordNotRunningStatus] is that
+/// build's line too), and the raw error never reaches the UI.
+String discordFailureStatus(Object error) {
+  final text = '$error'.toLowerCase();
+  // No client to talk to: the documented socket paths hold no socket, or
+  // the one there refused the connection (a client that quit).
+  const absent = [
+    'not running',
+    'ipc socket',
+    'connection refused',
+    'no such file',
+    'socket',
+  ];
+  if (absent.any(text.contains)) return discordNotRunningStatus;
+  if (text.contains('no ready') || text.contains('timeout')) {
+    return 'Discord app not answering';
+  }
+  if (text.contains('client id') || text.contains('application id')) {
+    return 'Discord refused the app id';
+  }
+
+  return 'Not connected';
+}
 
 /// How often the presence re-attempts a handshake that is not up yet,
 /// before a link has ever come up in this run.
@@ -201,6 +271,10 @@ const discordPauseHideAfter = Duration(minutes: defaultDiscordPauseHideMinutes);
 
 /// Discord Rich Presence client: IPC lifecycle plus presence pushes.
 class DiscordPresence extends DiscordPresenceBase {
+  /// Creates the client for the application `appId`: `enabled` arms the
+  /// presence, `statusText` picks the status line, and `rpc` replaces the
+  /// IPC socket (tests). A `supported` false (a phone) leaves it inert and
+  /// keeps the toggle from arming.
   DiscordPresence({
     String appId = '',
     bool enabled = false,
@@ -222,6 +296,21 @@ class DiscordPresence extends DiscordPresenceBase {
     _rpc = rpc ?? DiscordIpcClient();
   }
 
+  /// How often a handshake that is not up yet is re-attempted while the
+  /// presence is enabled and no link has been up yet.
+  final Duration retryInterval;
+
+  /// The retry interval once a link has been up and lost again; past the
+  /// window in which Discord refuses a fresh handshake.
+  final Duration reconnectInterval;
+
+  /// Ceiling the retry delay backs off to.
+  final Duration maxRetryInterval;
+
+  /// How long a track may stay paused before its presence is withdrawn.
+  @override
+  Duration pauseHideAfter;
+
   late String _appId;
   late bool _supported;
   late bool _enabled;
@@ -229,12 +318,6 @@ class DiscordPresence extends DiscordPresenceBase {
   late final DiscordRpc _rpc;
   String _status = 'disabled';
   String _dedup = '';
-
-  /// Whether this host can reach a Discord client at all. False on
-  /// phones, where Discord exposes no IPC socket; the presence is then
-  /// inert and [status] says why.
-  @override
-  bool get supported => _supported;
 
   /// When playback paused on the current track, the moment it paused;
   /// cleared on play or track change. Presence is withdrawn once this
@@ -279,22 +362,11 @@ class DiscordPresence extends DiscordPresenceBase {
   /// down and is reset the moment one comes up.
   Duration _retryDelay = Duration.zero;
 
-  /// How often a handshake that is not up yet is re-attempted while the
-  /// presence is enabled and no link has been up yet.
-  final Duration retryInterval;
-
-  /// The retry interval once a link has been up and lost again; past the
-  /// window in which Discord refuses a fresh handshake.
-  final Duration reconnectInterval;
-
-  /// Ceiling the retry delay backs off to.
-  final Duration maxRetryInterval;
-
-  /// How long a track may stay paused before its presence is withdrawn.
+  /// Whether this host can reach a Discord client at all. False on
+  /// phones, where Discord exposes no IPC socket; the presence is then
+  /// inert and [status] says why.
   @override
-  Duration pauseHideAfter;
-
-  Duration get _retryFloor => _linkedOnce ? reconnectInterval : retryInterval;
+  bool get supported => _supported;
 
   @override
   String get status => _status;
@@ -305,16 +377,10 @@ class DiscordPresence extends DiscordPresenceBase {
   @override
   DiscordStatusText get statusText => _statusText;
 
+  Duration get _retryFloor => _linkedOnce ? reconnectInterval : retryInterval;
+
   /// Whether the IPC link is up; false before the client even exists.
   bool get _connected => _initialized && _rpc.isConnected;
-
-  void _setStatus(String value) {
-    if (_disposed) return;
-    if (_status != value) {
-      _status = value;
-      notifyListeners();
-    }
-  }
 
   /// Swaps the API application, dropping the live session: the next
   /// update reconnects under the new id.
@@ -342,6 +408,7 @@ class DiscordPresence extends DiscordPresenceBase {
         unawaited(shutdown());
       }
       _setStatus(discordUnsupportedStatus);
+
       return;
     }
     if (_enabled == value) return;
@@ -393,6 +460,84 @@ class DiscordPresence extends DiscordPresenceBase {
     notifyListeners();
   }
 
+  /// Pushes presence for [s], clearing when there is no track.
+  ///
+  /// When the link is down this only remembers the state and lets the
+  /// retry timer reconnect: the player emits twice a second, and each of
+  /// those used to run the whole handshake — forty unix-socket probes per
+  /// seconds' worth of emissions against a Discord that is not running.
+  @override
+  Future<void> update(PlayerState s) async {
+    if (_disposed) return;
+    _last = s;
+    if (!_enabled) {
+      _cancelRetry();
+      final idle = _supported ? 'disabled' : discordUnsupportedStatus;
+      if (_status != idle) _setStatus(idle);
+
+      return;
+    }
+    if (!_connected) {
+      if (_connectAttempts == 0) {
+        // The first attempt is awaited: a caller that just handed over a
+        // state sees whether the presence came up, and the handshake does
+        // not race the next emission.
+        await _retryTick();
+      } else {
+        _armRetry();
+      }
+
+      return;
+    }
+    await _push(s);
+  }
+
+  /// Tears down the IPC connection. State is settled synchronously (so
+  /// callers see the new status at once) and only the teardown awaits.
+  ///
+  /// The cached init future is dropped too: it holds a *completed*
+  /// future, and reusing it after a disconnect would leave
+  /// [_initialized] false forever, so re-enabling the presence could
+  /// never hand it back — the status line would stay dead until restart.
+  @override
+  Future<void> shutdown() async {
+    _forgetPresence();
+    final wasInitialized = _initialized;
+    _initialized = false;
+    _initFuture = null;
+    _setStatus(
+      !_supported
+          ? discordUnsupportedStatus
+          : _enabled
+          ? 'idle'
+          : 'disabled',
+    );
+    if (wasInitialized) {
+      try {
+        if (_rpc.isConnected) await _rpc.clearActivity();
+      } on Object catch (_) {}
+      try {
+        await _rpc.disconnect();
+      } on Object catch (_) {}
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _cancelRetry();
+    unawaited(shutdown());
+    super.dispose();
+  }
+
+  void _setStatus(String value) {
+    if (_disposed) return;
+    if (_status != value) {
+      _status = value;
+      notifyListeners();
+    }
+  }
+
   void _forgetPresence() {
     _resetPushBookkeeping();
     _pausedAt = null;
@@ -409,8 +554,7 @@ class DiscordPresence extends DiscordPresenceBase {
   }
 
   Future<void> _ensureInitialized() {
-    _initFuture ??= _doInit();
-    return _initFuture!;
+    return _initFuture ??= _doInit();
   }
 
   Future<void> _doInit() async {
@@ -431,13 +575,15 @@ class DiscordPresence extends DiscordPresenceBase {
       // the app restarts.
       if (_initConfirmed && msg.contains('already been initialized')) {
         _initialized = true;
+
         return;
       }
       _initFuture = null;
       // Keep the first real cause: a later "already been initialized"
-      // must not mask what actually went wrong.
-      _firstInitError ??= msg;
-      _setStatus('error: ${_firstInitError ?? msg}');
+      // must not mask what actually went wrong. It is mapped to a
+      // sentence below rather than shown as an exception.
+      final cause = _firstInitError ??= msg;
+      _setStatus(discordFailureStatus(cause));
       rethrow;
     }
   }
@@ -449,25 +595,29 @@ class DiscordPresence extends DiscordPresenceBase {
     if (!_connected) _connectAttempts++;
     try {
       await _ensureInitialized();
-    } catch (_) {
+    } on Object catch (_) {
       // Init failure already surfaced as an error status; retry later.
       return false;
     }
     if (_connected) {
       _noteLinkUp();
+
       return true;
     }
     try {
       await _rpc.connect();
-    } catch (e) {
+    } on Object catch (e) {
       // No Discord client around (or the IPC link is refused); stay idle
-      // and retry on the timer. The cause is surfaced because a bare
-      // "idle" cannot tell "Discord is not running yet" apart from a
-      // client that will never come up without a restart.
-      _setStatus('idle: $e');
+      // and retry on the timer. The row still says which state that is —
+      // a bare "idle" cannot tell "Discord is not running yet" apart from
+      // a client that will never come up — but in words, not as the
+      // socket exception's own text.
+      _setStatus(discordFailureStatus(e));
+
       return false;
     }
     if (_connected) _noteLinkUp();
+
     return _connected;
   }
 
@@ -478,42 +628,13 @@ class DiscordPresence extends DiscordPresenceBase {
     _retryDelay = _retryFloor;
   }
 
-  /// Pushes presence for [s], clearing when there is no track.
-  ///
-  /// When the link is down this only remembers the state and lets the
-  /// retry timer reconnect: the player emits twice a second, and each of
-  /// those used to run the whole handshake — forty unix-socket probes per
-  /// seconds' worth of emissions against a Discord that is not running.
-  @override
-  Future<void> update(PlayerState s) async {
-    if (_disposed) return;
-    _last = s;
-    if (!_enabled) {
-      _cancelRetry();
-      final idle = _supported ? 'disabled' : discordUnsupportedStatus;
-      if (_status != idle) _setStatus(idle);
-      return;
-    }
-    if (!_connected) {
-      if (_connectAttempts == 0) {
-        // The first attempt is awaited: a caller that just handed over a
-        // state sees whether the presence came up, and the handshake does
-        // not race the next emission.
-        await _retryTick();
-      } else {
-        _armRetry();
-      }
-      return;
-    }
-    await _push(s);
-  }
-
   /// Pushes the presence for [s]; the link is up.
   Future<void> _push(PlayerState s) async {
     if (!_enabled) {
       _cancelRetry();
       final idle = _supported ? 'disabled' : discordUnsupportedStatus;
       if (_status != idle) _setStatus(idle);
+
       return;
     }
     _armRetry();
@@ -529,11 +650,12 @@ class DiscordPresence extends DiscordPresenceBase {
     } else {
       _pausedAt ??= DateTime.now();
     }
+    final pausedAt = _pausedAt;
     final pausedTooLong =
         !s.playing &&
         track != null &&
-        _pausedAt != null &&
-        DateTime.now().difference(_pausedAt!) >= pauseHideAfter;
+        pausedAt != null &&
+        DateTime.now().difference(pausedAt) >= pauseHideAfter;
     final key = pausedTooLong
         ? '${track.videoId}:hidden'
         : '${track?.videoId}:${s.playing}:${track?.rating.index}';
@@ -546,6 +668,7 @@ class DiscordPresence extends DiscordPresenceBase {
         }
         _notePush(s, key);
         _setStatus('idle');
+
         return;
       }
       final activity = presenceActivity(s, _statusText);
@@ -553,8 +676,10 @@ class DiscordPresence extends DiscordPresenceBase {
       await _rpc.setActivity(activity);
       _notePush(s, key);
       _setStatus('active');
-    } catch (e) {
-      _setStatus('idle: $e');
+    } on Object catch (e) {
+      // The push died with the link: the same words as a failed
+      // handshake, since it is the same cause.
+      _setStatus(discordFailureStatus(e));
     }
   }
 
@@ -569,6 +694,7 @@ class DiscordPresence extends DiscordPresenceBase {
         discordSeekRealignment.inMilliseconds) {
       return true;
     }
+
     return _pushedPlaying && sinceMs >= discordResyncInterval.inMilliseconds;
   }
 
@@ -611,6 +737,7 @@ class DiscordPresence extends DiscordPresenceBase {
     if (_connected) {
       _retryDelay = _retryFloor;
       _armRetry();
+
       return;
     }
     final doubled = _retryDelay * 2;
@@ -623,6 +750,7 @@ class DiscordPresence extends DiscordPresenceBase {
   Future<void> _retry() async {
     if (!_enabled) {
       _cancelRetry();
+
       return;
     }
     if (_connected) return;
@@ -634,43 +762,5 @@ class DiscordPresence extends DiscordPresenceBase {
     // forgotten so the fresh link re-renders the activity.
     _resetPushBookkeeping();
     await _push(last);
-  }
-
-  /// Tears down the IPC connection. State is settled synchronously (so
-  /// callers see the new status at once) and only the teardown awaits.
-  ///
-  /// The cached init future is dropped too: it holds a *completed*
-  /// future, and reusing it after a disconnect would leave
-  /// [_initialized] false forever, so re-enabling the presence could
-  /// never hand it back — the status line would stay dead until restart.
-  @override
-  Future<void> shutdown() async {
-    _forgetPresence();
-    final wasInitialized = _initialized;
-    _initialized = false;
-    _initFuture = null;
-    _setStatus(
-      !_supported
-          ? discordUnsupportedStatus
-          : _enabled
-          ? 'idle'
-          : 'disabled',
-    );
-    if (wasInitialized) {
-      try {
-        if (_rpc.isConnected) await _rpc.clearActivity();
-      } catch (_) {}
-      try {
-        await _rpc.disconnect();
-      } catch (_) {}
-    }
-  }
-
-  @override
-  void dispose() {
-    _disposed = true;
-    _cancelRetry();
-    unawaited(shutdown());
-    super.dispose();
   }
 }

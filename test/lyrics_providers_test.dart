@@ -10,6 +10,27 @@ import 'package:nixietube/core/models/models.dart';
 
 import 'mock_dio.dart';
 
+// Fixture track lengths: every provider is queried with the playing track's
+// duration, and each test's track has its own.
+
+/// Don Toliver's "E85".
+const _e85DurationSec = 154;
+
+/// Eminem's "Godzilla".
+const _godzillaDurationSec = 214;
+
+/// Taylor Swift's "Blank Space".
+const _blankSpaceDurationSec = 231;
+
+/// The plain fixture album track.
+const _albumTrackDurationSec = 200;
+
+/// "Original Nuttah 25", the long title the search has to survive.
+const _nuttahDurationSec = 200;
+
+/// Where the KuGou fixture's last word ends, in milliseconds.
+const _kugouWordEndMs = 3000;
+
 /// KuGou's envelope: base64 of "krc1", the zlib body XORed with the
 /// 16-byte key.
 String krcEnvelope(String text) {
@@ -36,6 +57,7 @@ String krcEnvelope(String text) {
   for (var i = 0; i < packed.length; i++) {
     bytes.add(packed[i] ^ key[i % key.length]);
   }
+
   return base64Encode(bytes);
 }
 
@@ -77,6 +99,7 @@ void main() {
       late Uri asked;
       final dio = mockDio((options) async {
         asked = options.uri;
+
         return (200, jsonEncode({'ttml': _ttml}));
       });
 
@@ -84,7 +107,7 @@ void main() {
         'Don Toliver',
         'E85',
         'OCTANE',
-        154,
+        _e85DurationSec,
         dio: dio,
       );
 
@@ -120,6 +143,7 @@ void main() {
         if (options.uri.host == 'lyricsplus.prjktla.my.id') {
           return (503, 'down');
         }
+
         return (200, payload);
       });
 
@@ -148,6 +172,7 @@ void main() {
         final dio = mockDio((options) async {
           final source = options.uri.queryParameters['source'];
           sources.add(source);
+
           return (200, source == null ? anonymous : sung);
         });
 
@@ -155,7 +180,7 @@ void main() {
           'Eminem, Juice WRLD',
           'Godzilla',
           '',
-          214,
+          _godzillaDurationSec,
           dio: dio,
         );
 
@@ -168,6 +193,7 @@ void main() {
       final sources = <String?>[];
       final dio = mockDio((options) async {
         sources.add(options.uri.queryParameters['source']);
+
         return (200, '{"type":"Line","lyrics":[{"time":0,"text":"a"}]}');
       });
 
@@ -175,7 +201,7 @@ void main() {
         'Eminem',
         'Godzilla (feat. Juice WRLD)',
         '',
-        214,
+        _godzillaDurationSec,
         dio: dio,
       );
 
@@ -186,10 +212,17 @@ void main() {
       var calls = 0;
       final dio = mockDio((options) async {
         calls++;
+
         return (200, '{"type":"Line","lyrics":[{"time":0,"text":"a"}]}');
       });
 
-      await fetchLyricsPlus('Eminem', 'Godzilla', '', 214, dio: dio);
+      await fetchLyricsPlus(
+        'Eminem',
+        'Godzilla',
+        '',
+        _godzillaDurationSec,
+        dio: dio,
+      );
 
       expect(calls, 1);
     });
@@ -210,6 +243,7 @@ void main() {
             options.uri.queryParameters['keyword'],
             'Taylor Swift - Blank Space',
           );
+
           return (
             200,
             jsonEncode({
@@ -220,6 +254,7 @@ void main() {
             }),
           );
         }
+
         return (
           200,
           jsonEncode({
@@ -233,7 +268,7 @@ void main() {
       final lines = await fetchKugouLyrics(
         'Taylor Swift',
         'Blank Space',
-        231,
+        _blankSpaceDurationSec,
         dio: dio,
       );
 
@@ -241,7 +276,7 @@ void main() {
       expect(lines.single.text, 'BlankSpace');
       expect(lines.single.words.length, 2);
       expect(lines.single.words.first.startMs, 1000);
-      expect(lines.single.words.last.endMs, 3000);
+      expect(lines.single.words.last.endMs, _kugouWordEndMs);
     });
 
     test('drops the title row KuGou writes into the body', () async {
@@ -256,6 +291,7 @@ void main() {
             }),
           );
         }
+
         return (
           200,
           jsonEncode({
@@ -272,7 +308,7 @@ void main() {
       final lines = await fetchKugouLyrics(
         'Taylor Swift',
         'Blank Space',
-        231,
+        _blankSpaceDurationSec,
         dio: dio,
       );
       expect(lines.map((l) => l.text), ['Nice to meet you']);
@@ -298,9 +334,11 @@ void main() {
               }),
             );
           }
-          final fmt = options.uri.queryParameters['fmt']!;
+          final fmt = options.uri.queryParameters['fmt'];
+          if (fmt == null) fail('no fmt parameter on the request');
           fmts.add(fmt);
           if (fmt == 'krc') return (200, jsonEncode({'content': 'garbage'}));
+
           return (
             200,
             jsonEncode({
@@ -322,6 +360,7 @@ void main() {
       late Uri asked;
       final dio = mockDio((options) async {
         asked = options.uri;
+
         return (
           200,
           jsonEncode({
@@ -367,8 +406,8 @@ void main() {
       'syncedLyrics': '[00:10.00]line only',
       'lyricsfile':
           "version: '1.0'\nlines:\n- text: On the road\n  start_ms: 10000\n"
-          '  end_ms: 12000\n  words:\n  - text: \'On \'\n    start_ms: 10000\n'
-          '  - text: \'the \'\n    start_ms: 10500\n'
+          "  end_ms: 12000\n  words:\n  - text: 'On '\n    start_ms: 10000\n"
+          "  - text: 'the '\n    start_ms: 10500\n"
           '  - text: road\n    start_ms: 11000\n',
     });
     final dio = mockDio((options) async => (200, entry));
@@ -377,7 +416,7 @@ void main() {
       'Uno',
       'One',
       'Alb',
-      200,
+      _albumTrackDurationSec,
       dio: dio,
     );
 
@@ -413,10 +452,17 @@ void main() {
       ]);
       final dio = mockDio((options) async {
         requests.add(options.uri.path);
+
         return options.uri.path == '/api/get' ? (200, direct) : (200, search);
       });
 
-      final result = await fetchLyricsAndAlbum('Uno', 'One', '', 200, dio: dio);
+      final result = await fetchLyricsAndAlbum(
+        'Uno',
+        'One',
+        '',
+        _albumTrackDurationSec,
+        dio: dio,
+      );
 
       expect(requests, ['/api/get', '/api/search']);
       expect(result.lines.single.wordTimed, isTrue);
@@ -478,7 +524,7 @@ void main() {
         'UK Apache',
         'Original Nuttah 25 [Chase & Status Remix]',
         '',
-        200,
+        _nuttahDurationSec,
         dio: dio,
       );
 
@@ -504,7 +550,7 @@ void main() {
         'UK Apache',
         'Original Nuttah 25 [Chase & Status Remix]',
         '',
-        200,
+        _nuttahDurationSec,
         dio: dio,
       );
 

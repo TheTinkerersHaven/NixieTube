@@ -8,21 +8,38 @@
 import 'dart:async';
 import 'dart:math';
 
-import 'package:nixietube/sys/log.dart';
-
 import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/player/player_state.dart';
+import 'package:nixietube/sys/log.dart';
+
+/// Length of a watch cpn: YouTube ties a watch to the 16 URL-safe chars.
+const _watchCpnLength = 16;
 
 const _loginCheckIntervalMs = 300000;
 const _reportHeartbeatMs = 10000;
 
 const _log = TaggedLog('playback');
 
+/// Sends the watchtime beacons that put a track in YouTube history, and
+/// re-checks the saved cookie session those beacons depend on.
 class PlaybackReporter {
+  /// Creates the reporter for `tube`, calling `notify` when the login
+  /// verdict flips.
   PlaybackReporter({required this.tube, required this.notify});
 
+  /// The client the beacons are sent through.
   final InnerTube tube;
+
+  /// Wakes the app's listeners so the login state they show is redrawn.
   final void Function() notify;
+
+  /// When the login was last checked, in epoch milliseconds; 0 means it
+  /// has never been checked in this session.
+  int loginCheckedAt = 0;
+
+  /// Whether the saved cookie session was still valid at the last check;
+  /// read by the Settings row.
+  bool loginValid = true;
 
   String? _lastReportedVideoId;
   bool _previousPlaying = false;
@@ -34,8 +51,8 @@ class PlaybackReporter {
   double _lastWatchDurationSec = 0.0;
   String? _lastWatchPlaylistId;
 
-  int loginCheckedAt = 0;
-  bool loginValid = true;
+  /// Whether a beacon batch is in flight; see [report].
+  bool _reporting = false;
 
   /// Client playback nonce for watchtime beacons: 16 URL-safe chars,
   /// stable for one track playback (YouTube ties a watch to its cpn).
@@ -43,8 +60,12 @@ class PlaybackReporter {
     const chars =
         'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
     final r = Random();
+
     return String.fromCharCodes(
-      List.generate(16, (_) => chars.codeUnitAt(r.nextInt(chars.length))),
+      List.generate(
+        _watchCpnLength,
+        (_) => chars.codeUnitAt(r.nextInt(chars.length)),
+      ),
     );
   }
 
@@ -89,11 +110,12 @@ class PlaybackReporter {
     bool ok = false;
     try {
       ok = await tube.reportWatchtime(beacon);
-    } catch (e) {
+    } on Object catch (e) {
       _log.w(
         'watchtime: EXCEPTION ${beacon.state.wireName} ${beacon.videoId} '
         '${e.runtimeType}',
       );
+
       return;
     }
     if (!ok) {
@@ -135,14 +157,11 @@ class PlaybackReporter {
       }
       _previousPlaying = s.playing;
       _previousStopped = s.stopped;
-    } catch (_) {
+    } on Object catch (_) {
     } finally {
       _reporting = false;
     }
   }
-
-  /// Whether a beacon batch is in flight; see [report].
-  bool _reporting = false;
 
   /// Reports the end of the previous track and the start of the new one.
   Future<void> _reportTrackSwitch(PlayerState s, String vid) async {
@@ -212,6 +231,7 @@ class PlaybackReporter {
           playlistId: playlistId,
         ),
       );
+
       return;
     }
     if ((!s.playing && prevPlay && !s.stopped) || (s.stopped && !prevStop)) {
@@ -228,15 +248,18 @@ class PlaybackReporter {
         ),
       );
       _lastWatchSegmentStartSec = posSec;
+
       return;
     }
     if (!s.playing) {
       _lastReportedPositionMs = s.positionMs;
+
       return;
     }
     final now = DateTime.now().millisecondsSinceEpoch;
     if (now - _lastProgressMs < _reportHeartbeatMs) {
       _lastReportedPositionMs = s.positionMs;
+
       return;
     }
     _lastProgressMs = now;

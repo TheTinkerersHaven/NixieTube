@@ -38,6 +38,7 @@ void main() {
     config.lastfmEnabled = enabled;
     final client = mockDio((options) async {
       calls.add(options);
+
       return handler != null ? handler(options) : (200, '{}');
     });
     service = LastFmService(config: config, dio: client);
@@ -75,7 +76,7 @@ void main() {
     expect(fields['api_key'], _key);
     expect(fields['format'], 'json');
     // api_sig = lowercase hex md5 of sorted "keyvalue" concat + secret.
-    final base =
+    const base =
         'api_key$_key'
         'methodauth.getToken'
         '$_secret';
@@ -102,7 +103,7 @@ void main() {
       // Built-in key sent, signed with the built-in secret.
       expect(fields['api_key'], defaultLastfmApiKey);
       expect(fields['api_key'], isNot(_key));
-      final base =
+      const base =
           'api_key$defaultLastfmApiKey'
           'methodauth.getToken'
           '$defaultLastfmSecret';
@@ -219,22 +220,22 @@ void main() {
   test('new track sends now-playing; scrobble fires once past half', () async {
     startService();
     await service.update(
-      PlayerState(current: track, playing: true, positionMs: 0),
+      const PlayerState(current: track, playing: true),
     );
     await service.update(
-      PlayerState(current: track, playing: true, positionMs: 60000),
+      const PlayerState(current: track, playing: true, positionMs: 60000),
     );
     // Before half (100s): no scrobble yet.
     await service.update(
-      PlayerState(current: track, playing: true, positionMs: 99000),
+      const PlayerState(current: track, playing: true, positionMs: 99000),
     );
     expect(callsFor('track.scrobble'), isEmpty);
     // Past half: exactly one scrobble.
     await service.update(
-      PlayerState(current: track, playing: true, positionMs: 100000),
+      const PlayerState(current: track, playing: true, positionMs: 100000),
     );
     await service.update(
-      PlayerState(current: track, playing: true, positionMs: 120000),
+      const PlayerState(current: track, playing: true, positionMs: 120000),
     );
     final scrobbles = callsFor('track.scrobble');
     expect(scrobbles, hasLength(1));
@@ -254,7 +255,7 @@ void main() {
     );
     // No duplicate scrobble on later progress.
     await service.update(
-      PlayerState(current: track, playing: true, positionMs: 199000),
+      const PlayerState(current: track, playing: true, positionMs: 199000),
     );
     expect(callsFor('track.scrobble'), hasLength(1));
   });
@@ -268,10 +269,10 @@ void main() {
       durationSec: 20,
     );
     await service.update(
-      PlayerState(current: short, playing: true, positionMs: 0),
+      const PlayerState(current: short, playing: true),
     );
     await service.update(
-      PlayerState(current: short, playing: true, positionMs: 20000),
+      const PlayerState(current: short, playing: true, positionMs: 20000),
     );
     expect(callsFor('track.scrobble'), isEmpty);
   });
@@ -285,14 +286,14 @@ void main() {
       durationSec: 600,
     );
     await service.update(
-      PlayerState(current: long, playing: true, positionMs: 0),
+      const PlayerState(current: long, playing: true),
     );
     await service.update(
-      PlayerState(current: long, playing: true, positionMs: 239000),
+      const PlayerState(current: long, playing: true, positionMs: 239000),
     );
     expect(callsFor('track.scrobble'), isEmpty);
     await service.update(
-      PlayerState(current: long, playing: true, positionMs: 240000),
+      const PlayerState(current: long, playing: true, positionMs: 240000),
     );
     expect(callsFor('track.scrobble'), hasLength(1));
   });
@@ -300,10 +301,10 @@ void main() {
   test('paused playback never scrobbles', () async {
     startService();
     await service.update(
-      PlayerState(current: track, playing: false, positionMs: 0),
+      const PlayerState(current: track),
     );
     await service.update(
-      PlayerState(current: track, playing: false, positionMs: 150000),
+      const PlayerState(current: track, positionMs: 150000),
     );
     expect(callsFor('track.scrobble'), isEmpty);
   });
@@ -311,18 +312,18 @@ void main() {
   test('backward seek before the threshold restarts the play', () async {
     startService();
     await service.update(
-      PlayerState(current: track, playing: true, positionMs: 0),
+      const PlayerState(current: track, playing: true),
     );
     await service.update(
-      PlayerState(current: track, playing: true, positionMs: 60000),
+      const PlayerState(current: track, playing: true, positionMs: 60000),
     );
     // Big seek back: a new play (another now-playing), no scrobble yet.
     await service.update(
-      PlayerState(current: track, playing: true, positionMs: 5000),
+      const PlayerState(current: track, playing: true, positionMs: 5000),
     );
     expect(callsFor('track.scrobble'), isEmpty);
     await service.update(
-      PlayerState(current: track, playing: true, positionMs: 100000),
+      const PlayerState(current: track, playing: true, positionMs: 100000),
     );
     expect(callsFor('track.scrobble'), hasLength(1));
     // Two now-playings: the original start and the restart.
@@ -338,20 +339,20 @@ void main() {
       durationSec: 200,
     );
     await service.update(
-      PlayerState(current: multi, playing: true, positionMs: 0),
+      const PlayerState(current: multi, playing: true),
     );
     await service.update(
-      PlayerState(current: multi, playing: true, positionMs: 100000),
+      const PlayerState(current: multi, playing: true, positionMs: 100000),
     );
     expect(form(callsFor('track.scrobble').first)['artist'], 'Primo');
     expect(form(callsFor('track.updateNowPlaying').first)['artist'], 'Primo');
 
     const unlinked = Track(videoId: 'u1', title: 'Solo', durationSec: 200);
     await service.update(
-      PlayerState(current: unlinked, playing: true, positionMs: 0),
+      const PlayerState(current: unlinked, playing: true),
     );
     await service.update(
-      PlayerState(current: unlinked, playing: true, positionMs: 100000),
+      const PlayerState(current: unlinked, playing: true, positionMs: 100000),
     );
     // A track with no artist at all is never scrobbled (blank artist guard),
     // so the only scrobble still belongs to the duet.
@@ -362,10 +363,10 @@ void main() {
   test('disabled scrobbling sends nothing', () async {
     startService(enabled: false);
     await service.update(
-      PlayerState(current: track, playing: true, positionMs: 0),
+      const PlayerState(current: track, playing: true),
     );
     await service.update(
-      PlayerState(current: track, playing: true, positionMs: 120000),
+      const PlayerState(current: track, playing: true, positionMs: 120000),
     );
     expect(calls, isEmpty);
   });
@@ -373,10 +374,10 @@ void main() {
   test('session-less scrobbling sends nothing', () async {
     startService(session: false);
     await service.update(
-      PlayerState(current: track, playing: true, positionMs: 0),
+      const PlayerState(current: track, playing: true),
     );
     await service.update(
-      PlayerState(current: track, playing: true, positionMs: 120000),
+      const PlayerState(current: track, playing: true, positionMs: 120000),
     );
     expect(calls, isEmpty);
   });
@@ -405,6 +406,18 @@ void main() {
       expect(cleanScrobbleTitle('Song feat.'), 'Song feat.');
       expect(cleanScrobbleTitle('Song featuring'), 'Song featuring');
     });
+
+    test('leaves a title whose words only contain ft alone', () {
+      // The marker used to match anywhere, so the "ft" of "left" read as a
+      // feature credit and the clause took the rest of the title with it:
+      // Last.fm and ListenBrainz received "You le".
+      expect(
+        cleanScrobbleTitle('You left me hanging.'),
+        'You left me hanging.',
+      );
+      expect(cleanScrobbleTitle('Left Alone'), 'Left Alone');
+      expect(cleanScrobbleTitle('Soft Cell (Live)'), 'Soft Cell (Live)');
+    });
   });
 
   test('scrobbler sends the clean title and the first artist only', () async {
@@ -416,10 +429,10 @@ void main() {
       durationSec: 200,
     );
     await service.update(
-      PlayerState(current: ft, playing: true, positionMs: 0),
+      const PlayerState(current: ft, playing: true),
     );
     await service.update(
-      PlayerState(current: ft, playing: true, positionMs: 100000),
+      const PlayerState(current: ft, playing: true, positionMs: 100000),
     );
     final nowPlaying = form(callsFor('track.updateNowPlaying').first);
     expect(nowPlaying['track'], 'Anthem');
@@ -448,220 +461,6 @@ void main() {
       expect(cleanInfoTitle('Song (feat. X)'), 'Song (feat. X)');
       expect(cleanInfoTitle('Song'), 'Song');
       expect(cleanInfoTitle('(Official) Song'), '(Official) Song');
-    });
-  });
-
-  group('trackInfo', () {
-    // The handler route is by method, so the query string headers in
-    // queryParameters carry the request's identifying parameter set.
-    test('direct lookup uses the cleaned title and autocorrect', () async {
-      startService(
-        handler: (r) async {
-          expect(r.uri.queryParameters['method'], 'track.getInfo');
-          expect(r.uri.queryParameters['track'], 'Engravings');
-          expect(r.uri.queryParameters['autocorrect'], '1');
-          return (
-            200,
-            jsonEncode({
-              'track': {'name': 'Engravings', 'playcount': '100'},
-            }),
-          );
-        },
-      );
-      final res = await service.trackInfo(
-        'Ethan Bortnick',
-        'Engravings (Official Video)',
-      );
-      expect(res, isNotNull);
-      expect(res!['name'], 'Engravings');
-    });
-
-    test('falls back to a scored search and resolves by MBID', () async {
-      startService(
-        handler: (r) async {
-          switch (r.uri.queryParameters['method']) {
-            case 'track.search':
-              return (
-                200,
-                jsonEncode({
-                  'results': {
-                    'trackmatches': {
-                      'track': [
-                        // Right song but no MBID, duration off enough that
-                        // the scored candidate below wins.
-                        {
-                          'name': 'Engravings',
-                          'artist': 'Ethan Bortnick',
-                          'mbid': '',
-                          'duration': '300',
-                        },
-                        {
-                          'name': 'Engravings',
-                          'artist': 'Ethan Bortnick',
-                          'mbid': 'mb-1',
-                          'duration': '250',
-                        },
-                        {
-                          'name': 'Other Song',
-                          'artist': 'Someone Else',
-                          'mbid': 'mb-2',
-                          'duration': '250',
-                        },
-                      ],
-                    },
-                  },
-                }),
-              );
-            case 'track.getInfo':
-              if (r.uri.queryParameters['mbid'] == 'mb-1') {
-                return (
-                  200,
-                  jsonEncode({
-                    'track': {'name': 'Engravings', 'listeners': '5'},
-                  }),
-                );
-              }
-              return (
-                200,
-                jsonEncode({
-                  'error': '6',
-                  'message': 'The track you requested could not be found',
-                }),
-              );
-            default:
-              fail('unexpected call ${r.uri}');
-          }
-        },
-      );
-      final res = await service.trackInfo(
-        'Ethan Bortnick',
-        'Engravings',
-        durationSec: 250,
-      );
-      expect(res, isNotNull);
-      expect(res!['listeners'], '5');
-      expect(callsFor('track.getInfo'), hasLength(2));
-    });
-
-    test('skips unrelated search candidates entirely', () async {
-      startService(
-        handler: (r) async {
-          switch (r.uri.queryParameters['method']) {
-            case 'track.search':
-              return (
-                200,
-                jsonEncode({
-                  'results': {
-                    'trackmatches': {
-                      'track': [
-                        {
-                          'name': 'Totally Different',
-                          'artist': 'Someone Else',
-                          'mbid': 'mb-9',
-                          'duration': '90',
-                        },
-                      ],
-                    },
-                  },
-                }),
-              );
-            case 'track.getInfo':
-              return (
-                200,
-                jsonEncode({
-                  'error': '6',
-                  'message': 'The track you requested could not be found',
-                }),
-              );
-            default:
-              fail('unexpected call ${r.uri}');
-          }
-        },
-      );
-      expect(
-        await service.trackInfo('Mia Wray', 'What I Want', durationSec: 200),
-        isNull,
-      );
-    });
-
-    test('rejects a title-only match without verifiable signals', () async {
-      // Same song title, another artist, no duration — exactly the case
-      // where Last.fm search returns the wrong track first.
-      startService(
-        handler: (r) async {
-          switch (r.uri.queryParameters['method']) {
-            case 'track.search':
-              return (
-                200,
-                jsonEncode({
-                  'results': {
-                    'trackmatches': {
-                      'track': [
-                        {
-                          'name': 'Engravings',
-                          'artist': 'Some Other Composer',
-                          'mbid': 'mb-9',
-                        },
-                      ],
-                    },
-                  },
-                }),
-              );
-            case 'track.getInfo':
-              return (200, jsonEncode({'error': '6', 'message': 'not found'}));
-            default:
-              fail('unexpected call ${r.uri}');
-          }
-        },
-      );
-      expect(
-        await service.trackInfo(
-          'Ethan Bortnick',
-          'Engravings',
-          durationSec: 148,
-        ),
-        isNull,
-      );
-    });
-  });
-
-  group('artistTags', () {
-    test('returns the artist tag names', () async {
-      startService(
-        handler: (r) async {
-          expect(r.uri.queryParameters['method'], 'artist.getTopTags');
-          return (
-            200,
-            jsonEncode({
-              'toptags': {
-                'tag': [
-                  {'name': 'pop'},
-                  {'name': 'indie pop'},
-                  'not a map',
-                ],
-              },
-            }),
-          );
-        },
-      );
-      expect(await service.artistTags('Some Artist'), ['pop', 'indie pop']);
-    });
-
-    test(
-      'returns empty when the artist is unknown or the call fails',
-      () async {
-        startService(
-          handler: (r) async =>
-              (200, jsonEncode({'error': '6', 'message': 'not found'})),
-        );
-        expect(await service.artistTags('Unknown Artist'), isEmpty);
-      },
-    );
-
-    test('returns empty for a blank artist', () async {
-      startService();
-      expect(await service.artistTags(''), isEmpty);
-      expect(calls, isEmpty);
     });
   });
 }

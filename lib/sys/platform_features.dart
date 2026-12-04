@@ -13,16 +13,51 @@
 
 import 'dart:io' show Platform;
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
+
 /// The host the app is running on, as far as integrations care.
-enum AppPlatform { linux, windows, macOS, android, ios, other }
+enum AppPlatform {
+  /// A Linux session, where MPRIS, the accent read and the AppImage update
+  /// all exist.
+  linux,
+
+  /// A Windows session.
+  windows,
+
+  /// A macOS session.
+  macOS,
+
+  /// A phone or tablet running Android, the one mobile host with an
+  /// embedded login page and the Discord Social SDK.
+  android,
+
+  /// A phone or tablet running iOS.
+  ios,
+
+  /// Any host none of the above covers; every integration is off there.
+  other,
+}
+
+/// The host [currentPlatform] answers for, when a test needs the widget
+/// tree to behave as another one; null reads the real host.
+///
+/// The predicates below are pure, but the widgets that ask them read the
+/// host through [currentPlatform] on every build — so a test that wants
+/// to prove what a phone shows at a tablet's width sets this for its own
+/// duration and clears it in a teardown.
+@visibleForTesting
+AppPlatform? debugHostOverride;
 
 /// The host this process is running on.
 AppPlatform currentPlatform() {
+  final override = debugHostOverride;
+  if (override != null) return override;
   if (Platform.isLinux) return AppPlatform.linux;
   if (Platform.isWindows) return AppPlatform.windows;
   if (Platform.isMacOS) return AppPlatform.macOS;
   if (Platform.isAndroid) return AppPlatform.android;
   if (Platform.isIOS) return AppPlatform.ios;
+
   return AppPlatform.other;
 }
 
@@ -70,8 +105,52 @@ bool supportsDiscordSocialSdk(AppPlatform platform) =>
 /// MPRIS is a D-Bus interface of the Linux desktop session.
 bool supportsMpris(AppPlatform platform) => platform == AppPlatform.linux;
 
+/// Whether the session publishes an accent colour the app can read.
+///
+/// A GTK stylesheet and the XDG portal are both things of the Linux
+/// desktop session. Everywhere else there is no sheet to look for and no
+/// bus to ask — a phone's wallpaper colours arrive through
+/// `DynamicColorBuilder` instead — so the read is never started there.
+bool supportsSessionAccent(AppPlatform platform) =>
+    platform == AppPlatform.linux;
+
+/// Whether the launcher icon can be switched while the app runs.
+///
+/// Android only: the switch goes through a channel into the activity,
+/// which enables one of the icon entries the manifest declares. Every
+/// other host has no such channel, so asking it only comes back as a
+/// missing plugin.
+bool supportsLauncherIconSwitch(AppPlatform platform) =>
+    platform == AppPlatform.android;
+
+/// Whether signing out has an in-app browser cookie jar to clear.
+///
+/// Only Android's in-app sign-in page keeps a jar the app can reach; the
+/// channel that empties it (`nixietube/cookies`) exists there alone.
+bool ownsWebViewCookieJar(AppPlatform platform) =>
+    platform == AppPlatform.android;
+
+/// Whether a row's menu opens from a press-and-hold.
+///
+/// A list row shows its ⋮ button under a mouse and opens its menu on a
+/// right-click too; a touch screen offers neither. So a phone needs the
+/// hold — at every width, because a tablet or a phone turned sideways
+/// takes the wide layout, and a hold keyed on the width alone left those
+/// without a way into the menu. A narrow window keeps the hold as well,
+/// so a touch screen on a desktop can use it there. [compact] says
+/// whether the layout is the narrow one.
+bool menusOpenOnHold(AppPlatform platform, {required bool compact}) =>
+    compact || isMobilePlatform(platform);
+
 /// Whether a tray icon can be shown.
 bool supportsTray(AppPlatform platform) => isDesktop(platform);
+
+/// Whether a release arrives as a file the app can replace itself with.
+///
+/// Only the desktop ships that way (the AppImage): a phone installs from
+/// its store, so a release page of AppImages is nothing it can use — there
+/// is no row of it to offer, and no update check to run.
+bool supportsSelfUpdate(AppPlatform platform) => isDesktop(platform);
 
 /// Whether playback must stay alive through an OS media session.
 ///
@@ -80,5 +159,19 @@ bool supportsTray(AppPlatform platform) => isDesktop(platform);
 /// desktop keeps playing without one.
 bool supportsBackgroundAudio(AppPlatform platform) => switch (platform) {
   AppPlatform.android || AppPlatform.ios => true,
+  _ => false,
+};
+
+/// Whether the audio backend applies the volume it is handed on a cubic
+/// curve instead of a linear gain.
+///
+/// Linux and Windows play through `just_audio_media_kit`, i.e. mpv, whose
+/// `volume` property is the cube of the amplitude — measured off the
+/// command line: 50 % leaves −18 dB, 25 % leaves −36 dB, and every step
+/// between fits `(volume/100)³`. Sending a linear fraction straight through
+/// therefore made the app far quieter than the number said. The phones hand
+/// their player a linear fraction, so only the desktop needs the inverse.
+bool engineVolumeIsCubic(AppPlatform platform) => switch (platform) {
+  AppPlatform.linux || AppPlatform.windows => true,
   _ => false,
 };

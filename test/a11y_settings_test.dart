@@ -5,13 +5,8 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-
-import 'fakes.dart';
-
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:provider/provider.dart';
-
 import 'package:nixietube/core/artwork/artwork_store.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/innertube/stream_resolver.dart';
@@ -23,11 +18,14 @@ import 'package:nixietube/sys/mpris.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/screens/now_playing_screen.dart';
-import 'package:nixietube/ui/widgets/player_bar.dart';
 import 'package:nixietube/ui/screens/settings_screen.dart';
 import 'package:nixietube/ui/theme.dart';
-import 'package:nixietube/ui/widgets/song_info.dart';
 import 'package:nixietube/ui/widgets/palette_backdrop.dart';
+import 'package:nixietube/ui/widgets/player_bar.dart';
+import 'package:nixietube/ui/widgets/song_info.dart';
+import 'package:provider/provider.dart';
+
+import 'fakes.dart';
 
 /// Boots the real [AppState] with temp dirs and a fake engine,
 /// then pumps [child] under a MaterialApp with the same providers
@@ -79,6 +77,7 @@ Future<({AppState state, String configPath})> _pumpWith(
     ),
   );
   await tester.pump();
+
   return (state: state, configPath: '${dir.path}/config.properties');
 }
 
@@ -100,6 +99,7 @@ Future<({AppState state, String configPath})> _pumpSettings(
 ) async {
   final env = await _pumpWith(tester, const SettingsScreen());
   await openSettingsCategory(tester, 'Accessibility');
+
   return env;
 }
 
@@ -109,6 +109,9 @@ Finder _switchOf(String title) => find.descendant(
   matching: find.byType(Switch),
 );
 
+/// Distance one scroll step covers while looking for a settings section.
+const double _scrollStepPx = 250.0;
+
 void main() {
   testWidgets('accessibility section renders and persists all toggles', (
     tester,
@@ -117,7 +120,7 @@ void main() {
     // The settings list builds lazily; scroll the toggles into view.
     await tester.scrollUntilVisible(
       find.text('Reduce motion'),
-      250,
+      _scrollStepPx,
       scrollable: find.byType(Scrollable).first,
     );
     await tester.pumpAndSettle();
@@ -125,7 +128,7 @@ void main() {
     expect(find.text('Reduce motion'), findsOneWidget);
     await tester.scrollUntilVisible(
       find.text('Underline links'),
-      250,
+      _scrollStepPx,
       scrollable: find.byType(Scrollable).first,
     );
     await tester.pumpAndSettle();
@@ -143,7 +146,7 @@ void main() {
     // (scroll back: the underline check above moved it out of view).
     await tester.scrollUntilVisible(
       find.text('Reduce motion'),
-      250,
+      _scrollStepPx,
       scrollable: find.byType(Scrollable).first,
     );
     await tester.pumpAndSettle();
@@ -157,7 +160,7 @@ void main() {
     // High contrast switch sits just above the viewport.
     await tester.scrollUntilVisible(
       find.text('High contrast'),
-      250,
+      _scrollStepPx,
       scrollable: find.byType(Scrollable).first,
     );
     await tester.pumpAndSettle();
@@ -173,7 +176,7 @@ void main() {
     // Toggling Underline links persists too (default off).
     await tester.scrollUntilVisible(
       find.text('Underline links'),
-      250,
+      _scrollStepPx,
       scrollable: find.byType(Scrollable).first,
     );
     await tester.pumpAndSettle();
@@ -195,7 +198,7 @@ void main() {
     expect(state.nowPlayingTransitionDuration, Duration.zero);
     await tester.scrollUntilVisible(
       find.text('Reduce motion'),
-      250,
+      _scrollStepPx,
       scrollable: find.byType(Scrollable).first,
     );
     await tester.pumpAndSettle();
@@ -281,10 +284,6 @@ void main() {
         home: Scaffold(
           body: Builder(
             builder: (ctx) {
-              // ignore: avoid_print
-              print(
-                'MATERIALAPP theme primary: ${Theme.of(ctx).colorScheme.primary}',
-              );
               return ChangeNotifierProvider.value(
                 value: state,
                 // The window's page and its one player bar, which owns the

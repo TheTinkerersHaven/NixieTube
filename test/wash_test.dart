@@ -2,28 +2,54 @@
 // the background (readable text), dark palettes keep their tint, and vivid
 // covers are muted so they don't fight the accent.
 
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/ui/widgets/palette_backdrop.dart'
     show ArtworkBackdrop, PaletteBackdrop, tameWashTint, washStop;
 
-double lum(Color c) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+/// Relative luminance: the Rec. 709 weights, so an assertion about
+/// readability measures what the eye sees rather than the channel average.
+const _lumaRed = 0.2126;
+const _lumaGreen = 0.7152;
+const _lumaBlue = 0.0722;
+
+/// What a tamed tint may keep: this much saturation and this much lightness,
+/// or it would fight the accent it sits behind.
+const _maxTamedSaturation = 0.4;
+const _maxTamedLightness = 0.2;
+
+/// How far the backdrop's own stops are washed toward the background.
+const _washAmount = 0.22;
+
+/// The luma a stop may reach: a white cover collapses to [_whiteTintLuma], a
+/// bright yellow one to [_brightTintLuma], and a dark cover keeps its tint
+/// below [_darkTintLuma]. A whole washed gradient stays under
+/// [_washedStopLuma].
+const _whiteTintLuma = 0.22;
+const _brightTintLuma = 0.3;
+const _darkTintLuma = 0.25;
+const _washedStopLuma = 0.15;
+
+/// The stops the backdrop's gradient is built from.
+const _washStopCount = 5;
+
+double lum(Color c) => _lumaRed * c.r + _lumaGreen * c.g + _lumaBlue * c.b;
 
 void main() {
   group('tameWashTint', () {
     test('a vivid red becomes a muted dark maroon', () {
       final tamed = tameWashTint(const Color(0xFFFF0000));
       final hsl = HSLColor.fromColor(tamed);
-      expect(hsl.saturation, lessThan(0.4));
-      expect(hsl.lightness, lessThanOrEqualTo(0.2));
+      expect(hsl.saturation, lessThan(_maxTamedSaturation));
+      expect(hsl.lightness, lessThanOrEqualTo(_maxTamedLightness));
       expect(tamed.r, greaterThan(tamed.b));
     });
 
     test('a vivid yellow becomes a dark olive', () {
       final tamed = tameWashTint(const Color(0xFFFFFF00));
       final hsl = HSLColor.fromColor(tamed);
-      expect(hsl.saturation, lessThan(0.4));
-      expect(hsl.lightness, lessThanOrEqualTo(0.2));
+      expect(hsl.saturation, lessThan(_maxTamedSaturation));
+      expect(hsl.lightness, lessThanOrEqualTo(_maxTamedLightness));
       expect(tamed.r, greaterThan(tamed.b));
       expect(tamed.g, greaterThan(tamed.b));
     });
@@ -40,21 +66,21 @@ void main() {
     const bg = Color(0xFF131314);
 
     test('white palette collapses near background', () {
-      final stop = washStop(const Color(0xFFFFFFFF), 0.22, bg);
-      expect(lum(stop), lessThan(0.22));
+      final stop = washStop(const Color(0xFFFFFFFF), _washAmount, bg);
+      expect(lum(stop), lessThan(_whiteTintLuma));
     });
 
     test('bright yellow stays readable', () {
-      final stop = washStop(const Color(0xFFFFFF00), 0.22, bg);
-      expect(lum(stop), lessThan(0.30));
+      final stop = washStop(const Color(0xFFFFFF00), _washAmount, bg);
+      expect(lum(stop), lessThan(_brightTintLuma));
     });
 
     test('dark palette keeps its tint', () {
       const deep = Color(0xFF5C0E0E);
-      final stop = washStop(deep, 0.22, bg);
+      final stop = washStop(deep, _washAmount, bg);
       // Still redder than the neutral background mix.
       expect(stop.r, greaterThan(stop.b));
-      expect(lum(stop), lessThan(0.25));
+      expect(lum(stop), lessThan(_darkTintLuma));
     });
   });
 
@@ -96,11 +122,11 @@ void main() {
         ),
       );
       final stops = _embeddedGradient(tester).colors;
-      expect(stops.length, 5);
+      expect(stops.length, _washStopCount);
       // Every stop washed out: no band stays bright
       // enough to wash out text.
       for (final stop in stops) {
-        expect(lum(stop), lessThan(0.15));
+        expect(lum(stop), lessThan(_washedStopLuma));
       }
     });
 
@@ -119,7 +145,7 @@ void main() {
       // Washed toward the background, but still redder
       // than it (the cover's tint survives the blur).
       expect(top.r, greaterThan(top.b));
-      expect(lum(top), lessThan(0.25));
+      expect(lum(top), lessThan(_darkTintLuma));
     });
 
     testWidgets('a vivid cover tames the tinted stop', (tester) async {
@@ -137,8 +163,8 @@ void main() {
       final hsl = HSLColor.fromColor(top);
       // Still red, but muted and dark enough to sit behind the accent.
       expect(top.r, greaterThan(top.b));
-      expect(hsl.saturation, lessThan(0.4));
-      expect(hsl.lightness, lessThanOrEqualTo(0.2));
+      expect(hsl.saturation, lessThan(_maxTamedSaturation));
+      expect(hsl.lightness, lessThanOrEqualTo(_maxTamedLightness));
     });
 
     testWidgets('the wash ramps toward the bottom', (tester) async {
@@ -241,6 +267,7 @@ void main() {
                   cache[u] = List<Color>.filled(25, const Color(0xFF5C0E0E));
                   tick.value++;
                 }
+
                 return cache[u];
               },
               tick: tick,
@@ -307,5 +334,11 @@ LinearGradient _embeddedGradient(WidgetTester tester) {
               .single
               .widget
           as DecoratedBox;
-  return (box.decoration as BoxDecoration).gradient as LinearGradient;
+
+  final gradient = (box.decoration as BoxDecoration).gradient;
+  if (gradient is! LinearGradient) {
+    fail('the backdrop was not painted with a linear gradient');
+  }
+
+  return gradient;
 }

@@ -28,6 +28,52 @@ const _ttml =
     '<p begin="44.500" end="48.000">Untimed row</p>'
     '</div></body></tt>';
 
+/// What `_ttml` says, as the parser has to read it: the first row's first
+/// word and its own end, the second row's stamp, and the span-less row that
+/// carries nothing but a start.
+const _ttmlFirstWordEndMs = 451;
+const _ttmlFirstRowEndMs = 2710;
+const _ttmlSecondRowMs = 18130;
+const _ttmlUntimedRowMs = 44500;
+
+/// `[686,208]`: a KuGou row at 686 ms lasting 208 ms, cut into 4 syllables
+/// whose second one starts 49 ms in — 735 ms.
+const _krcFirstRowMs = 686;
+const _krcWordCount = 4;
+const _krcSecondWordMs = 735;
+const _krcFirstRowEndMs = 894;
+
+/// `[3400,9420]<0,260,0>got<260,0,0> <690,1190,0>a`: the second word runs
+/// from 3400+260 to 3400+690, and the last one ends 1880 ms into the row.
+const _krcSecondWordStartMs = 3660;
+const _krcSecondWordEndMs = 4090;
+const _krcLastWordEndMs = 5280;
+
+/// Two LyricsPlus rows, each ending where its stamp and duration add up:
+/// 351+1039 and 3323+4271.
+const _plusFirstRowEndMs = 1390;
+const _plusSecondRowEndMs = 7594;
+
+/// LRCLIB's `lyricsfile`: the first row's `end_ms`, and the chorus the
+/// out-of-order document puts at 30 s.
+const _fileFirstRowEndMs = 2710;
+const _chorusAtMs = 30000;
+
+/// The enhanced LRC row: its own stamp, and where its first word ends.
+const _enhancedLineMs = 12340;
+const _enhancedFirstWordEndMs = 12600;
+
+/// The rows the singer fixtures hand a voice: 8 verses, hooks from 900 ms
+/// on, and 5 rows each for the evenly split pair, whose second voice comes
+/// in at 600 ms.
+const _verseRowCount = 8;
+const _hookRowsAtMs = 900;
+const _splitVoiceRowCount = 5;
+const _splitSecondVoiceMs = 600;
+
+/// Untimed rows: enough of them that an unstable sort would show.
+const _untimedRowCount = 40;
+
 void main() {
   group('parseTtml', () {
     final lines = parseTtml(_ttml);
@@ -38,20 +84,20 @@ void main() {
       expect(lines[0].text, 'I love');
       expect(lines[0].words.map((w) => w.text), ['I ', 'love']);
       expect(lines[0].words.first.startMs, 0);
-      expect(lines[0].words.first.endMs, 451);
-      expect(lines[0].endMs, 2710);
+      expect(lines[0].words.first.endMs, _ttmlFirstWordEndMs);
+      expect(lines[0].endMs, _ttmlFirstRowEndMs);
     });
 
     test('keeps word starts as the provider stamped them', () {
       final row = lines[1];
-      expect(row.timeMs, 18130);
+      expect(row.timeMs, _ttmlSecondRowMs);
       expect(row.words.map((w) => w.startMs), [18130, 18368, 18547]);
       expect(row.words.map((w) => w.endMs), [18368, 18547, 19102]);
     });
 
     test('decodes entities and leaves span-less rows line-synced', () {
       expect(lines[1].text, 'On the highway & ');
-      expect(lines[2].timeMs, 44500);
+      expect(lines[2].timeMs, _ttmlUntimedRowMs);
       expect(lines[2].text, 'Untimed row');
       expect(lines[2].wordTimed, isFalse);
     });
@@ -95,6 +141,7 @@ void main() {
       for (var i = 0; i < packed.length; i++) {
         bytes.add(packed[i] ^ key[i % key.length]);
       }
+
       return base64Encode(bytes);
     }
 
@@ -104,11 +151,11 @@ void main() {
           '[894,1854]<0,170,0>为<171,163,0>你<334,122,0>翘<457,278,0>课\n';
       final lines = decodeKrcContent(envelope(text));
       expect(lines.length, 2);
-      expect(lines[0].timeMs, 686);
+      expect(lines[0].timeMs, _krcFirstRowMs);
       expect(lines[0].text, '曲：周杰伦');
-      expect(lines[0].words.length, 4);
-      expect(lines[0].words[1].startMs, 735);
-      expect(lines[0].endMs, 894);
+      expect(lines[0].words.length, _krcWordCount);
+      expect(lines[0].words[1].startMs, _krcSecondWordMs);
+      expect(lines[0].endMs, _krcFirstRowEndMs);
       expect(lines[1].text, '为你翘课');
     });
 
@@ -122,9 +169,9 @@ void main() {
     test('derives real ends from the next segment when dur is 0', () {
       final lines = parseKrc('[3400,9420]<0,260,0>got<260,0,0> <690,1190,0>a');
       expect(lines.single.text, 'got a');
-      expect(lines.single.words[1].startMs, 3660);
-      expect(lines.single.words[1].endMs, 4090);
-      expect(lines.single.words.last.endMs, 5280);
+      expect(lines.single.words[1].startMs, _krcSecondWordStartMs);
+      expect(lines.single.words[1].endMs, _krcSecondWordEndMs);
+      expect(lines.single.words.last.endMs, _krcLastWordEndMs);
     });
 
     test('skips metadata rows and keeps lines in time order', () {
@@ -149,12 +196,12 @@ void main() {
       final lines = parseLyricsPlusJson(json);
       expect(lines.length, 2);
       expect(lines[0].text, 'I love');
-      expect(lines[0].endMs, 1390);
+      expect(lines[0].endMs, _plusFirstRowEndMs);
       expect(lines[0].words.map((w) => w.startMs), [351, 748]);
       expect(lines[0].words.map((w) => w.endMs), [748, 1390]);
       expect(lines[1].text, 'no tokens');
       expect(lines[1].wordTimed, isFalse);
-      expect(lines[1].endMs, 7594);
+      expect(lines[1].endMs, _plusSecondRowEndMs);
     });
 
     test('an error payload yields nothing', () {
@@ -197,8 +244,8 @@ void main() {
         "I 'quoted' ",
       ]);
       expect(lines[0].words.map((w) => w.startMs), [0, 423, 1787]);
-      expect(lines[0].words.last.endMs, 2710);
-      expect(lines[0].endMs, 2710);
+      expect(lines[0].words.last.endMs, _fileFirstRowEndMs);
+      expect(lines[0].endMs, _fileFirstRowEndMs);
       expect(lines[1].text, 'plain row');
       expect(lines[1].wordTimed, isFalse);
     });
@@ -221,10 +268,10 @@ void main() {
         '[00:12.34]<00:12.34>On <00:12.60>the <00:13.00>highway',
       );
       final line = lines.single;
-      expect(line.timeMs, 12340);
+      expect(line.timeMs, _enhancedLineMs);
       expect(line.words.map((w) => w.text), ['On ', 'the ', 'highway']);
       expect(line.words.map((w) => w.startMs), [12340, 12600, 13000]);
-      expect(line.words.first.endMs, 12600);
+      expect(line.words.first.endMs, _enhancedFirstWordEndMs);
       expect(line.text, 'On the highway');
     });
 
@@ -354,10 +401,14 @@ void main() {
       // Juice WRLD, and he sings the shorter part.
       final lines = withSingerNames(
         [
-          for (var i = 0; i < 8; i++)
+          for (var i = 0; i < _verseRowCount; i++)
             LyricLine(timeMs: i * 100, text: 'verse $i', singer: 'v1'),
           for (var i = 0; i < 2; i++)
-            LyricLine(timeMs: 900 + i * 100, text: 'hook $i', singer: 'v2'),
+            LyricLine(
+              timeMs: _hookRowsAtMs + i * 100,
+              text: 'hook $i',
+              singer: 'v2',
+            ),
         ],
         artists: ['Eminem'],
         title: 'Godzilla (feat. Juice WRLD)',
@@ -367,14 +418,38 @@ void main() {
       expect(lines.last.singerName, 'Juice WRLD');
     });
 
+    test('a title that merely spells ft invents no guest', () {
+      // "ft" inside "left" used to be read as a feature credit, and the rest
+      // of the sentence came back as the guest's name.
+      final lines = withSingerNames(
+        [
+          for (var i = 0; i < _verseRowCount; i++)
+            LyricLine(timeMs: i * 100, text: 'verse $i', singer: 'v1'),
+          for (var i = 0; i < 2; i++)
+            LyricLine(
+              timeMs: _hookRowsAtMs + i * 100,
+              text: 'hook $i',
+              singer: 'v2',
+            ),
+        ],
+        artists: ['Eminem'],
+        title: 'You left me hanging',
+      );
+      expect(lines.every((l) => l.singerName == null), isTrue);
+    });
+
     test('an evenly split pair is left unattributed', () {
       // Guessing the guest from a 50/50 split would mislabel half a song.
       final lines = withSingerNames(
         [
-          for (var i = 0; i < 5; i++)
+          for (var i = 0; i < _splitVoiceRowCount; i++)
             LyricLine(timeMs: i * 100, text: 'a$i', singer: 'v1'),
-          for (var i = 0; i < 5; i++)
-            LyricLine(timeMs: 600 + i * 100, text: 'b$i', singer: 'v2'),
+          for (var i = 0; i < _splitVoiceRowCount; i++)
+            LyricLine(
+              timeMs: _splitSecondVoiceMs + i * 100,
+              text: 'b$i',
+              singer: 'v2',
+            ),
         ],
         artists: ['Eminem'],
         title: 'Song (feat. Guest)',
@@ -385,10 +460,10 @@ void main() {
     test('a title naming two guests leaves the voices unnamed', () {
       final lines = withSingerNames(
         [
-          for (var i = 0; i < 8; i++)
+          for (var i = 0; i < _verseRowCount; i++)
             LyricLine(timeMs: i * 100, text: 'a$i', singer: 'v1'),
           for (var i = 0; i < 2; i++)
-            LyricLine(timeMs: 900, text: 'b$i', singer: 'v2'),
+            LyricLine(timeMs: _hookRowsAtMs, text: 'b$i', singer: 'v2'),
         ],
         artists: ['Lead'],
         title: 'Song (feat. First & Second)',
@@ -460,7 +535,8 @@ void main() {
     // verse could come out first. Forty rows is past the size where that is
     // guaranteed to bite.
     final lines = [
-      for (var i = 0; i < 40; i++) LyricLine(timeMs: -1, text: 'verse $i'),
+      for (var i = 0; i < _untimedRowCount; i++)
+        LyricLine(timeMs: -1, text: 'verse $i'),
     ];
     expect(inSongOrder(lines).map((l) => l.text), lines.map((l) => l.text));
   });
@@ -491,7 +567,7 @@ void main() {
 
     expect(lines.map((l) => l.text), ['verse', 'chorus']);
     // The verse now ends where the chorus starts; the last row stays open.
-    expect(lines.first.endMs, 30000);
+    expect(lines.first.endMs, _chorusAtMs);
     expect(lines.last.endMs, -1);
   });
 

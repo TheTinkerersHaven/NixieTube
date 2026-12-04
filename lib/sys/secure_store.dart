@@ -34,6 +34,7 @@ abstract class SecureStore {
 
 /// The platform secret store.
 class PlatformSecureStore implements SecureStore {
+  /// Creates a handle to the `flutter_secure_storage` backend.
   const PlatformSecureStore();
 
   static const FlutterSecureStorage _storage = FlutterSecureStorage();
@@ -51,6 +52,8 @@ class PlatformSecureStore implements SecureStore {
 
 /// A store that keeps everything in memory, for sandboxes.
 class MemorySecureStore implements SecureStore {
+  /// Creates the store, optionally pre-filled with `initial` entries,
+  /// which are copied so the caller's map is never written through.
   MemorySecureStore([Map<String, String>? initial]) : _values = {...?initial};
 
   final Map<String, String> _values;

@@ -13,6 +13,8 @@ import 'package:motor/motor.dart';
 
 /// One row of a spring context menu.
 class SpringMenuItem<T> {
+  /// Creates a row showing `icon` and `label`, which answers `value` when
+  /// it is picked.
   const SpringMenuItem({
     required this.icon,
     required this.label,
@@ -20,9 +22,17 @@ class SpringMenuItem<T> {
     this.enabled = true,
   });
 
+  /// The leading glyph, drawn before the label.
   final Widget icon;
+
+  /// The row's text.
   final String label;
+
+  /// What the menu returns when this row is picked.
   final T value;
+
+  /// Whether the row can be picked; false fades it and the tap does
+  /// nothing.
   final bool enabled;
 }
 
@@ -43,7 +53,7 @@ Future<T?> showSpringMenu<T>({
 }) {
   assert(items.isNotEmpty, 'A context menu requires at least one item.');
   _dismissActiveMenu?.call();
-  final size = MediaQuery.of(context).size;
+  final size = MediaQuery.sizeOf(context);
   // Rough box estimate for clamping; the pills size themselves.
   const estimatedWidth = 280.0;
   const estimatedRow = 64.0;
@@ -93,8 +103,10 @@ Future<T?> showSpringMenu<T>({
         if (event is KeyDownEvent &&
             event.logicalKey == LogicalKeyboardKey.escape) {
           unawaited(dismiss());
+
           return KeyEventResult.handled;
         }
+
         return KeyEventResult.ignored;
       },
       child: Stack(
@@ -102,7 +114,7 @@ Future<T?> showSpringMenu<T>({
           Positioned.fill(
             child: GestureDetector(
               behavior: HitTestBehavior.translucent,
-              onTap: () => dismiss(),
+              onTap: dismiss,
             ),
           ),
           Positioned(
@@ -111,7 +123,7 @@ Future<T?> showSpringMenu<T>({
             child: _SpringMenuBody<T>(
               key: bodyKey,
               items: items,
-              onSelect: (value) => dismiss(value),
+              onSelect: dismiss,
             ),
           ),
         ],
@@ -119,6 +131,7 @@ Future<T?> showSpringMenu<T>({
     ),
   );
   overlay.insert(entry);
+
   return completer.future;
 }
 
@@ -138,15 +151,11 @@ class _SpringMenuBody<T> extends StatefulWidget {
 
 class _SpringMenuBodyState<T> extends State<_SpringMenuBody<T>>
     with TickerProviderStateMixin {
-  late List<SingleMotionController> _ctrls;
-  late List<bool> _visible;
-  final List<Timer> _timers = [];
-  Future<void>? _closeFuture;
-
   static const _staggerMs = 35;
 
   /// Settle budget for one pill's collapse spring.
   static const _closeSettleMs = 300;
+  final List<Timer> _timers = [];
 
   @override
   void initState() {
@@ -174,24 +183,9 @@ class _SpringMenuBodyState<T> extends State<_SpringMenuBody<T>>
     }
   }
 
-  @override
-  void dispose() {
-    for (final t in _timers) {
-      t.cancel();
-    }
-    for (final c in _ctrls) {
-      c.dispose();
-    }
-    super.dispose();
-  }
-
-  /// Collapses bottom-up (reverse of the reveal). Idempotent: concurrent
-  /// dismissals share the one collapse.
-  Future<void> close() {
-    if (_closeFuture != null) return _closeFuture!;
-    _closeFuture = _collapse();
-    return _closeFuture!;
-  }
+  late List<SingleMotionController> _ctrls;
+  late List<bool> _visible;
+  Future<void>? _closeFuture;
 
   Future<void> _collapse() async {
     for (final t in _timers) {
@@ -210,22 +204,6 @@ class _SpringMenuBodyState<T> extends State<_SpringMenuBody<T>>
     }
     await Future<void>.delayed(
       Duration(milliseconds: (count - 1) * _staggerMs + _closeSettleMs),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        for (var i = 0; i < widget.items.length; i++)
-          if (_visible[i]) ...[
-            if (i > 0) const SizedBox(height: 8),
-            _row(context, cs, widget.items[i], _ctrls[i]),
-          ],
-      ],
     );
   }
 
@@ -270,6 +248,7 @@ class _SpringMenuBodyState<T> extends State<_SpringMenuBody<T>>
         ),
       ),
     );
+
     return AnimatedBuilder(
       animation: ctrl,
       builder: (context, child) {
@@ -277,6 +256,7 @@ class _SpringMenuBodyState<T> extends State<_SpringMenuBody<T>>
         // never clips through an icon-only flash. The spring
         // overshoot past 1.0 is the pop.
         final scale = ctrl.value.clamp(0.0, 1.25);
+
         return Transform.scale(
           scale: scale,
           alignment: Alignment.centerLeft,
@@ -285,5 +265,44 @@ class _SpringMenuBodyState<T> extends State<_SpringMenuBody<T>>
       },
       child: content,
     );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        for (var i = 0; i < widget.items.length; i++)
+          if (_visible[i]) ...[
+            if (i > 0) const SizedBox(height: 8),
+            _row(context, cs, widget.items[i], _ctrls[i]),
+          ],
+      ],
+    );
+  }
+
+  @override
+  void dispose() {
+    for (final t in _timers) {
+      t.cancel();
+    }
+    for (final c in _ctrls) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  /// Collapses bottom-up (reverse of the reveal). Idempotent: concurrent
+  /// dismissals share the one collapse.
+  Future<void> close() {
+    final existing = _closeFuture;
+    if (existing != null) return existing;
+    final future = _collapse();
+    _closeFuture = future;
+
+    return future;
   }
 }

@@ -12,40 +12,67 @@ import 'package:flutter/physics.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:m3e_core/m3e_core.dart';
 
+// The M3 Expressive spring spec, token by token: the stiffness per unit
+// mass and the damping ratio m3e_core stores, so a change in the package
+// fails one assertion that names the token.
+const _expressiveSpatialFastStiffness = 800.0;
+const _expressiveSpatialFastDamping = 0.6;
+const _expressiveSpatialDefaultStiffness = 380.0;
+const _expressiveSpatialDamping = 0.8;
+const _expressiveSpatialSlowStiffness = 200.0;
+const _effectsFastStiffness = 3800.0;
+const _effectsDefaultStiffness = 1600.0;
+const _effectsSlowStiffness = 800.0;
+const _standardSpatialFastStiffness = 1400.0;
+const _standardSpatialDefaultStiffness = 700.0;
+const _standardSpatialSlowStiffness = 300.0;
+const _standardSpatialDamping = 0.9;
+const _overflowStiffness = 1600.0;
+const _overflowDamping = 0.85;
+const _popupDamping = 0.6;
+
+/// The identity a spring's damping coefficient has to satisfy, and how near
+/// the target a settled spring has to come.
+const _identityTolerance = 1e-9;
+const _settleTolerance = 0.001;
+
+/// Seconds of simulation a trace walks, at 60 fps.
+const _simulationSeconds = 5.0;
+
 void main() {
   group('expressive scheme springs', () {
     test('spatial tokens', () {
       _expectSpring(
         M3EMotion.expressiveSpatialFast,
-        stiffness: 800,
-        dampingRatio: 0.6,
+        stiffness: _expressiveSpatialFastStiffness,
+        dampingRatio: _expressiveSpatialFastDamping,
       );
       _expectSpring(
         M3EMotion.expressiveSpatialDefault,
-        stiffness: 380,
-        dampingRatio: 0.8,
+        stiffness: _expressiveSpatialDefaultStiffness,
+        dampingRatio: _expressiveSpatialDamping,
       );
       _expectSpring(
         M3EMotion.expressiveSpatialSlow,
-        stiffness: 200,
-        dampingRatio: 0.8,
+        stiffness: _expressiveSpatialSlowStiffness,
+        dampingRatio: _expressiveSpatialDamping,
       );
     });
 
     test('effects tokens are critically damped', () {
       _expectSpring(
         M3EMotion.expressiveEffectsFast,
-        stiffness: 3800,
+        stiffness: _effectsFastStiffness,
         dampingRatio: 1.0,
       );
       _expectSpring(
         M3EMotion.expressiveEffectsDefault,
-        stiffness: 1600,
+        stiffness: _effectsDefaultStiffness,
         dampingRatio: 1.0,
       );
       _expectSpring(
         M3EMotion.expressiveEffectsSlow,
-        stiffness: 800,
+        stiffness: _effectsSlowStiffness,
         dampingRatio: 1.0,
       );
     });
@@ -55,35 +82,35 @@ void main() {
     test('spatial tokens', () {
       _expectSpring(
         M3EMotion.standardSpatialFast,
-        stiffness: 1400,
-        dampingRatio: 0.9,
+        stiffness: _standardSpatialFastStiffness,
+        dampingRatio: _standardSpatialDamping,
       );
       _expectSpring(
         M3EMotion.standardSpatialDefault,
-        stiffness: 700,
-        dampingRatio: 0.9,
+        stiffness: _standardSpatialDefaultStiffness,
+        dampingRatio: _standardSpatialDamping,
       );
       _expectSpring(
         M3EMotion.standardSpatialSlow,
-        stiffness: 300,
-        dampingRatio: 0.9,
+        stiffness: _standardSpatialSlowStiffness,
+        dampingRatio: _standardSpatialDamping,
       );
     });
 
     test('effects tokens match the expressive stiffnesses', () {
       _expectSpring(
         M3EMotion.standardEffectsFast,
-        stiffness: 3800,
+        stiffness: _effectsFastStiffness,
         dampingRatio: 1.0,
       );
       _expectSpring(
         M3EMotion.standardEffectsDefault,
-        stiffness: 1600,
+        stiffness: _effectsDefaultStiffness,
         dampingRatio: 1.0,
       );
       _expectSpring(
         M3EMotion.standardEffectsSlow,
-        stiffness: 800,
+        stiffness: _effectsSlowStiffness,
         dampingRatio: 1.0,
       );
     });
@@ -91,13 +118,13 @@ void main() {
     test('overflow and popup tokens', () {
       _expectSpring(
         M3EMotion.standardOverflow,
-        stiffness: 1600,
-        dampingRatio: 0.85,
+        stiffness: _overflowStiffness,
+        dampingRatio: _overflowDamping,
       );
       _expectSpring(
         M3EMotion.standardPopup,
         stiffness: 1000,
-        dampingRatio: 0.6,
+        dampingRatio: _popupDamping,
       );
     });
   });
@@ -125,7 +152,10 @@ void main() {
         expect(description.stiffness, m.stiffness);
         expect(
           description.damping,
-          closeTo(m.damping * 2.0 * math.sqrt(m.stiffness), 1e-9),
+          closeTo(
+            m.damping * 2.0 * math.sqrt(m.stiffness),
+            _identityTolerance,
+          ),
         );
       }
     });
@@ -142,7 +172,10 @@ void main() {
         isFalse,
       );
       expect(
-        M3EMotion.custom(stiffness: 380, damping: 0.8),
+        // Built from its two parameters rather than named: the assertion is
+        // that those values are what the default is made of.
+        // ignore: use_named_constants
+        const M3EMotion.custom(stiffness: 380, damping: 0.8),
         M3EMotion.expressiveSpatialDefault,
       );
     });
@@ -158,9 +191,10 @@ void main() {
         0.0,
       );
       final out = <double>[];
-      for (var t = 0.0; t <= 5.0; t += 1 / 60) {
+      for (var t = 0.0; t <= _simulationSeconds; t += 1 / 60) {
         out.add(sim.x(t));
       }
+
       return out;
     }
 
@@ -168,15 +202,15 @@ void main() {
       final values = trace(M3EMotion.expressiveSpatialDefault);
       // Underdamped bounce past the target is intended.
       expect(values.reduce((a, b) => a > b ? a : b), greaterThan(1.0));
-      expect(values.last, closeTo(1.0, 0.001));
+      expect(values.last, closeTo(1.0, _settleTolerance));
     });
 
     test('effects springs never overshoot and settle at the target', () {
       final values = trace(M3EMotion.expressiveEffectsDefault);
       for (final v in values) {
-        expect(v, lessThanOrEqualTo(1.0 + 1e-9));
+        expect(v, lessThanOrEqualTo(1.0 + _identityTolerance));
       }
-      expect(values.last, closeTo(1.0, 0.001));
+      expect(values.last, closeTo(1.0, _settleTolerance));
     });
   });
 }

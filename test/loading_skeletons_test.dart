@@ -7,13 +7,8 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-
-import 'fakes.dart';
-
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:provider/provider.dart';
-
 import 'package:nixietube/core/artwork/artwork_store.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/innertube/stream_resolver.dart';
@@ -24,13 +19,20 @@ import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/screens/detail_screen.dart';
 import 'package:nixietube/ui/screens/home_screen.dart';
 import 'package:nixietube/ui/screens/now_playing_screen.dart';
-import 'package:skeletonizer/skeletonizer.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/album_panel.dart';
 import 'package:nixietube/ui/widgets/cards.dart';
 import 'package:nixietube/ui/widgets/loading_placeholders.dart';
 import 'package:nixietube/ui/widgets/lyrics_list.dart';
 import 'package:nixietube/ui/widgets/track_row.dart';
+import 'package:provider/provider.dart';
+import 'package:skeletonizer/skeletonizer.dart';
+
+import 'fakes.dart';
+
+/// The artist panel's top-songs cap: the number of skeleton rows the
+/// artist page stands up while its detail loads.
+const _topSongsCap = 5;
 
 /// InnerTube with held detail fetches: tests release the
 /// background load deterministically instead of racing it.
@@ -80,6 +82,7 @@ Future<({AppState state, T tube})> _boot<T extends InnerTube>(
     openUrl: (_) async {},
   );
   addTearDown(state.dispose);
+
   return (state: state, tube: tube);
 }
 
@@ -196,7 +199,7 @@ void main() {
     // Songs/rails on their way: skeleton layout, no spinner.
     expect(find.byType(M3ELoadingIndicator), findsNothing);
     expect(find.text('Top songs'), findsOneWidget);
-    expect(find.byType(TrackRow), findsNWidgets(5));
+    expect(find.byType(TrackRow), findsNWidgets(_topSongsCap));
     expect(_enabledSkeletons(), findsOneWidget);
 
     // The fetch lands: the real artist replaces the placeholders.
@@ -225,7 +228,6 @@ void main() {
       tester,
       env.state,
       Skeletonizer(
-        enabled: true,
         child: LyricsList(
           ctrl: ctrl,
           lyrics: placeholderLyrics,
@@ -278,12 +280,11 @@ void main() {
     final env = await _boot(tester, _QuietTube());
     // Personalized shelves in, Explore and Charts still on their way.
     env.state.home = HomeUiState(
-      loading: true,
       shelvesLoading: false,
       shelves: [
-        Shelf('Listen again', [
+        const Shelf('Listen again', [
           SongItem(
-            const Track(videoId: 'r1', title: 'Real Track', durationSec: 200),
+            Track(videoId: 'r1', title: 'Real Track', durationSec: 200),
           ),
         ]),
       ],

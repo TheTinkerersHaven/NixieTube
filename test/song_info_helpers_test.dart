@@ -6,6 +6,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:nixietube/ui/format.dart' show compactCount;
 import 'package:nixietube/ui/widgets/song_info.dart' show playsLabel;
 
+/// Counts the compact formatter is asked about: one below a thousand, one
+/// with a fractional K, one of whole thousands, one in the millions.
+const _countBelowThousand = 500;
+const _countWithFractionalK = 1500;
+const _countOfWholeThousands = 150000;
+const _countInMillions = 653123456;
+
 void main() {
   group('playsLabel', () {
     test('drops the trailing word from display strings', () {
@@ -26,10 +33,10 @@ void main() {
 
   group('compactCount', () {
     test('large counts compact as K/M', () {
-      expect(compactCount(500), '500');
-      expect(compactCount(1500), '1.5K');
-      expect(compactCount(150000), '150K');
-      expect(compactCount(653123456), '653M');
+      expect(compactCount(_countBelowThousand), '500');
+      expect(compactCount(_countWithFractionalK), '1.5K');
+      expect(compactCount(_countOfWholeThousands), '150K');
+      expect(compactCount(_countInMillions), '653M');
       expect(compactCount(-1), '');
     });
   });

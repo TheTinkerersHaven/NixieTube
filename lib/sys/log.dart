@@ -9,11 +9,14 @@ import 'dart:io';
 
 import 'package:logger/logger.dart';
 
-import 'paths.dart';
+import 'package:nixietube/sys/paths.dart';
+
+/// The size the log rotates at, in mebibytes.
+const _maxLogMib = 1;
 
 /// A log file this big is rotated to `.1` at startup (one archive is
 /// kept), so the logs can never grow without bound.
-const _maxLogBytes = 1 << 20;
+const _maxLogBytes = _maxLogMib * 1024 * 1024;
 
 Logger _logger = _create();
 
@@ -31,7 +34,7 @@ void initLogging() {
   _fileLogging = true;
   try {
     _logger = _create(file: _openLogFile());
-  } catch (_) {
+  } on Object catch (_) {
     // Logging must never keep the app from starting.
     _logger = _create();
   }
@@ -47,13 +50,15 @@ File _openLogFile() {
       if (previous.existsSync()) previous.deleteSync();
       file.renameSync(previous.path);
     }
-  } catch (_) {}
+  } on Object catch (_) {}
+
   return file;
 }
 
 Logger _create({File? file}) {
   final outputs = <LogOutput>[_ConsoleSink()];
   if (file != null) outputs.add(_FileSink(file));
+
   return Logger(
     filter: ProductionFilter(),
     level: Level.debug,
@@ -65,22 +70,29 @@ Logger _create({File? file}) {
 /// A logger that prefixes every message with [tag], so a shared log file
 /// shows which area produced the line.
 class TaggedLog {
+  /// Creates a logger whose lines are prefixed with [tag].
   const TaggedLog(this.tag);
 
+  /// The area's short name, printed in brackets before each message.
   final String tag;
 
+  /// Logs a trace line.
   void t(Object? message, {Object? error, StackTrace? stackTrace}) =>
       appLog.t('[$tag] $message', error: error, stackTrace: stackTrace);
 
+  /// Logs a debug line.
   void d(Object? message, {Object? error, StackTrace? stackTrace}) =>
       appLog.d('[$tag] $message', error: error, stackTrace: stackTrace);
 
+  /// Logs an informational line.
   void i(Object? message, {Object? error, StackTrace? stackTrace}) =>
       appLog.i('[$tag] $message', error: error, stackTrace: stackTrace);
 
+  /// Logs a warning, with the error and stack trace when one is given.
   void w(Object? message, {Object? error, StackTrace? stackTrace}) =>
       appLog.w('[$tag] $message', error: error, stackTrace: stackTrace);
 
+  /// Logs an error, with the error and stack trace when one is given.
   void e(Object? message, {Object? error, StackTrace? stackTrace}) =>
       appLog.e('[$tag] $message', error: error, stackTrace: stackTrace);
 }
@@ -100,6 +112,7 @@ class _LinePrinter extends LogPrinter {
     if (event.error != null) buffer.write(' error=${event.error}');
     final trace = event.stackTrace;
     if (trace != null) buffer.write('\n$trace');
+
     return [buffer.toString()];
   }
 }
@@ -117,25 +130,37 @@ class _ConsoleSink extends LogOutput {
 
 /// Appends to [file], flushing to the OS on every write so a crash or an
 /// `exit()` cannot lose the last lines.
+///
+/// The handle is opened once and kept: `writeAsStringSync` opens, writes
+/// and closes per call, which measured ~9x the cost of writing through an
+/// open handle — and every stream resolve, rating and watchtime line pays
+/// it on the frame. The flush stays, because that is the guarantee (a
+/// crash must not eat the last lines), and a handle that goes bad is
+/// dropped so the next line re-opens it.
 class _FileSink extends LogOutput {
   _FileSink(this.file);
 
   final File file;
+  RandomAccessFile? _handle;
 
   @override
   Future<void> init() async {
     try {
       file.parent.createSync(recursive: true);
-    } catch (_) {}
+    } on Object catch (_) {}
   }
 
   @override
   void output(OutputEvent event) {
     try {
-      file.writeAsStringSync(
-        '${event.lines.join('\n')}\n',
-        mode: FileMode.append,
-      );
-    } catch (_) {}
+      final handle = _handle ??= file.openSync(mode: FileMode.append);
+      handle.writeStringSync('${event.lines.join('\n')}\n');
+      handle.flushSync();
+    } on Object catch (_) {
+      try {
+        _handle?.closeSync();
+      } on Object catch (_) {}
+      _handle = null;
+    }
   }
 }

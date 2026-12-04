@@ -9,9 +9,6 @@ import 'dart:io';
 
 import 'package:dbus/dbus.dart';
 import 'package:flutter_test/flutter_test.dart';
-
-import 'fakes.dart';
-
 import 'package:nixietube/core/artwork/artwork_store.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/models/models.dart';
@@ -19,6 +16,13 @@ import 'package:nixietube/core/player/player_controller.dart';
 import 'package:nixietube/core/player/player_state.dart';
 import 'package:nixietube/sys/discord.dart';
 import 'package:nixietube/sys/mpris.dart';
+
+import 'fakes.dart';
+
+/// Fixture track: three minutes twenty long, playing a half-minute in.
+const _trackDurationSec = 200;
+const _positionMs = 30000;
+const _durationMs = 200000;
 
 /// Retry cadence used by the tests: fast enough to observe a handful of
 /// ticks in a short test.
@@ -35,11 +39,18 @@ class _FakeRpc implements DiscordRpc {
   Object? initError;
 
   bool connected = false;
-  var initializes = 0;
-  var connects = 0;
-  var activities = 0;
-  var clears = 0;
-  var disconnects = 0;
+  int initializes = 0;
+  int connects = 0;
+  int activities = 0;
+  int clears = 0;
+  int disconnects = 0;
+
+  /// Emulates the native client keeping its singleton across reconnects.
+  bool singletonTaken = false;
+
+  /// Makes every connect fail, as a native client that never finished
+  /// standing up would.
+  bool connectAlwaysFails = false;
 
   @override
   bool get isConnected => connected;
@@ -56,9 +67,6 @@ class _FakeRpc implements DiscordRpc {
     }
   }
 
-  /// Emulates the native client keeping its singleton across reconnects.
-  bool singletonTaken = false;
-
   @override
   Future<void> connect() async {
     connects++;
@@ -71,10 +79,6 @@ class _FakeRpc implements DiscordRpc {
     }
     connected = true;
   }
-
-  /// Makes every connect fail, as a native client that never finished
-  /// standing up would.
-  bool connectAlwaysFails = false;
 
   @override
   Future<void> setActivity(DiscordActivity activity) async {
@@ -97,9 +101,9 @@ class _FakeBus extends DBusClient {
   _FakeBus(this.reply) : super(DBusAddress('unix:path=/nonexistent'));
 
   final DBusRequestNameReply reply;
-  var requests = 0;
-  var pings = 0;
-  var closes = 0;
+  int requests = 0;
+  int pings = 0;
+  int closes = 0;
 
   /// Simulates a session bus that went away: pings never come back.
   bool pingFails = false;
@@ -115,6 +119,7 @@ class _FakeBus extends DBusClient {
     Set<DBusRequestNameFlag> flags = const {},
   }) async {
     requests++;
+
     return reply;
   }
 
@@ -139,14 +144,14 @@ class _FakeBus extends DBusClient {
   }
 }
 
-Track _track(String id) => Track(videoId: id, title: 'T$id', durationSec: 200);
+Track _track(String id) =>
+    Track(videoId: id, title: 'T$id', durationSec: _trackDurationSec);
 
 PlayerState _playing() => PlayerState(
   current: _track('a'),
   playing: true,
-  positionMs: 30000,
-  durationMs: 200000,
-  volume: 80,
+  positionMs: _positionMs,
+  durationMs: _durationMs,
   queue: [_track('a')],
   index: 0,
 );
@@ -162,6 +167,7 @@ PlayerController _player() {
     configDirPath: dir.path,
   );
   addTearDown(player.dispose);
+
   return player;
 }
 
@@ -170,6 +176,7 @@ ArtworkStore _artwork() {
   addTearDown(() => dir.deleteSync(recursive: true));
   final art = ArtworkStore(cacheDirPath: '${dir.path}/art');
   addTearDown(art.close);
+
   return art;
 }
 
@@ -185,10 +192,9 @@ void main() {
       );
       addTearDown(discord.dispose);
       await discord.update(_playing());
-      // Discord is not running: idle (with the cause, so the settings row
-      // can explain it), nothing pushed, no key cached.
-      expect(discord.status, startsWith('idle'));
-      expect(discord.status, contains('Discord is not running'));
+      // Discord is not running: the row says so in words, nothing is
+      // pushed, no key is cached.
+      expect(discord.status, discordNotRunningStatus);
       expect(rpc.activities, 0);
       await Future<void>.delayed(_settle);
       // First update plus two failed ticks, third attempt lands.
@@ -238,7 +244,7 @@ void main() {
       );
       addTearDown(discord.dispose);
       await discord.update(_playing());
-      expect(discord.status, 'error: Bad state: no IPC socket');
+      expect(discord.status, discordNotRunningStatus);
 
       // Retries now hit the leftover singleton, and the link stays dead.
       rpc.initError = null;
@@ -249,8 +255,10 @@ void main() {
       // poking a dead client would only add noise.
       expect(rpc.connects, 0);
       expect(discord.status, isNot('active'));
-      // The original cause is kept, not masked by the singleton message.
-      expect(discord.status, contains('no IPC socket'));
+      // The first cause is kept, not masked by the singleton message:
+      // were that one to win, the row would fall through to the generic
+      // "Not connected" instead of naming the missing socket.
+      expect(discord.status, discordNotRunningStatus);
     });
 
     test('disabling and re-enabling the presence works again', () async {
@@ -328,7 +336,9 @@ void main() {
       );
       addTearDown(discord.dispose);
       await discord.update(_playing());
-      expect(discord.status, 'error: Bad state: no RPC library');
+      // A cause the app cannot name reads as a plain not-connected, never
+      // as the exception's own text.
+      expect(discord.status, 'Not connected');
       // The library comes back: the next tick initializes and pushes.
       rpc.initError = null;
       await Future<void>.delayed(_settle);
@@ -336,7 +346,7 @@ void main() {
       expect(rpc.activities, 1);
     });
 
-    test('a lost link waits out Discord\'s refusal window', () async {
+    test("a lost link waits out Discord's refusal window", () async {
       // Discord refuses a new handshake for roughly half a minute after a
       // session ends (measured against the live client). A retry faster
       // than that window only lands inside it, so the presence would sit
@@ -410,6 +420,7 @@ void main() {
                 : DBusRequestNameReply.primaryOwner,
           );
           buses.add(bus);
+
           return bus;
         },
         retryInterval: _retry,
@@ -438,6 +449,7 @@ void main() {
         clientFactory: () {
           final bus = _FakeBus(DBusRequestNameReply.primaryOwner);
           buses.add(bus);
+
           return bus;
         },
         retryInterval: _retry,
@@ -468,6 +480,7 @@ void main() {
           clientFactory: () {
             final bus = _FakeBus(DBusRequestNameReply.exists);
             buses.add(bus);
+
             return bus;
           },
           retryInterval: _retry,

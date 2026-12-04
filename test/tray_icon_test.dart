@@ -10,14 +10,44 @@ import 'package:image/image.dart' as img;
 import 'package:m3e_core/m3e_core.dart' show Shapes;
 import 'package:nixietube/sys/tray_icon.dart';
 
+/// The 6-sided cookie's own coordinate span: its viewBox runs well past
+/// 200 units on each axis.
+const _minCookieSpanUnits = 200;
+
+/// How far apart the outline's width and height may be and still read as
+/// squarish: a tenth of the width.
+const _squareTolerance = 0.1;
+
+/// The relative-command fixture (`M10 10l20 0l0 20z`): the cursor starts
+/// at the origin and each arm is 20 units long.
+const _pathOriginUnits = 10;
+const _pathArmUnits = 20;
+
+/// The rendered icon is a 64x64 PNG, so its centre sits at 32.
+const _iconSizePx = 64;
+const _centerPx = _iconSizePx ~/ 2;
+
+/// Sample points inside the icon: the pentagon fill above the centre, and
+/// the pause bars either side of the centre gap.
+const _fillSampleY = 20;
+const _leftBarX = 26;
+const _rightBarX = 38;
+
+/// Channel values that tell the light background from the dark glyph.
+const _minBackgroundChannel = 200;
+const _maxForegroundChannel = 120;
+
 void main() {
   test('cookie path parses to a centered, squarish outline', () {
     final path = parseSvgPath(Shapes.c6SidedCookie.svg);
     final bounds = path.getBounds();
-    expect(bounds.width, greaterThan(200));
-    expect(bounds.height, greaterThan(200));
+    expect(bounds.width, greaterThan(_minCookieSpanUnits));
+    expect(bounds.height, greaterThan(_minCookieSpanUnits));
     // Roughly square viewBox, roughly centered on itself.
-    expect((bounds.width - bounds.height).abs(), lessThan(bounds.width * 0.1));
+    expect(
+      (bounds.width - bounds.height).abs(),
+      lessThan(bounds.width * _squareTolerance),
+    );
     expect(bounds.left, greaterThan(0));
     expect(bounds.top, greaterThan(0));
   });
@@ -25,10 +55,10 @@ void main() {
   test('relative commands resolve against the cursor', () {
     final path = parseSvgPath('M10 10l20 0l0 20z');
     final bounds = path.getBounds();
-    expect(bounds.left, 10);
-    expect(bounds.top, 10);
-    expect(bounds.width, 20);
-    expect(bounds.height, 20);
+    expect(bounds.left, _pathOriginUnits);
+    expect(bounds.top, _pathOriginUnits);
+    expect(bounds.width, _pathArmUnits);
+    expect(bounds.height, _pathArmUnits);
   });
 
   testWidgets('rendered icon is a valid PNG in theme colors', (tester) async {
@@ -39,16 +69,17 @@ void main() {
         playing: false,
       ),
     );
-    final image = img.decodePng(Uint8List.fromList(bytes!));
-    expect(image, isNotNull);
-    expect(image!.width, 64);
-    expect(image.height, 64);
+    if (bytes == null) fail('the icon did not render');
+    final image = img.decodePng(Uint8List.fromList(bytes));
+    if (image == null) fail('the rendered icon did not decode');
+    expect(image.width, _iconSizePx);
+    expect(image.height, _iconSizePx);
     // Pentagon fill present: sample well inside the shape.
-    final fill = image.getPixel(32, 20);
-    expect(fill.r.toInt(), greaterThan(200));
+    final fill = image.getPixel(_centerPx, _fillSampleY);
+    expect(fill.r.toInt(), greaterThan(_minBackgroundChannel));
     // Play glyph present: center pixel is the dark foreground.
-    final glyph = image.getPixel(32, 32);
-    expect(glyph.r.toInt(), lessThan(120));
+    final glyph = image.getPixel(_centerPx, _centerPx);
+    expect(glyph.r.toInt(), lessThan(_maxForegroundChannel));
   });
 
   testWidgets('pause bars replace the triangle while playing', (tester) async {
@@ -62,12 +93,23 @@ void main() {
     final paused = await render(false);
     final playing = await render(true);
     expect(paused, isNot(equals(playing)));
-    final image = img.decodePng(Uint8List.fromList(playing!))!;
+    if (playing == null) fail('the playing icon did not render');
+    final image = img.decodePng(Uint8List.fromList(playing));
+    if (image == null) fail('the playing icon did not decode');
     // Bar gap at the center: background shows through.
-    expect(image.getPixel(32, 32).r.toInt(), greaterThan(200));
+    expect(
+      image.getPixel(_centerPx, _centerPx).r.toInt(),
+      greaterThan(_minBackgroundChannel),
+    );
     // Bars themselves: dark foreground on both sides of the gap.
-    expect(image.getPixel(26, 32).r.toInt(), lessThan(120));
-    expect(image.getPixel(38, 32).r.toInt(), lessThan(120));
+    expect(
+      image.getPixel(_leftBarX, _centerPx).r.toInt(),
+      lessThan(_maxForegroundChannel),
+    );
+    expect(
+      image.getPixel(_rightBarX, _centerPx).r.toInt(),
+      lessThan(_maxForegroundChannel),
+    );
   });
 
   testWidgets('different themes render different icons', (tester) async {

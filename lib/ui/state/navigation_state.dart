@@ -5,19 +5,37 @@
 // time, and because every step is a real route the platform's back
 // gesture can preview the pop instead of guessing at a widget swap.
 
-import '../../core/innertube/metadata.dart' show canonical;
-import '../../core/models/models.dart';
+import 'package:nixietube/core/innertube/metadata.dart' show canonical;
+import 'package:nixietube/core/models/models.dart';
 
 /// Navigation destinations for the app shell.
-enum Screen { home, search, library, settings, detail }
+enum Screen {
+  /// The home feed: recent plays, and the account's own shelves.
+  home,
+
+  /// Search, and the results of the query it holds.
+  search,
+
+  /// The account's library, and the playlist opened from it.
+  library,
+
+  /// App settings.
+  settings,
+
+  /// One browse item — an artist, an album, a playlist — opened from
+  /// anywhere else.
+  detail,
+}
 
 /// One page of the navigation stack: the screen, and on a detail page
 /// the browse item it was opened for.
 class NavEntry {
+  /// Creates an entry for one page of the stack; [detail] is set only on a
+  /// [Screen.detail] page.
   const NavEntry({required this.id, required this.screen, this.detail});
 
   /// Identity of the route built from this entry, never reused. The
-  /// [Navigator] keys a page on it and reports pops by it.
+  /// `Navigator` keys a page on it and reports pops by it.
   final int id;
 
   /// The screen this entry shows.
@@ -31,6 +49,7 @@ class NavEntry {
   bool shows(Screen screen, BrowseItem? detail) {
     if (screen != this.screen) return false;
     if (screen != Screen.detail) return true;
+
     return this.detail?.browseId == detail?.browseId &&
         this.detail?.browseParams == detail?.browseParams;
   }
@@ -43,6 +62,7 @@ String navigationName(String value) => canonical(value);
 bool sameNavigationName(String left, String right) {
   if (left.toLowerCase() == right.toLowerCase()) return true;
   final a = navigationName(left);
+
   return a.isNotEmpty && a == navigationName(right);
 }
 
@@ -51,11 +71,11 @@ bool sameNavigationName(String left, String right) {
 /// The [pages] snapshot only changes when the stack does, so the shell
 /// can select on it without rebuilding on every player tick.
 class NavigationState {
-  static const _initial = NavEntry(id: 0, screen: Screen.home);
-
   /// Deep enough for any browsing session; each mounted route holds its
   /// screen's state, so the stack is capped rather than unbounded.
   static const maxDepth = 24;
+
+  static const _initial = NavEntry(id: 0, screen: Screen.home);
 
   final List<NavEntry> _stack = [_initial];
   List<NavEntry> _pages = const [_initial];
@@ -86,6 +106,7 @@ class NavigationState {
         return screen;
       }
     }
+
     return null;
   }
 
@@ -96,6 +117,7 @@ class NavigationState {
     _stack.add(NavEntry(id: _nextId++, screen: screen, detail: detail));
     if (_stack.length > maxDepth) _stack.removeAt(0);
     _publish();
+
     return true;
   }
 
@@ -104,10 +126,11 @@ class NavigationState {
     if (_stack.length < 2) return false;
     _stack.removeLast();
     _publish();
+
     return true;
   }
 
-  /// Drops the page the [Navigator] popped for us — a system back gesture
+  /// Drops the page the `Navigator` popped for us — a system back gesture
   /// or the platform's back button — returning to the page below. Does
   /// nothing for an id this stack no longer holds, which is what happens
   /// when [goBack] already removed it.
@@ -117,6 +140,7 @@ class NavigationState {
     _stack.removeAt(index);
     if (_stack.isEmpty) _stack.add(_initial);
     _publish();
+
     return true;
   }
 

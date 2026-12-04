@@ -4,11 +4,13 @@
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../theme.dart';
+import 'package:nixietube/ui/theme.dart';
 
 /// The top sliver: a back button when [onBack] is given, the page title,
 /// and a trailing action such as the overflow menu.
 class DetailHeader extends StatelessWidget {
+  /// Creates the bar for `title`, with a back button when `onBack` is given
+  /// and `trailing` at the end of the row when it is not null.
   const DetailHeader({
     super.key,
     required this.title,
@@ -17,8 +19,14 @@ class DetailHeader extends StatelessWidget {
     this.scrollPixels,
   });
 
+  /// The page title, ellipsised to a single line.
   final String title;
+
+  /// Called by the back button; no button is drawn when this is null.
   final VoidCallback? onBack;
+
+  /// The action at the end of the row, such as the overflow menu; nothing is
+  /// drawn when this is null.
   final Widget? trailing;
 
   /// Scroll offset of the page's list, on pages with a hero card. The
@@ -38,12 +46,14 @@ class DetailHeader extends StatelessWidget {
           ? Theme.of(context).textTheme.titleLarge
           : Theme.of(context).textTheme.headlineMedium,
     );
-    final Widget titleWidget = scrollPixels == null
+    final scroll = scrollPixels;
+    final Widget titleWidget = scroll == null
         ? titleText
         : ValueListenableBuilder<double>(
-            valueListenable: scrollPixels!,
+            valueListenable: scroll,
             builder: (context, pixels, child) {
               final opacity = compact ? (pixels / 100).clamp(0.0, 1.0) : 1.0;
+
               return Opacity(opacity: opacity, child: child);
             },
             child: titleText,
@@ -63,6 +73,7 @@ class DetailHeader extends StatelessWidget {
     // A phone top bar is a fixed 56dp sliver; wider windows keep their
     // padded, taller header.
     if (compact) row = SizedBox(height: 56, child: row);
+
     return Padding(
       // A phone top bar hugs its back button: the icon button already
       // carries its own 12px inset, so the header only adds a little on

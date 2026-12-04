@@ -5,12 +5,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-
-import 'fakes.dart';
-
 import 'package:material_ui/material_ui.dart';
-import 'package:provider/provider.dart';
-
 import 'package:nixietube/core/artwork/artwork_store.dart';
 import 'package:nixietube/core/innertube/account_library.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
@@ -21,6 +16,18 @@ import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/screens/home_screen.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/cards.dart';
+import 'package:provider/provider.dart';
+
+import 'fakes.dart';
+
+/// Tiles on one phone page: three rows of three.
+const _tilesPerPage = 9;
+
+/// Seven liked songs: fewer than a page, so no dot row is drawn.
+const _singlePageSongs = 7;
+
+/// The whole grid on a wide window: four columns of three rows.
+const _wideGridTiles = 12;
 
 /// A tube that never reaches the network.
 class _QuietTube extends InnerTube {
@@ -109,6 +116,7 @@ Future<AppState> _boot(WidgetTester tester, {int songs = 20}) async {
   // The grid shimmers until the home feed answers as well, so land it
   // here rather than pumping through the skeleton.
   await state.loadHome();
+
   return state;
 }
 
@@ -163,14 +171,14 @@ void main() {
     // 20 picks over three pages, one dot each.
     expect(_dotLabels(tester), ['Page 1 of 3', 'Page 2 of 3', 'Page 3 of 3']);
     final firstPage = _tiles(tester);
-    expect(firstPage, hasLength(9));
+    expect(firstPage, hasLength(_tilesPerPage));
 
     // Swiping turns to the next nine, none of them repeated.
     await tester.drag(find.byType(PageView), const Offset(-400, 0));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     final secondPage = _tiles(tester);
-    expect(secondPage, hasLength(9));
+    expect(secondPage, hasLength(_tilesPerPage));
     expect(secondPage.toSet().intersection(firstPage.toSet()), isEmpty);
 
     // A dot taps straight back to its page.
@@ -185,11 +193,11 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     // Seven liked songs: one page, so the dot row is not drawn.
-    final state = await _boot(tester, songs: 7);
+    final state = await _boot(tester, songs: _singlePageSongs);
     await _pumpHome(tester, state);
 
     expect(find.byType(PageView), findsOneWidget);
-    expect(_tiles(tester), hasLength(7));
+    expect(_tiles(tester), hasLength(_singlePageSongs));
     expect(_dotLabels(tester), isEmpty);
   });
 
@@ -202,7 +210,7 @@ void main() {
 
     expect(find.byType(PageView), findsNothing);
     // Four columns of three rows in the grid's own width share.
-    expect(_tiles(tester), hasLength(12));
+    expect(_tiles(tester), hasLength(_wideGridTiles));
     expect(_dotLabels(tester), isEmpty);
   });
 }

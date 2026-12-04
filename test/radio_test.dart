@@ -16,17 +16,25 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:nixietube/core/player/player_engine.dart';
-
-import 'fakes.dart';
-
 import 'package:nixietube/core/artwork/artwork_store.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/innertube/stream_resolver.dart';
 import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/core/player/player_controller.dart';
+import 'package:nixietube/core/player/player_engine.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
+
+import 'fakes.dart';
+
+/// The length of every fixture track.
+const _trackDurationSec = 200;
+
+/// The bitrate the resolver reports for a fixture stream.
+const _streamBitrate = 128000;
+
+/// How many chart tracks the worldwide row keeps as its preview.
+const _globalTrendingMax = 25;
 
 class _FakeEngine extends FakeEngine {
   final List<PlayerEngineListener> listeners = [];
@@ -36,6 +44,7 @@ class _FakeEngine extends FakeEngine {
   @override
   Future<String?> play(String url, {String? nextUrl}) async {
     playedUrls.add(url);
+
     return null;
   }
 
@@ -79,10 +88,19 @@ class _FakeRadioTube extends InnerTube {
   List<Shelf> exploreShelves = const [];
   Future<List<Shelf>> Function()? exploreHook;
 
+  /// Scripted Charts read (country label + worldwide chart); [chartsHook]
+  /// overrides (and can throw).
+  ({String? country, List<Track> tracks}) chartsFeed = (
+    country: null,
+    tracks: const <Track>[],
+  );
+  Future<({String? country, List<Track> tracks})> Function()? chartsHook;
+
   @override
   Future<List<Track>> upNext(String videoId, {String? playlistId}) async {
     final gate = mixGates[videoId];
     if (gate != null) return gate.future;
+
     return List.of(mixes[videoId] ?? []);
   }
 
@@ -99,6 +117,7 @@ class _FakeRadioTube extends InnerTube {
     if (hook != null) {
       return (shelves: await hook(), moods: <String>[]);
     }
+
     return (shelves: <Shelf>[], moods: <String>[]);
   }
 
@@ -106,21 +125,15 @@ class _FakeRadioTube extends InnerTube {
   Future<List<Shelf>> explore() async {
     final hook = exploreHook;
     if (hook != null) return hook();
+
     return exploreShelves;
   }
-
-  /// Scripted Charts read (country label + worldwide chart); [chartsHook]
-  /// overrides (and can throw).
-  ({String? country, List<Track> tracks}) chartsFeed = (
-    country: null,
-    tracks: const <Track>[],
-  );
-  Future<({String? country, List<Track> tracks})> Function()? chartsHook;
 
   @override
   Future<({String? country, List<Track> tracks})> charts() async {
     final hook = chartsHook;
     if (hook != null) return hook();
+
     return chartsFeed;
   }
 }
@@ -129,7 +142,7 @@ Track _track(String id) => Track(
   videoId: id,
   title: 'Title $id',
   artists: [ArtistRef('Artist $id')],
-  durationSec: 200,
+  durationSec: _trackDurationSec,
   radioPlaylistId: 'RDAMVM$id',
 );
 
@@ -143,7 +156,7 @@ Track _track(String id) => Track(
     engine: engine,
     tube: tube,
     resolveStream: (id) async =>
-        ResolvedStream(url: 'https://x/$id', bitrate: 128000),
+        ResolvedStream(url: 'https://x/$id', bitrate: _streamBitrate),
     configDirPath: dir.path,
   );
   final state = AppState(
@@ -164,8 +177,9 @@ Track _track(String id) => Track(
     tube.close();
     try {
       dir.deleteSync(recursive: true);
-    } catch (_) {}
+    } on Object catch (_) {}
   });
+
   return (state: state, engine: engine, tube: tube);
 }
 
@@ -262,7 +276,9 @@ void main() {
       expect(env.engine.playedUrls, hasLength(1));
       env.tube.mixes['a'] = [_track('a'), _track('b')];
 
-      await env.state.startRadio(player.state.current!);
+      await env.state.startRadio(
+        player.state.current ?? fail('no current track'),
+      );
       expect(player.state.queue.map((t) => t.videoId), ['a', 'b']);
       // Still exactly one engine play: the song never restarted.
       expect(env.engine.playedUrls, hasLength(1));
@@ -277,12 +293,16 @@ void main() {
       await _settle();
       // Same track: one fresh mix track behind the seed.
       env.tube.mixes['a'] = [_track('a'), _track('b'), _track('c')];
-      final first = await env.state.startRadio(player.state.current!);
+      final first = await env.state.startRadio(
+        player.state.current ?? fail('no current track'),
+      );
       expect(first.loaded, isTrue);
       expect(first.queued, 2);
       // Repeating re-applies the identical station (freshness is
       // measured against the played head, not the replaced tail).
-      final repeat = await env.state.startRadio(player.state.current!);
+      final repeat = await env.state.startRadio(
+        player.state.current ?? fail('no current track'),
+      );
       expect(repeat, (queued: 2, loaded: true));
       expect(player.state.queue.map((t) => t.videoId), ['a', 'b', 'c']);
       // Fresh seed: seed filtered out of its own mix.
@@ -309,7 +329,9 @@ void main() {
         final playsBefore = env.engine.playedUrls.length;
         env.tube.mixes['a'] = [_track('a'), _track('m1'), _track('m2')];
 
-        final res = await env.state.startRadio(player.state.current!);
+        final res = await env.state.startRadio(
+          player.state.current ?? fail('no current track'),
+        );
         expect(res, (queued: 2, loaded: true));
         // Played history stays; the stale tail is gone.
         expect(player.state.queue.map((t) => t.videoId), [
@@ -348,6 +370,7 @@ void main() {
       env.tube.homeHook = () {
         // First load hangs; the retry answers at once.
         if (env.tube.homeCalls == 1) return gate.future;
+
         return Future.value([
           Shelf('Fresh', [SongItem(_track('f'))]),
         ]);
@@ -435,7 +458,7 @@ void main() {
 
     test('a failing explore feed never sinks the home feed', () async {
       final env = _app();
-      env.tube.homeHook = () async => [Shelf('For you', const [])];
+      env.tube.homeHook = () async => [const Shelf('For you', [])];
       env.tube.exploreHook = () => throw Exception('explore down');
 
       await env.state.loadHome();
@@ -446,7 +469,7 @@ void main() {
 
     test('charts country and worldwide chart land in the home state', () async {
       final env = _app();
-      env.tube.homeHook = () async => [Shelf('For you', const [])];
+      env.tube.homeHook = () async => [const Shelf('For you', [])];
       env.tube.chartsFeed = (
         country: 'Italy',
         tracks: [_track('g1'), _track('g2')],
@@ -459,19 +482,19 @@ void main() {
 
     test('the worldwide chart row carries a preview, not the chart', () async {
       final env = _app();
-      env.tube.homeHook = () async => [Shelf('For you', const [])];
+      env.tube.homeHook = () async => [const Shelf('For you', [])];
       env.tube.chartsFeed = (
         country: null,
         tracks: [for (var i = 0; i < 100; i++) _track('g$i')],
       );
 
       await env.state.loadHome();
-      expect(env.state.home.globalTrending, hasLength(25));
+      expect(env.state.home.globalTrending, hasLength(_globalTrendingMax));
     });
 
     test('a failing charts feed never sinks the home feed', () async {
       final env = _app();
-      env.tube.homeHook = () async => [Shelf('For you', const [])];
+      env.tube.homeHook = () async => [const Shelf('For you', [])];
       env.tube.chartsHook = () => throw Exception('charts down');
 
       await env.state.loadHome();

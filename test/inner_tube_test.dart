@@ -12,13 +12,23 @@ import 'package:nixietube/core/models/models.dart';
 
 import 'mock_dio.dart';
 
+/// The status a refused session comes back with.
+const _unauthorized = 401;
+
+/// The numbers the scripted reads carry: a row's length in the watch-next
+/// queue, and a video's view count on the player page.
+const _secondRowLengthSec = 240;
+const _viewCount = 123456;
+
 String? _header(Map<String, dynamic> headers, String name) {
   for (final e in headers.entries) {
     if (e.key.toLowerCase() == name.toLowerCase()) {
       final v = e.value;
+
       return v is String ? v : v?.toString();
     }
   }
+
   return null;
 }
 
@@ -35,6 +45,7 @@ void main() {
             'error': {'code': 401},
           });
         }
+
         return _envelope({'contents': <String, dynamic>{}});
       });
       final tube = InnerTube(
@@ -57,6 +68,7 @@ void main() {
       var calls = 0;
       final client = mockDio((options) async {
         calls++;
+
         return _envelope({
           'error': {'code': 401},
         });
@@ -82,6 +94,7 @@ void main() {
             'error': {'code': 400},
           });
         }
+
         return _envelope({'contents': <String, dynamic>{}});
       });
       final tube = InnerTube(dio: client);
@@ -100,6 +113,7 @@ void main() {
       final seen = <Map<String, dynamic>>[];
       final client = mockDio((options) async {
         seen.add(Map.of(options.headers));
+
         return _envelope(<String, dynamic>{});
       });
       final tube = InnerTube(
@@ -121,6 +135,7 @@ void main() {
       final seen = <Map<String, dynamic>>[];
       final client = mockDio((options) async {
         seen.add(Map.of(options.headers));
+
         return _envelope(<String, dynamic>{});
       });
       final tube = InnerTube(
@@ -170,6 +185,7 @@ void main() {
       Map<String, dynamic>? sent;
       final client = mockDio((options) async {
         sent = jsonDecode(options.data as String) as Map<String, dynamic>;
+
         return _envelope({
           'contents': {
             'singleColumnBrowseResultsRenderer': {
@@ -216,6 +232,7 @@ void main() {
         auth: const AuthSession(cookie: 'SAPISID=abc', sapisidHash: 'hash'),
       );
       addTearDown(tube.close);
+
       return tube;
     }
 
@@ -243,9 +260,12 @@ void main() {
     });
 
     test('a 401 is a refusal', () async {
-      final tube = tubeFor({
-        'error': {'code': 401},
-      }, status: 401);
+      final tube = tubeFor(
+        {
+          'error': {'code': 401},
+        },
+        status: _unauthorized,
+      );
       expect(await tube.verifyLogin(), LoginCheck.rejected);
     });
   });
@@ -288,6 +308,7 @@ void main() {
         final sent = <Map<String, dynamic>>[];
         final client = mockDio((options) async {
           sent.add(jsonDecode(options.data as String) as Map<String, dynamic>);
+
           // The shape YouTube answers a continuation with: appended items,
           // not a tab layout.
           return _envelope({
@@ -471,14 +492,15 @@ void main() {
       final tube = InnerTube(
         dio: mockDio((options) async {
           calls.add(options.path);
+
           return _envelope(nextBody());
         }),
       );
       addTearDown(tube.close);
 
       final info = await tube.watchInfo('v2');
-      expect(info, isNotNull);
-      expect(info!.rating, RatingStatus.like);
+      if (info == null) fail('no watch info');
+      expect(info.rating, RatingStatus.like);
       expect(info.durations, {'v1': 200, 'v2': 240});
       // The single-read rating path shares the same parse.
       expect(await tube.rating('v2'), RatingStatus.like);
@@ -494,8 +516,8 @@ void main() {
       addTearDown(tube.close);
 
       final info = await tube.watchInfo('v1');
-      expect(info, isNotNull);
-      expect(info!.rating, RatingStatus.unknown);
+      if (info == null) fail('no watch info');
+      expect(info.rating, RatingStatus.unknown);
       expect(info.durations, isEmpty);
       expect(await tube.rating('v1'), RatingStatus.unknown);
     });
@@ -524,6 +546,7 @@ void main() {
         dio: mockDio((options) async {
           final body = options.data as String;
           if (body.contains('"videoId":"v2"')) throw StateError('offline');
+
           return _envelope(nextBody());
         }),
       );
@@ -531,8 +554,8 @@ void main() {
 
       final batch = await tube.watchInfos(['v1', 'v2', 'v1']);
       expect(batch.keys, ['v1']);
-      expect(batch['v1']!.rating, RatingStatus.like);
-      expect(batch['v1']!.durations['v2'], 240);
+      expect(batch['v1']?.rating, RatingStatus.like);
+      expect(batch['v1']?.durations['v2'], _secondRowLengthSec);
     });
   });
 
@@ -545,10 +568,11 @@ void main() {
       final client = mockDio((options) async {
         expect(options.uri.path, '/youtubei/v1/player');
         calls++;
+
         return playerEnvelope({'videoId': 'vid1', 'viewCount': '123456'});
       });
       final tube = InnerTube(dio: client);
-      expect(await tube.viewCount('vid1'), 123456);
+      expect(await tube.viewCount('vid1'), _viewCount);
       expect(calls, 1);
       tube.close();
     });
@@ -556,6 +580,7 @@ void main() {
     test('coalesces identical in-flight calls', () async {
       final client = mockDio((options) async {
         await Future<void>.delayed(const Duration(milliseconds: 30));
+
         return playerEnvelope({'viewCount': '1000'});
       });
       final tube = InnerTube(dio: client);

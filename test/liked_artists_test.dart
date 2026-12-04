@@ -11,18 +11,23 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:nixietube/core/artwork/artwork_store.dart';
+import 'package:nixietube/core/innertube/account_library.dart';
+import 'package:nixietube/core/innertube/inner_tube.dart';
+import 'package:nixietube/core/innertube/stream_resolver.dart';
+import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/core/player/player_controller.dart';
 import 'package:nixietube/core/player/player_engine.dart';
+import 'package:nixietube/sys/sys_config.dart';
+import 'package:nixietube/ui/app_state.dart';
 
 import 'fakes.dart';
 
-import 'package:nixietube/core/artwork/artwork_store.dart';
-import 'package:nixietube/core/innertube/inner_tube.dart';
-import 'package:nixietube/core/innertube/stream_resolver.dart';
-import 'package:nixietube/core/innertube/account_library.dart';
-import 'package:nixietube/core/models/models.dart';
-import 'package:nixietube/core/player/player_controller.dart';
-import 'package:nixietube/sys/sys_config.dart';
-import 'package:nixietube/ui/app_state.dart';
+/// Length of the fixture tracks, in seconds.
+const _trackDurationSec = 200;
+
+/// Bitrate the fake resolver reports for an ordinary stream.
+const _streamBitrateBps = 128000;
 
 class _FakeEngine extends FakeEngine {
   final List<PlayerEngineListener> listeners = [];
@@ -31,6 +36,7 @@ class _FakeEngine extends FakeEngine {
   @override
   Future<String?> play(String url, {String? nextUrl}) async {
     playedUrls.add(url);
+
     return null;
   }
 
@@ -76,6 +82,7 @@ class _FakeCreditTube extends InnerTube {
     if (fixed != null) out = out.copyWith(artists: List.of(fixed));
     final album = albums[track.videoId];
     if (album != null) out = out.copyWith(album: album);
+
     return out;
   }
 
@@ -89,8 +96,8 @@ class _FakeCreditTube extends InnerTube {
 Track _releaseTrack(String id, String title) => Track(
   videoId: id,
   title: title,
-  artists: [ArtistRef('Release')],
-  durationSec: 200,
+  artists: [const ArtistRef('Release')],
+  durationSec: _trackDurationSec,
   radioPlaylistId: 'RDAMVM$id',
 );
 
@@ -99,7 +106,7 @@ Track _goodTrack(String id) => Track(
   title: 'Title $id',
   artists: [ArtistRef('Some Artist', browseId: 'UC$id')],
   album: AlbumRef('Album $id'),
-  durationSec: 200,
+  durationSec: _trackDurationSec,
   radioPlaylistId: 'RDAMVM$id',
 );
 
@@ -113,7 +120,7 @@ _app({bool playback = false, Directory? dir}) {
     engine: engine,
     tube: tube,
     resolveStream: (id) async =>
-        ResolvedStream(url: 'https://x/$id', bitrate: 128000),
+        ResolvedStream(url: 'https://x/$id', bitrate: _streamBitrateBps),
     configDirPath: d.path,
   );
   final state = AppState(
@@ -134,8 +141,9 @@ _app({bool playback = false, Directory? dir}) {
     tube.close();
     try {
       if (owned) d.deleteSync(recursive: true);
-    } catch (_) {}
+    } on Object catch (_) {}
   });
+
   return (state: state, engine: engine, tube: tube, dir: d);
 }
 
@@ -146,7 +154,9 @@ void main() {
   group('fixReleaseCredits', () {
     test('heals placeholders, leaves the rest alone', () async {
       final env = _app();
-      env.tube.credits['v1'] = [ArtistRef('Boom Kitty', browseId: 'UCBK')];
+      env.tube.credits['v1'] = [
+        const ArtistRef('Boom Kitty', browseId: 'UCBK'),
+      ];
 
       final out = await env.state.fixReleaseCredits([
         _releaseTrack('v1', 'Obelisk'),
@@ -169,7 +179,7 @@ void main() {
 
     test('clean lists skip the panel entirely', () async {
       final env = _app();
-      env.tube.credits['v2'] = [ArtistRef('Nobody')];
+      env.tube.credits['v2'] = [const ArtistRef('Nobody')];
       // No placeholder in the input, so the panel credit above must
       // never be consulted: the artist stays as it was.
       final out = await env.state.fixReleaseCredits([_goodTrack('v2')]);
@@ -179,7 +189,7 @@ void main() {
     test('album-less tracks heal, album’d tracks stay', () async {
       final env = _app();
       env.tube.albums['v3'] = const AlbumRef('Panel Album');
-      final sparse = Track(
+      const sparse = Track(
         videoId: 'v3',
         title: 'Title v3',
         artists: [ArtistRef('Some Artist', browseId: 'UCv3')],
@@ -211,14 +221,16 @@ void main() {
           itemCount: 1,
         ),
       );
-      expect(env.state.openedPlaylist!.tracks.single.artistNames(), 'Release');
+      expect(env.state.openedPlaylist?.tracks.single.artistNames(), 'Release');
 
-      env.tube.credits['v1'] = [ArtistRef('Boom Kitty', browseId: 'UCBK')];
+      env.tube.credits['v1'] = [
+        const ArtistRef('Boom Kitty', browseId: 'UCBK'),
+      ];
       await env.state.refreshTrackMeta();
       expect(env.state.liked.single.artistNames(), 'Boom Kitty');
       // …and the open view follows.
       expect(
-        env.state.openedPlaylist!.tracks.single.artistNames(),
+        env.state.openedPlaylist?.tracks.single.artistNames(),
         'Boom Kitty',
       );
     });
@@ -231,8 +243,8 @@ void main() {
         Track thin(String id) => Track(
           videoId: id,
           title: 'Title $id',
-          artists: [ArtistRef('Some Channel')],
-          durationSec: 200,
+          artists: [const ArtistRef('Some Channel')],
+          durationSec: _trackDurationSec,
           radioPlaylistId: 'RDAMVM$id',
         );
         // Session 1: thin liked list straight from the library.
@@ -243,7 +255,7 @@ void main() {
         expect(env.state.liked.first.album, isNull);
         // The panel heals both rows; the resolutions persist.
         env.tube.albums['v1'] = const AlbumRef('Panel Album 1');
-        env.tube.credits['v1'] = [ArtistRef('A1', browseId: 'UC1')];
+        env.tube.credits['v1'] = [const ArtistRef('A1', browseId: 'UC1')];
         env.tube.albums['v2'] = const AlbumRef('Panel Album 2');
         await env.state.refreshTrackMeta();
         expect(env.state.liked.first.album?.name, 'Panel Album 1');

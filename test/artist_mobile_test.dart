@@ -5,13 +5,8 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-
-import 'fakes.dart';
-
-import 'package:material_ui/material_ui.dart';
 import 'package:m3e_core/m3e_core.dart';
-import 'package:provider/provider.dart';
-
+import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/artwork/artwork_store.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/models/models.dart';
@@ -20,17 +15,40 @@ import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/screens/detail_screen.dart';
 import 'package:nixietube/ui/theme.dart';
+import 'package:nixietube/ui/widgets/about_card.dart';
 import 'package:nixietube/ui/widgets/artist_panel_mobile.dart';
 import 'package:nixietube/ui/widgets/artwork_image.dart';
-import 'package:nixietube/ui/widgets/about_card.dart';
 import 'package:nixietube/ui/widgets/detail_header.dart';
 import 'package:nixietube/ui/widgets/rails.dart';
 import 'package:nixietube/ui/widgets/track_row.dart';
+import 'package:provider/provider.dart';
+
+import 'fakes.dart';
 
 class _ArtistTube extends InnerTube {
   @override
   Future<ArtistDetail?> artist(String browseId) async => _artist;
 }
+
+/// Half the 400px phone window: the banner centre the hero name and the
+/// subscriber count are centred under.
+const _phoneCenterX = 200;
+
+/// Sub-pixel tolerance for every `closeTo` on a laid-out rect.
+const _tolerance = 0.5;
+
+/// The Top songs title hugs its text instead of stretching to hold the
+/// action buttons beside it.
+const _titleMaxWidth = 140;
+
+/// Buttons the action group shows: three actions with two stacked buttons
+/// each when signed in, the two that survive sign-out otherwise.
+const _signedInGroupButtons = 6;
+const _signedOutGroupButtons = 4;
+
+/// Width of the wide test window, which the group's right keyline is
+/// measured against.
+const _wideWindowWidth = 1200;
 
 const _railItem = BrowseItem(
   title: 'Rail item',
@@ -104,11 +122,13 @@ Future<AppState> _bootArtist(
   await tester.pump();
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 100));
+
   return state;
 }
 
 double _heroHeight(WidgetTester tester) =>
-    tester.widget<SliverAppBar>(find.byType(SliverAppBar)).expandedHeight!;
+    tester.widget<SliverAppBar>(find.byType(SliverAppBar)).expandedHeight ??
+    fail('the hero has no expanded height');
 
 void main() {
   testWidgets('phone: shorter hero, compact panel with pill actions', (
@@ -191,7 +211,7 @@ void main() {
     );
     expect(
       tester.getRect(heroText('Test Artist')).center.dx,
-      closeTo(200, 0.5),
+      closeTo(_phoneCenterX, _tolerance),
     );
     expect(
       tester.widget<Text>(heroText('1.24M subscribers')).textAlign,
@@ -199,47 +219,50 @@ void main() {
     );
     expect(
       tester.getRect(heroText('1.24M subscribers')).center.dx,
-      closeTo(200, 0.5),
+      closeTo(_phoneCenterX, _tolerance),
     );
   });
 
-  testWidgets('phone: the Top songs header keeps its title left and the '
-      'actions right', (tester) async {
-    await _bootArtist(tester, size: const Size(400, 800));
+  testWidgets(
+    'phone: the Top songs header keeps its title left and the '
+    'actions right',
+    (tester) async {
+      await _bootArtist(tester, size: const Size(400, 800));
 
-    final title = tester.getRect(find.text('Top songs'));
-    // The buttons' own boxes (their icon variants subclass M3EButton).
-    Rect button(String label) => tester.getRect(
-      find
-          .ancestor(
-            of: find.text(label),
-            matching: find.byWidgetPredicate((w) => w is M3EButton),
-          )
-          .first,
-    );
-    final seeAll = button('See all');
-    final playAll = button('Play all');
-    final row = tester.getRect(
-      find
-          .ancestor(of: find.text('Top songs'), matching: find.byType(Row))
-          .first,
-    );
+      final title = tester.getRect(find.text('Top songs'));
+      // The buttons' own boxes (their icon variants subclass M3EButton).
+      Rect button(String label) => tester.getRect(
+        find
+            .ancestor(
+              of: find.text(label),
+              matching: find.byWidgetPredicate((w) => w is M3EButton),
+            )
+            .first,
+      );
+      final seeAll = button('See all');
+      final playAll = button('Play all');
+      final row = tester.getRect(
+        find
+            .ancestor(of: find.text('Top songs'), matching: find.byType(Row))
+            .first,
+      );
 
-    // The title keeps the left keyline...
-    expect(title.left, closeTo(row.left, 0.5));
-    // ...and both actions line up on the right edge, Play all last.
-    expect(playAll.right, closeTo(row.right, 0.5));
-    expect(seeAll.right, lessThan(playAll.left));
-    // The title is not stretched to hold the buttons: it hugs its text.
-    expect(title.width, lessThan(140));
-    expect(
-      find.ancestor(
-        of: find.text('Top songs'),
-        matching: find.byType(Expanded),
-      ),
-      findsOneWidget,
-    );
-  });
+      // The title keeps the left keyline...
+      expect(title.left, closeTo(row.left, _tolerance));
+      // ...and both actions line up on the right edge, Play all last.
+      expect(playAll.right, closeTo(row.right, _tolerance));
+      expect(seeAll.right, lessThan(playAll.left));
+      // The title is not stretched to hold the buttons: it hugs its text.
+      expect(title.width, lessThan(_titleMaxWidth));
+      expect(
+        find.ancestor(
+          of: find.text('Top songs'),
+          matching: find.byType(Expanded),
+        ),
+        findsOneWidget,
+      );
+    },
+  );
 
   testWidgets('phone: a top-song row spends its trailing slot on plays', (
     tester,
@@ -295,7 +318,7 @@ void main() {
       matching: find.text('Test Artist'),
     );
     expect(tester.widget<Text>(name).textAlign, isNull);
-    expect(tester.getRect(name).left, closeTo(gutter, 0.5));
+    expect(tester.getRect(name).left, closeTo(gutter, _tolerance));
   });
 
   testWidgets('wide: the hero closes the name row with the action group', (
@@ -318,7 +341,7 @@ void main() {
     // actions show six.
     expect(
       find.descendant(of: group, matching: find.byType(M3EToggleButton)),
-      findsNWidgets(6),
+      findsNWidgets(_signedInGroupButtons),
     );
 
     // Play all moved into the Top songs header, as it sits on phones.
@@ -339,32 +362,35 @@ void main() {
       ),
     );
     final groupRect = tester.getRect(group);
-    expect(groupRect.right, closeTo(1200 - gutter, 0.5));
+    expect(groupRect.right, closeTo(_wideWindowWidth - gutter, _tolerance));
     expect(groupRect.left, greaterThan(name.right));
 
     // ...and it is exactly as wide as the About column below it, so the two
     // share both edges.
     final about = tester.getRect(find.byType(AboutCard));
-    expect(groupRect.width, closeTo(about.width, 0.5));
-    expect(groupRect.left, closeTo(about.left, 0.5));
-    expect(groupRect.right, closeTo(about.right, 0.5));
+    expect(groupRect.width, closeTo(about.width, _tolerance));
+    expect(groupRect.left, closeTo(about.left, _tolerance));
+    expect(groupRect.right, closeTo(about.right, _tolerance));
   });
 
-  testWidgets('mid-width: the group drops below the name instead of '
-      'squeezing it', (tester) async {
-    await _bootArtist(tester, size: const Size(700, 800));
+  testWidgets(
+    'mid-width: the group drops below the name instead of '
+    'squeezing it',
+    (tester) async {
+      await _bootArtist(tester, size: const Size(700, 800));
 
-    final name = tester.getRect(
-      find.descendant(
-        of: find.byType(SliverAppBar),
-        matching: find.text('Test Artist'),
-      ),
-    );
-    final groupRect = tester.getRect(find.byType(M3EToggleButtonGroup));
-    // Full width for the name, the actions underneath it.
-    expect(groupRect.top, greaterThanOrEqualTo(name.bottom));
-    expect(groupRect.left, closeTo(gutter, 0.5));
-  });
+      final name = tester.getRect(
+        find.descendant(
+          of: find.byType(SliverAppBar),
+          matching: find.text('Test Artist'),
+        ),
+      );
+      final groupRect = tester.getRect(find.byType(M3EToggleButtonGroup));
+      // Full width for the name, the actions underneath it.
+      expect(groupRect.top, greaterThanOrEqualTo(name.bottom));
+      expect(groupRect.left, closeTo(gutter, _tolerance));
+    },
+  );
 
   testWidgets('wide: the group drops Subscribe when signed out', (
     tester,
@@ -379,7 +405,7 @@ void main() {
     expect(find.text('Subscribe'), findsNothing);
     expect(
       find.descendant(of: group, matching: find.byType(M3EToggleButton)),
-      findsNWidgets(4),
+      findsNWidgets(_signedOutGroupButtons),
     );
   });
 }

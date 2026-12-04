@@ -3,14 +3,10 @@
 // "Could not find a generator for route". The app must show home and pop
 // the stray route instead of crashing.
 
-import 'dart:async' show unawaited;
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart' show Navigator, NavigatorState;
-
-import 'fakes.dart';
-
 import 'package:nixietube/core/artwork/artwork_store.dart';
 import 'package:nixietube/core/player/player_controller.dart';
 import 'package:nixietube/main.dart';
@@ -20,6 +16,8 @@ import 'package:nixietube/sys/mpris.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app.dart';
 import 'package:nixietube/ui/app_state.dart';
+
+import 'fakes.dart';
 
 void main() {
   testWidgets('an unknown route push shows home instead of crashing', (
@@ -64,11 +62,9 @@ void main() {
     // pushing an unknown name reproduces the exact failure path.
     // pushNamed's future completes only when the route pops, so don't
     // await it.
-    unawaited(
-      tester
-          .state<NavigatorState>(find.byType(Navigator).first)
-          .pushNamed('/callback?code=abc&state=xyz'),
-    );
+    tester
+        .state<NavigatorState>(find.byType(Navigator).first)
+        .pushNamed('/callback?code=abc&state=xyz');
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
     await tester.pump();

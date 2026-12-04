@@ -10,6 +10,19 @@ import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nixietube/sys/http_client.dart';
 
+/// The wire verdicts the retry ladder is scripted with.
+const _httpOk = 200;
+const _httpNotFound = 404;
+const _httpTooManyRequests = 429;
+const _httpServiceUnavailable = 503;
+
+/// Attempts the ladder may make: its three, plus the one a foreign
+/// options object can spend before it notices.
+const _maxLadderAttempts = 4;
+
+/// The `Retry-After: 1` wait, less a little slack for the stopwatch.
+const _retryAfterAllowanceMs = 900;
+
 /// Adapter that answers each attempt from [reply] and counts attempts.
 class _ScriptedAdapter implements HttpClientAdapter {
   _ScriptedAdapter(this.reply);
@@ -50,22 +63,27 @@ Dio _client(HttpClientAdapter adapter, {RetryPolicy policy = _quick}) {
   final dio = newResilientClient(policy: policy);
   dio.httpClientAdapter = adapter;
   addTearDown(dio.close);
+
   return dio;
 }
 
 void main() {
   test('a throttled reply is retried until it succeeds', () async {
     final adapter = _ScriptedAdapter(
-      (_, attempt) => attempt < 3 ? _status(429) : _status(200, body: 'ok'),
+      (_, attempt) => attempt < 3
+          ? _status(_httpTooManyRequests)
+          : _status(_httpOk, body: 'ok'),
     );
     final res = await _client(adapter).get<String>('https://x/cover.jpg');
-    expect(res.statusCode, 200);
+    expect(res.statusCode, _httpOk);
     expect(res.data, 'ok');
     expect(adapter.attempts, 3);
   });
 
   test('5xx replies are retried, then surface as a response', () async {
-    final adapter = _ScriptedAdapter((_, _) => _status(503));
+    final adapter = _ScriptedAdapter(
+      (_, _) => _status(_httpServiceUnavailable),
+    );
     final res = await _client(
       adapter,
       policy: const RetryPolicy(
@@ -76,14 +94,14 @@ void main() {
     ).get<String>('https://x/cover.jpg');
     // `validateStatus` accepts every status, so a spent budget hands
     // the throttled response to the caller instead of throwing.
-    expect(res.statusCode, 503);
+    expect(res.statusCode, _httpServiceUnavailable);
     expect(adapter.attempts, 2);
   });
 
   test('a 404 verdict is never retried', () async {
-    final adapter = _ScriptedAdapter((_, _) => _status(404));
+    final adapter = _ScriptedAdapter((_, _) => _status(_httpNotFound));
     final res = await _client(adapter).get<String>('https://x/missing.jpg');
-    expect(res.statusCode, 404);
+    expect(res.statusCode, _httpNotFound);
     expect(adapter.attempts, 1);
   });
 
@@ -115,21 +133,24 @@ void main() {
       _client(adapter).get<String>('https://x/cover.jpg'),
       throwsA(isA<DioException>()),
     );
-    expect(adapter.attempts, lessThanOrEqualTo(4));
+    expect(adapter.attempts, lessThanOrEqualTo(_maxLadderAttempts));
   });
 
   test('a Retry-After hint can only lengthen the wait', () async {
     final adapter = _ScriptedAdapter(
       (_, attempt) => attempt == 1
-          ? _status(429, retryAfter: '1')
-          : _status(200, body: 'ok'),
+          ? _status(_httpTooManyRequests, retryAfter: '1')
+          : _status(_httpOk, body: 'ok'),
     );
     final watch = Stopwatch()..start();
     final res = await _client(adapter).get<String>('https://x/cover.jpg');
     watch.stop();
-    expect(res.statusCode, 200);
+    expect(res.statusCode, _httpOk);
     expect(adapter.attempts, 2);
     // The hurry-up backoff (about 0ms here) yields to the server's ask.
-    expect(watch.elapsedMilliseconds, greaterThanOrEqualTo(900));
+    expect(
+      watch.elapsedMilliseconds,
+      greaterThanOrEqualTo(_retryAfterAllowanceMs),
+    );
   });
 }

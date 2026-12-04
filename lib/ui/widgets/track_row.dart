@@ -8,22 +8,32 @@ import 'dart:async' show unawaited;
 import 'package:flutter/services.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/format.dart';
+import 'package:nixietube/ui/theme.dart';
+import 'package:nixietube/ui/widgets/artwork_image.dart';
+import 'package:nixietube/ui/widgets/song_info.dart';
+import 'package:nixietube/ui/widgets/track_menu_scope.dart';
 import 'package:provider/provider.dart';
-
-import '../../core/models/models.dart';
-import '../app_state.dart';
-import '../theme.dart';
-import '../format.dart';
-import 'artwork_image.dart';
-import 'song_info.dart';
-import 'track_menu_scope.dart';
 
 /// Actions in a track row's overflow menu.
 enum TrackRowAction {
+  /// Queues the track to play straight after the current one, and starts it
+  /// outright when nothing is playing.
   playNext,
+
+  /// Opens the dialog that adds the track to a playlist.
   addToPlaylist,
+
+  /// Copies the track's youtu.be link to the clipboard.
   copyLink,
+
+  /// Takes the track out of the playlist the row is shown in, through the
+  /// host's callback.
   removeFromPlaylist,
+
+  /// Opens the track's credits and technical details in a dialog.
   songInfo,
 }
 
@@ -31,6 +41,7 @@ enum TrackRowAction {
 /// [showPlaylists] adds the dialog entry to the overflow menu, and
 /// [removable] (with [onRemove]) adds the remove entry there.
 class TrackRow extends StatefulWidget {
+  /// Creates a row for [track] that calls [onPlay] when the user picks it.
   const TrackRow({
     super.key,
     required this.track,
@@ -50,18 +61,32 @@ class TrackRow extends StatefulWidget {
     this.onMenuOpenChanged,
   });
 
-  @override
-  State<TrackRow> createState() => _TrackRowState();
-
+  /// The track the row shows and acts on.
   final Track track;
+
+  /// The track's place in its list, drawn in the leading slot; null where the
+  /// list is not numbered.
   final int? index;
+
+  /// Whether this is the track the player is on, which tints the title and the
+  /// number with the accent colour.
   final bool playing;
+
+  /// Called when the row is tapped, which is how the track starts playing.
   final VoidCallback onPlay;
+
+  /// Whether the like and dislike buttons show; they need a signed-in account
+  /// as well.
   final bool rateable;
+
+  /// Whether the overflow menu offers adding the track to a playlist.
   final bool showPlaylists;
 
   /// Shows a remove action (user-editable playlists).
   final bool removable;
+
+  /// Called by the overflow menu's remove entry, which only appears when the
+  /// row is [removable].
   final VoidCallback? onRemove;
 
   /// Shows the row's play count under the duration (artist top
@@ -96,13 +121,26 @@ class TrackRow extends StatefulWidget {
   /// so sibling controls (e.g. the Up next drag handle) can stay
   /// revealed alongside the ⋮ button.
   final ValueChanged<bool>? onMenuOpenChanged;
+  @override
+  State<TrackRow> createState() => _TrackRowState();
 }
 
 class _TrackRowState extends State<TrackRow> with TrackMenuHost<TrackRow> {
-  bool _hovering = false;
-  bool _menuOpen = false;
   final GlobalKey _anchorKey = GlobalKey();
   final GlobalKey _moreKey = GlobalKey();
+
+  bool _hovering = false;
+  bool _menuOpen = false;
+
+  /// The row's ⋮ menu, kept for as long as nothing it shows changes.
+  ///
+  /// The items are a dozen widgets, and this row is rebuilt on every scroll
+  /// frame, on every playing-id change and once per step of a page's accent
+  /// wash — while the menu itself opens rarely. The key is everything the
+  /// items read: the like state (which flips an entry's wording), the
+  /// rating, and the flags that add or drop one. Anything else reuses the
+  /// list, so a rebuild costs one record comparison instead of a menu.
+  (Object, List<Widget>)? _menu;
 
   void _openMoreMenu() {
     setState(() => _menuOpen = true);
@@ -130,6 +168,7 @@ class _TrackRowState extends State<TrackRow> with TrackMenuHost<TrackRow> {
   String? get _viewsLabel {
     if (!widget.showViews) return null;
     final v = widget.track.views.trim();
+
     return v.isEmpty ? null : v;
   }
 
@@ -369,19 +408,36 @@ class _TrackRowState extends State<TrackRow> with TrackMenuHost<TrackRow> {
     // its dispose removes the overlay at once, with no jumpy close.
     final showAnchor = anchorWanted;
     updateAnchorVisibility(showAnchor);
+    // Phones that spent the trailing slot on the play count keep rating
+    // reachable here.
+    final menuRating = viewsAsTrailing && rateable && signedIn;
+    final menuKey = (
+      track.videoId,
+      liked,
+      track.rating,
+      signedIn,
+      widget.showPlaylists,
+      menuRating,
+      widget.removable,
+    );
+    final menu = _menu;
+    final menuItems = menu != null && menu.$1 == menuKey
+        ? menu.$2
+        : (_menu = (
+            menuKey,
+            trackMenuItems(
+              context,
+              track,
+              showPlaylists: widget.showPlaylists,
+              showRating: menuRating,
+              onRemove: widget.removable ? widget.onRemove : null,
+            ),
+          )).$2;
     final anchored = showAnchor
         ? M3EMenuAnchor(
             key: _anchorKey,
             controller: menuController,
-            menuChildren: trackMenuItems(
-              context,
-              track,
-              showPlaylists: widget.showPlaylists,
-              // Phones that spent the trailing slot on the play count keep
-              // rating reachable here.
-              showRating: viewsAsTrailing && rateable && signedIn,
-              onRemove: widget.removable ? widget.onRemove : null,
-            ),
+            menuChildren: menuItems,
             onClose: () {
               closeTrackMenu(context, menuController);
               if (mounted) {
@@ -389,7 +445,7 @@ class _TrackRowState extends State<TrackRow> with TrackMenuHost<TrackRow> {
                 widget.onMenuOpenChanged?.call(false);
               }
             },
-            builder: (ctx, controller, child) => child!,
+            builder: (ctx, controller, _) => card,
             // Translucent: a right-click on another row must reach that row
             // (the coordinator then closes this menu). Primary taps still
             // land on the barrier, which dismisses the menu as before.
@@ -402,6 +458,9 @@ class _TrackRowState extends State<TrackRow> with TrackMenuHost<TrackRow> {
     // which is what made the queue sheet's own actions (remove, play next)
     // unreachable by touch.
     if (!contextMenu) return anchored;
+
+    // A touch host has no hover for the ⋮ and no right-click: the hold
+    // opens the menu there at any width, and a narrow window keeps it too.
     return GestureDetector(
       onSecondaryTapDown: contextMenu
           ? (details) => openTrackMenu(
@@ -410,7 +469,7 @@ class _TrackRowState extends State<TrackRow> with TrackMenuHost<TrackRow> {
               position: details.localPosition,
             )
           : null,
-      onLongPressStart: compact
+      onLongPressStart: holdOpensMenu(context)
           ? (details) => openTrackMenu(
               context,
               menuController,
@@ -448,6 +507,7 @@ List<Widget> trackMenuItems(
   }
 
   final liked = state.isLiked(track.videoId);
+
   return [
     M3EMenuItemButton(
       onPressed: () =>
@@ -456,28 +516,30 @@ List<Widget> trackMenuItems(
       child: const Text('Play next'),
     ),
     if (showRating) ...[
-      liked
-          ? rating(
-              RatingStatus.indifferent,
-              icon: Icons.thumb_up_rounded,
-              label: 'Remove like',
-            )
-          : rating(
-              RatingStatus.like,
-              icon: Icons.thumb_up_outlined,
-              label: 'Like',
-            ),
-      track.rating == RatingStatus.dislike
-          ? rating(
-              RatingStatus.indifferent,
-              icon: Icons.thumb_down_rounded,
-              label: 'Remove dislike',
-            )
-          : rating(
-              RatingStatus.dislike,
-              icon: Icons.thumb_down_outlined,
-              label: 'Dislike',
-            ),
+      if (liked)
+        rating(
+          RatingStatus.indifferent,
+          icon: Icons.thumb_up_rounded,
+          label: 'Remove like',
+        )
+      else
+        rating(
+          RatingStatus.like,
+          icon: Icons.thumb_up_outlined,
+          label: 'Like',
+        ),
+      if (track.rating == RatingStatus.dislike)
+        rating(
+          RatingStatus.indifferent,
+          icon: Icons.thumb_down_rounded,
+          label: 'Remove dislike',
+        )
+      else
+        rating(
+          RatingStatus.dislike,
+          icon: Icons.thumb_down_outlined,
+          label: 'Dislike',
+        ),
     ],
     if (showPlaylists)
       M3EMenuItemButton(
@@ -549,29 +611,27 @@ void runTrackAction(
     case TrackRowAction.songInfo:
       if (!context.mounted) return;
       final theme = Theme.of(context);
-      unawaited(
-        showDialog<void>(
-          context: context,
-          builder: (ctx) => AlertDialog(
-            title: Text(track.title),
-            content: SizedBox(
-              width: 420,
-              height: 520,
-              child: SongInfoView(
-                track: track,
-                theme: theme,
-                // Opening an artist or album from the info dialog must
-                // not leave the dialog covering the page it opens.
-                onNavigate: () => Navigator.of(ctx).pop(),
-              ),
+      showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(track.title),
+          content: SizedBox(
+            width: 420,
+            height: 520,
+            child: SongInfoView(
+              track: track,
+              theme: theme,
+              // Opening an artist or album from the info dialog must
+              // not leave the dialog covering the page it opens.
+              onNavigate: () => Navigator.of(ctx).pop(),
             ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(ctx).pop(),
-                child: const Text('Close'),
-              ),
-            ],
           ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Close'),
+            ),
+          ],
         ),
       );
     case TrackRowAction.removeFromPlaylist:

@@ -11,18 +11,17 @@
 
 import 'dart:io' show File;
 
-import 'atomic_io.dart';
-import 'paths.dart';
+import 'package:nixietube/sys/atomic_io.dart';
+import 'package:nixietube/sys/paths.dart';
 
 /// The app's JSON caches on disk.
 class CacheStore {
+  /// Keeps the cache files under `dir`, or beside the settings when it is
+  /// null.
   CacheStore({String? dir}) : _dir = dir ?? configDir().path;
 
   /// Where the cache files live (the config dir).
   final String _dir;
-
-  /// The file backing the cache [name].
-  File _file(String name) => File('$_dir/$name.json');
 
   /// The raw JSON of the cache [name], or null when there is none (or
   /// it cannot be read).
@@ -31,8 +30,9 @@ class CacheStore {
       final file = _file(name);
       if (!file.existsSync()) return null;
       final raw = file.readAsStringSync();
+
       return raw.isEmpty ? null : raw;
-    } catch (_) {
+    } on Object catch (_) {
       return null;
     }
   }
@@ -44,6 +44,9 @@ class CacheStore {
   void write(String name, String json) {
     try {
       writeAtomicSync(_file(name).path, json);
-    } catch (_) {}
+    } on Object catch (_) {}
   }
+
+  /// The file backing the cache [name].
+  File _file(String name) => File('$_dir/$name.json');
 }

@@ -4,13 +4,8 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-
-import 'fakes.dart';
-
-import 'package:material_ui/material_ui.dart';
 import 'package:m3e_core/m3e_core.dart';
-import 'package:provider/provider.dart';
-
+import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/artwork/artwork_store.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/models/models.dart';
@@ -20,16 +15,19 @@ import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/screens/detail_screen.dart';
 import 'package:nixietube/ui/theme.dart';
+import 'package:provider/provider.dart';
+
+import 'fakes.dart';
 
 class _AlbumTube extends InnerTube {
   @override
-  Future<AlbumDetail?> album(String browseId) async => AlbumDetail(
+  Future<AlbumDetail?> album(String browseId) async => const AlbumDetail(
     title: 'Album',
     subtitle: 'Artist',
     description: 'A great album about things.',
-    thumbnails: const [],
-    tracks: const [Track(videoId: 't1', title: 'One', durationSec: 100)],
-    artist: const ArtistRef('Artist', browseId: 'UCartist'),
+    thumbnails: [],
+    tracks: [Track(videoId: 't1', title: 'One', durationSec: 100)],
+    artist: ArtistRef('Artist', browseId: 'UCartist'),
   );
 }
 

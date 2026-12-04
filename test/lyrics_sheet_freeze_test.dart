@@ -3,15 +3,17 @@
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:provider/provider.dart';
-
-import 'fakes.dart';
-
 import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/innertube/lyrics.dart';
 import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/screens/now_playing_screen.dart';
+import 'package:provider/provider.dart';
+
+import 'fakes.dart';
+
+/// Pump turns the provider answers are watched for while the sheet is open.
+const _answerTurns = 6;
 
 const _queue = [
   Track(
@@ -54,14 +56,15 @@ Future<AppState> _boot(WidgetTester tester) async {
   // the answers land while it is on screen.
   Future<List<LyricLine>> slowMiss(Track track) async {
     await Future<void>.delayed(const Duration(milliseconds: 120));
+
     return const <LyricLine>[];
   }
 
   final state = await bootAppState(
-    tester,
     tube: _QuietTube(),
     lrclibLyrics: (track) async {
       await Future<void>.delayed(const Duration(milliseconds: 120));
+
       return (lines: const <LyricLine>[], album: null);
     },
     ytmLyrics: slowMiss,
@@ -82,6 +85,7 @@ Future<AppState> _boot(WidgetTester tester) async {
   state.openNow();
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 500));
+
   return state;
 }
 
@@ -104,7 +108,7 @@ void main() {
     expect(find.text('Lyrics for this song'), findsOneWidget);
     expect(tester.takeException(), isNull);
     // The answers land while the sheet is on screen.
-    for (var i = 0; i < 6; i++) {
+    for (var i = 0; i < _answerTurns; i++) {
       await tester.pump(const Duration(milliseconds: 120));
       expect(tester.takeException(), isNull);
     }

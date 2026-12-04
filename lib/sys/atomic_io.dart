@@ -20,10 +20,10 @@ void writeAtomicSync(String path, String contents, {bool restrictive = false}) {
     // and a crash between rename and a later chmod left it that way.
     if (restrictive) _restrictSync(tmp);
     tmp.renameSync(path);
-  } catch (_) {
+  } on Object catch (_) {
     try {
       if (tmp.existsSync()) tmp.deleteSync();
-    } catch (_) {}
+    } on Object catch (_) {}
     rethrow;
   }
 }
@@ -35,7 +35,7 @@ void _restrictSync(File file) {
   if (!Platform.isLinux && !Platform.isMacOS) return;
   try {
     Process.runSync('chmod', ['600', file.path]);
-  } catch (_) {}
+  } on Object catch (_) {}
 }
 
 /// [writeAtomicSync] for callers that are already async.
@@ -50,10 +50,10 @@ Future<void> writeAtomic(
     await tmp.writeAsString(contents, flush: true);
     if (restrictive) _restrictSync(tmp);
     await tmp.rename(path);
-  } catch (_) {
+  } on Object catch (_) {
     try {
       if (await tmp.exists()) await tmp.delete();
-    } catch (_) {}
+    } on Object catch (_) {}
     rethrow;
   }
 }

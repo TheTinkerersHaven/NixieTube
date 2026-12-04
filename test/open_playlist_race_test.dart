@@ -3,19 +3,14 @@
 // tracks from popping over the new view (or reopening the closed one).
 
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:nixietube/core/innertube/account_library.dart';
+import 'package:nixietube/core/innertube/inner_tube.dart';
+import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/ui/app_state.dart';
 
 import 'fakes.dart';
-
-import 'package:nixietube/core/artwork/artwork_store.dart';
-import 'package:nixietube/core/innertube/inner_tube.dart';
-import 'package:nixietube/core/innertube/account_library.dart';
-import 'package:nixietube/core/models/models.dart';
-import 'package:nixietube/core/player/player_controller.dart';
-import 'package:nixietube/sys/sys_config.dart';
-import 'package:nixietube/ui/app_state.dart';
 
 class _QuietTube extends InnerTube {
   PlaylistDetail? playlistDetail;
@@ -63,40 +58,27 @@ class _GatedLibrary extends AccountLibrary {
   Future<String?> accountAvatar() async => null;
 }
 
+/// Length every fixture track reports.
+const _trackDurationSec = 200;
+
 Track _track(String id) => Track(
   videoId: id,
   title: 'Title $id',
   artists: [ArtistRef('Artist $id', browseId: 'UC$id')],
-  durationSec: 200,
+  durationSec: _trackDurationSec,
 );
 
 const _plA = AccountPlaylist(id: 'plA', title: 'A', itemCount: 1);
 const _plB = AccountPlaylist(id: 'plB', title: 'B', itemCount: 1);
 
 Future<({AppState state, _GatedLibrary api, _QuietTube tube})> _boot() async {
-  final dir = Directory.systemTemp.createTempSync('nt-plrace-test');
-  addTearDown(() => dir.deleteSync(recursive: true));
   final tube = _QuietTube();
   addTearDown(tube.close);
-  final player = PlayerController(
-    engine: FakeEngine(),
-    tube: tube,
-    configDirPath: dir.path,
-  );
-  addTearDown(player.dispose);
-  final art = ArtworkStore(cacheDirPath: '${dir.path}/art');
-  addTearDown(art.close);
-  final state = AppState(
-    tube: tube,
-    player: player,
-    art: art,
-    config: SysConfig(configPath: '${dir.path}/config.properties'),
-    openUrl: (_) async {},
-  );
-  addTearDown(state.dispose);
+  final state = await bootAppState(tube: tube);
   final api = _GatedLibrary();
   state.libraryOverride = api;
   state.testAccount = 'Tester';
+
   return (state: state, api: api, tube: tube);
 }
 
@@ -108,8 +90,8 @@ void main() {
     final env = await _boot();
     final state = env.state;
     final api = env.api;
-    api.gates['plA'] = Completer<List<Track>>();
-    api.gates['plB'] = Completer<List<Track>>();
+    final gateA = api.gates['plA'] = Completer<List<Track>>();
+    final gateB = api.gates['plB'] = Completer<List<Track>>();
 
     unawaited(state.openPlaylist(_plA));
     await _settle();
@@ -122,16 +104,16 @@ void main() {
     expect(state.openedPlaylist?.tracks, isEmpty);
 
     // A lands late: dropped, and B keeps its spinner.
-    api.gates['plA']!.complete([_track('a1')]);
+    gateA.complete([_track('a1')]);
     await _settle();
     expect(state.openedPlaylist?.playlist.id, 'plB');
     expect(state.openedPlaylist?.tracks, isEmpty);
     expect(state.libraryLoading, isTrue);
 
-    api.gates['plB']!.complete([_track('b1')]);
+    gateB.complete([_track('b1')]);
     await _settle();
     expect(state.openedPlaylist?.playlist.id, 'plB');
-    expect(state.openedPlaylist!.tracks.map((t) => t.videoId), ['b1']);
+    expect(state.openedPlaylist?.tracks.map((t) => t.videoId), ['b1']);
     expect(state.libraryLoading, isFalse);
   });
 
@@ -139,7 +121,7 @@ void main() {
     final env = await _boot();
     final state = env.state;
     final api = env.api;
-    api.gates['plA'] = Completer<List<Track>>();
+    final gateA = api.gates['plA'] = Completer<List<Track>>();
 
     unawaited(state.openPlaylist(_plA));
     await _settle();
@@ -148,7 +130,7 @@ void main() {
     state.closePlaylist();
     expect(state.openedPlaylist, isNull);
 
-    api.gates['plA']!.complete([_track('a1')]);
+    gateA.complete([_track('a1')]);
     await _settle();
     // The closed view must not reopen by itself.
     expect(state.openedPlaylist, isNull);
@@ -182,9 +164,8 @@ void main() {
       tracks: [],
       author: ArtistRef('Creator', browseId: 'UCC'),
       id: 'PLabc',
-      editable: false,
     );
-    api.gates['PLabc'] = Completer<List<Track>>();
+    final gate = api.gates['PLabc'] = Completer<List<Track>>();
 
     // A `VL…` browse id from home resolves to the same raw playlist id
     // as the library entry would.
@@ -204,9 +185,9 @@ void main() {
     expect(state.openedPlaylist?.playlist.id, 'PLabc');
     expect(state.openedPlaylist?.playlist.title, 'Road trip');
 
-    api.gates['PLabc']!.complete([_track('x1')]);
+    gate.complete([_track('x1')]);
     await _settle();
-    expect(state.openedPlaylist!.tracks.map((t) => t.videoId), ['x1']);
+    expect(state.openedPlaylist?.tracks.map((t) => t.videoId), ['x1']);
     expect(state.openedPlaylist?.subtitle, 'Playlist • 3 songs');
     expect(state.openedPlaylist?.author?.name, 'Creator');
     expect(state.openedPlaylist?.editable, isFalse);

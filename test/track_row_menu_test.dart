@@ -5,22 +5,28 @@ import 'dart:io';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
-
-import 'fakes.dart';
-
 import 'package:material_ui/material_ui.dart';
-import 'package:provider/provider.dart';
-
 import 'package:nixietube/core/artwork/artwork_store.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/innertube/stream_resolver.dart';
 import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/core/player/player_controller.dart';
+import 'package:nixietube/sys/platform_features.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/widgets/cards.dart';
 import 'package:nixietube/ui/widgets/track_menu_scope.dart';
 import 'package:nixietube/ui/widgets/track_row.dart';
+import 'package:provider/provider.dart';
+
+import 'fakes.dart';
+
+/// Makes the widget tree answer every host question the way Android would,
+/// for the rest of the test.
+void _asPhoneHost() {
+  debugHostOverride = AppPlatform.android;
+  addTearDown(() => debugHostOverride = null);
+}
 
 class _QuietTube extends InnerTube {
   @override
@@ -66,6 +72,7 @@ Future<AppState> _boot() async {
     openUrl: (_) async {},
   );
   addTearDown(state.dispose);
+
   return state;
 }
 
@@ -86,13 +93,17 @@ Future<void> _pumpRow(WidgetTester tester, AppState state, [Track? track]) {
   );
 }
 
+/// Most pumps [drainLyrics] waits for a fetch to start, then to finish.
+const _lyricsStartPumps = 50;
+const _lyricsFinishPumps = 200;
+
 /// Pumps until any background lyrics fetch settles (bounded), keeping
 /// the fake clock moving — bare [Future.delayed] would hang forever.
 Future<void> drainLyrics(WidgetTester tester, AppState state) async {
-  for (var i = 0; i < 50 && !state.lyricsLoading; i++) {
+  for (var i = 0; i < _lyricsStartPumps && !state.lyricsLoading; i++) {
     await tester.pump(const Duration(milliseconds: 100));
   }
-  for (var i = 0; i < 200 && state.lyricsLoading; i++) {
+  for (var i = 0; i < _lyricsFinishPumps && state.lyricsLoading; i++) {
     await tester.pump(const Duration(milliseconds: 100));
   }
 }
@@ -466,6 +477,104 @@ void main() {
     state.player.dispose();
     await tester.pump();
   });
+
+  testWidgets('press and hold a row opens the menu on a sideways phone', (
+    tester,
+  ) async {
+    // The wide layout on a host with no mouse: nothing reveals the ⋮ and
+    // there is no right-click, so the hold is the only way into the menu.
+    tester.view.physicalSize = const Size(800, 600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(() => tester.view.resetPhysicalSize);
+    _asPhoneHost();
+    final state = await _boot();
+    await _pumpRow(tester, state);
+    await tester.pumpAndSettle();
+
+    await tester.longPress(find.byType(TrackRow));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Play next'), findsOneWidget);
+    expect(find.text('Add to playlist'), findsOneWidget);
+    expect(find.text('Copy link'), findsOneWidget);
+    state.player.dispose();
+    await tester.pump();
+  });
+
+  testWidgets(
+    'press and hold a quick-pick tile opens the menu on a sideways '
+    'phone',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(() => tester.view.resetPhysicalSize);
+      _asPhoneHost();
+      final state = await _boot();
+      await _pumpTile(
+        tester,
+        state,
+        SizedBox(
+          width: 160,
+          height: 160,
+          child: QuickPickCard(
+            title: 'One',
+            subtitle: 'Act',
+            art: null,
+            track: const Track(videoId: 'v1', title: 'One'),
+            onTap: () {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.longPress(find.byType(QuickPickCard));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Play next'), findsOneWidget);
+      state.player.dispose();
+      await tester.pump();
+    },
+  );
+
+  testWidgets(
+    'press and hold a browse card opens the menu on a sideways '
+    'phone',
+    (tester) async {
+      tester.view.physicalSize = const Size(800, 600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(() => tester.view.resetPhysicalSize);
+      _asPhoneHost();
+      final state = await _boot();
+      await _pumpTile(
+        tester,
+        state,
+        BrowseCard(
+          item: const BrowseItem(
+            title: 'Some Album',
+            subtitle: 'Act',
+            browseId: 'MPREb_album',
+            thumbnails: [],
+          ),
+          onTap: () {},
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.longPress(find.byType(BrowseCard));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Play'), findsOneWidget);
+      expect(find.text('Open'), findsOneWidget);
+      state.player.dispose();
+      await tester.pump();
+    },
+  );
 
   testWidgets('press and hold a quick-pick tile opens the menu on a phone', (
     tester,

@@ -11,13 +11,15 @@ import 'dart:async';
 
 import 'package:desktop_webview_window/desktop_webview_window.dart';
 
-import '../../sys/log.dart';
+import 'package:nixietube/sys/log.dart';
 
-final _log = TaggedLog('pot');
+const _log = TaggedLog('pot');
 
 /// The page the BotGuard document lives on.
 const botGuardOriginUrl = 'https://www.youtube.com/robots.txt';
 
+/// Runs BotGuard's interpreter in a WebView held open on [botGuardOriginUrl],
+/// one script at a time.
 class DesktopBotGuardRuntime {
   Webview? _web;
   Future<Webview>? _opening;
@@ -28,8 +30,22 @@ class DesktopBotGuardRuntime {
   Future<String> evaluate(String script) {
     final run = _tail.then((_) => _evaluateNow(script));
     _tail = run.then((_) => '', onError: (_) => '');
+
     return run;
   }
+
+  /// Drops the document; the next evaluate opens a fresh one.
+  Future<void> reset() async {
+    final web = _web;
+    _web = null;
+    _opening = null;
+    try {
+      await web?.close();
+    } on Object catch (_) {}
+  }
+
+  /// Shuts the document down; the next evaluation opens a fresh one.
+  Future<void> close() => reset();
 
   Future<String> _evaluateNow(String script) async {
     final web = await _ensure();
@@ -47,6 +63,7 @@ class DesktopBotGuardRuntime {
       await reset();
       rethrow;
     }
+
     return result?.toString() ?? '';
   }
 
@@ -60,6 +77,7 @@ class DesktopBotGuardRuntime {
     try {
       final web = await future;
       _web = web;
+
       return web;
     } finally {
       if (identical(_opening, future)) _opening = null;
@@ -72,7 +90,6 @@ class DesktopBotGuardRuntime {
         windowWidth: 1,
         windowHeight: 1,
         openHidden: true,
-        title: '',
         titleBar: TitleBarOptions(
           showNavigation: false,
           showReload: false,
@@ -84,15 +101,16 @@ class DesktopBotGuardRuntime {
     try {
       await web.launch(botGuardOriginUrl);
       await _waitUntilLoaded(web);
-    } catch (_) {
+    } on Object catch (_) {
       // Close it: the window already exists, and a load that fails would
       // otherwise leave a hidden browser behind for every later attempt.
       try {
         await web.close();
-      } catch (_) {}
+      } on Object catch (_) {}
       rethrow;
     }
     _log.d('BotGuard document ready');
+
     return web;
   }
 
@@ -112,16 +130,4 @@ class DesktopBotGuardRuntime {
       web.navigationState.removeListener(listener);
     }
   }
-
-  /// Drops the document; the next evaluate opens a fresh one.
-  Future<void> reset() async {
-    final web = _web;
-    _web = null;
-    _opening = null;
-    try {
-      await web?.close();
-    } catch (_) {}
-  }
-
-  Future<void> close() => reset();
 }

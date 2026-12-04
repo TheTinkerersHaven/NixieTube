@@ -5,15 +5,11 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-
-import 'fakes.dart';
-
-import 'package:nixietube/core/artwork/artwork_store.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/innertube/stream_resolver.dart';
-import 'package:nixietube/core/player/player_controller.dart';
-import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
+
+import 'fakes.dart';
 
 class _EmptyTube extends InnerTube {
   @override
@@ -26,25 +22,13 @@ Future<AppState> _boot() async {
   addTearDown(() => dir.deleteSync(recursive: true));
   final tube = _EmptyTube();
   addTearDown(tube.close);
-  final player = PlayerController(
-    engine: FakeEngine(),
+  final state = await bootAppState(
     tube: tube,
     resolveStream: (id) async =>
         ResolvedStream(url: 'https://x/$id', bitrate: 1),
-    configDirPath: dir.path,
   );
-  addTearDown(player.dispose);
-  final art = ArtworkStore(cacheDirPath: '${dir.path}/art');
-  addTearDown(art.close);
-  final state = AppState(
-    tube: tube,
-    player: player,
-    art: art,
-    config: SysConfig(configPath: '${dir.path}/config.properties'),
-    openUrl: (_) async {},
-  );
-  addTearDown(state.dispose);
   addTearDown(() async => await state.deletePersistedSearchHistory());
+
   return state;
 }
 

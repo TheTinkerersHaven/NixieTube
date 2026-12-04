@@ -7,16 +7,76 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:nixietube/sys/discord_ipc.dart';
 
+/// Opcode the client answers a server PING with.
+const _pongOpcode = 4;
+
+/// How many polls of the socket a wait gets: the client's answer travels
+/// over a real unix socket, so it lands a turn or two later.
+const _pollAttempts = 20;
+
+/// The same budget doubled, for the reconnect that overlaps a teardown and
+/// so waits on both the old socket closing and the new handshake.
+const _overlapPollAttempts = 40;
+
 /// A minimal Discord IPC server: handshakes, acks activity updates,
 /// answers pings, and records every frame it is sent.
 class _FakeDiscordServer {
   _FakeDiscordServer._(this._server, this.path);
+
+  final String path;
+
+  /// Payloads of every FRAME the client sent (op 1).
+  final sent = <Map<String, dynamic>>[];
+
+  /// Opcodes the client sent, in order.
+  final opcodes = <int>[];
+
+  /// Sends a PING to the client as soon as it connects.
+  bool sendPingOnConnect = false;
+
+  /// Answers our CLOSE with an ERROR frame, which is what the live client
+  /// does — and what made a retiring session able to poison the next one.
+  bool replyToCloseWithError = false;
+
+  /// Handshake payloads the client sent, for asserting their shape.
+  final handshakes = <Map<String, dynamic>>[];
+
+  /// CLOSE payloads the client sent, for asserting how it tears down.
+  final closes = <String>[];
+
+  /// PONG payloads the client sent in answer to our pings.
+  final pongs = <String>[];
+
+  final ServerSocket _server;
+  Socket? _client;
+  final _reader = RpcFrameReader();
+  Completer<void>? _handshakeSeen;
+  Completer<void>? _activitySeen;
+  Completer<void>? _clearSeen;
+  Completer<void>? _closeSeen;
+
+  /// Completes once the client has closed the session.
+  Future<void> get closeSeen => (_closeSeen ??= Completer<void>()).future;
+
+  /// Completes once the client has pushed an activity.
+  Future<void> get activityPushed =>
+      (_activitySeen ??= Completer<void>()).future;
+
+  /// Completes once the client has sent its handshake frame, so the test
+  /// can answer it.
+  Future<void> get handshakeAnswered =>
+      (_handshakeSeen ??= Completer<void>()).future;
+
+  /// Completes once the client has cleared the presence.
+  Future<void> get activityCleared => (_clearSeen ??= Completer<void>()).future;
+
+  /// Frames the client sent, as opcodes, so CLOSE can be asserted.
+  List<int> get clientOpcodes => List.of(opcodes);
 
   static Future<_FakeDiscordServer> start() async {
     final dir = Directory.systemTemp.createTempSync('nt-discord-ipc');
@@ -35,97 +95,12 @@ class _FakeDiscordServer {
         server.listen(fake._onConnection);
         started.complete(fake);
       },
-      (Object error, StackTrace stack) {
+      (error, stack) {
         if (!started.isCompleted) started.completeError(error, stack);
       },
     );
+
     return started.future;
-  }
-
-  final ServerSocket _server;
-  final String path;
-
-  /// Payloads of every FRAME the client sent (op 1).
-  final sent = <Map<String, dynamic>>[];
-
-  /// Opcodes the client sent, in order.
-  final opcodes = <int>[];
-
-  /// Sends a PING to the client as soon as it connects.
-  bool sendPingOnConnect = false;
-
-  /// Answers our CLOSE with an ERROR frame, which is what the live client
-  /// does — and what made a retiring session able to poison the next one.
-  bool replyToCloseWithError = false;
-
-  Socket? _client;
-  final _reader = RpcFrameReader();
-  Completer<void>? _handshakeSeen;
-  Completer<void>? _activitySeen;
-  Completer<void>? _clearSeen;
-  Completer<void>? _closeSeen;
-
-  /// Completes once the client has closed the session.
-  Future<void> get closeSeen => (_closeSeen ??= Completer<void>()).future;
-
-  /// Handshake payloads the client sent, for asserting their shape.
-  final handshakes = <Map<String, dynamic>>[];
-
-  /// CLOSE payloads the client sent, for asserting how it tears down.
-  final closes = <String>[];
-
-  /// PONG payloads the client sent in answer to our pings.
-  final pongs = <String>[];
-
-  /// Completes once the client has pushed an activity.
-  Future<void> get activityPushed =>
-      (_activitySeen ??= Completer<void>()).future;
-
-  /// Completes once the client has sent its handshake frame, so the test
-  /// can answer it.
-  Future<void> get handshakeAnswered =>
-      (_handshakeSeen ??= Completer<void>()).future;
-
-  /// Completes once the client has cleared the presence.
-  Future<void> get activityCleared => (_clearSeen ??= Completer<void>()).future;
-
-  void _onConnection(Socket socket) {
-    _client = socket;
-    socket.listen(_onData, onError: (Object _) {});
-    if (sendPingOnConnect) {
-      // A bare payload: the client must answer PONG with it verbatim.
-      socket.add(encodeRpcFrame(3, '"ping-nonce"'));
-    }
-  }
-
-  void _onData(List<int> chunk) {
-    for (final frame in _reader.add(chunk)) {
-      opcodes.add(frame.opcode);
-      if (frame.opcode == 4) {
-        pongs.add(frame.payload);
-        continue;
-      }
-      if (frame.opcode == 0) {
-        handshakes.add(jsonDecode(frame.payload) as Map<String, dynamic>);
-        if (!(_handshakeSeen?.isCompleted ?? true)) _handshakeSeen!.complete();
-        continue;
-      }
-      if (frame.opcode == 2) {
-        closes.add(frame.payload);
-        if (!(_closeSeen?.isCompleted ?? true)) _closeSeen!.complete();
-        if (replyToCloseWithError) _replyToCloseWithError();
-        continue;
-      }
-      if (frame.opcode != 1) continue;
-      final json = jsonDecode(frame.payload) as Map<String, dynamic>;
-      if (json['cmd'] != 'SET_ACTIVITY') continue;
-      sent.add(json);
-      if ((json['args'] as Map)['activity'] != null) {
-        if (!(_activitySeen?.isCompleted ?? true)) _activitySeen!.complete();
-      } else {
-        if (!(_clearSeen?.isCompleted ?? true)) _clearSeen!.complete();
-      }
-    }
   }
 
   /// Answers the handshake with READY.
@@ -163,6 +138,75 @@ class _FakeDiscordServer {
     );
   }
 
+  /// Rejects the session the way live Discord rejects a bad application
+  /// id: opcode 2 (CLOSE) with a code and a message, not a FRAME/ERROR
+  /// dispatch.
+  void rejectWithClose({
+    int code = 4000,
+    String message = 'Invalid Client ID',
+  }) {
+    _client?.add(
+      encodeRpcFrame(2, jsonEncode({'code': code, 'message': message})),
+    );
+  }
+
+  /// Closes the connection without a CLOSE frame (Discord restarting).
+  void dropConnection() => _client?.destroy();
+
+  Future<void> dispose() async {
+    try {
+      await _client?.close();
+    } on Object catch (_) {}
+    await _server.close();
+    try {
+      final dir = Directory(path).parent;
+      if (dir.existsSync()) dir.deleteSync(recursive: true);
+    } on Object catch (_) {}
+  }
+
+  void _onConnection(Socket socket) {
+    _client = socket;
+    socket.listen(_onData, onError: (Object _) {});
+    if (sendPingOnConnect) {
+      // A bare payload: the client must answer PONG with it verbatim.
+      socket.add(encodeRpcFrame(3, '"ping-nonce"'));
+    }
+  }
+
+  void _onData(List<int> chunk) {
+    for (final frame in _reader.add(chunk)) {
+      opcodes.add(frame.opcode);
+      if (frame.opcode == _pongOpcode) {
+        pongs.add(frame.payload);
+        continue;
+      }
+      if (frame.opcode == 0) {
+        handshakes.add(jsonDecode(frame.payload) as Map<String, dynamic>);
+        final handshake = _handshakeSeen;
+        if (handshake != null && !handshake.isCompleted) handshake.complete();
+        continue;
+      }
+      if (frame.opcode == 2) {
+        closes.add(frame.payload);
+        final close = _closeSeen;
+        if (close != null && !close.isCompleted) close.complete();
+        if (replyToCloseWithError) _replyToCloseWithError();
+        continue;
+      }
+      if (frame.opcode != 1) continue;
+      final json = jsonDecode(frame.payload) as Map<String, dynamic>;
+      if (json['cmd'] != 'SET_ACTIVITY') continue;
+      sent.add(json);
+      if ((json['args'] as Map)['activity'] != null) {
+        final activity = _activitySeen;
+        if (activity != null && !activity.isCompleted) activity.complete();
+      } else {
+        final clear = _clearSeen;
+        if (clear != null && !clear.isCompleted) clear.complete();
+      }
+    }
+  }
+
   /// The exact frame the live Discord sends back to a nonce-less
   /// `{"cmd":"CLOSE"}` frame, verbatim.
   void _replyToCloseWithError() {
@@ -178,38 +222,10 @@ class _FakeDiscordServer {
           }),
         ),
       );
-    } catch (_) {
+    } on Object catch (_) {
       // The peer already hung up; nothing to reply to.
     }
   }
-
-  /// Closes the connection without a CLOSE frame (Discord restarting).
-  void dropConnection() => _client?.destroy();
-
-  /// Frames the client sent, as opcodes, so CLOSE can be asserted.
-  List<int> get clientOpcodes => List.of(opcodes);
-
-  Future<void> dispose() async {
-    try {
-      await _client?.close();
-    } catch (_) {}
-    await _server.close();
-    try {
-      final dir = Directory(path).parent;
-      if (dir.existsSync()) dir.deleteSync(recursive: true);
-    } catch (_) {}
-  }
-}
-
-/// Reads one frame back off a raw socket (for the PONG assertion).
-({int opcode, String payload}) readOneFrame(List<int> chunk) {
-  final view = ByteData.view(Uint8List.fromList(chunk).buffer);
-  final opcode = view.getUint32(0, Endian.little);
-  final len = view.getUint32(4, Endian.little);
-  return (
-    opcode: opcode,
-    payload: utf8.decode(chunk.sublist(8, 8 + len), allowMalformed: true),
-  );
 }
 
 void main() {
@@ -240,8 +256,8 @@ void main() {
       DiscordActivity(
         details: 'Song Title',
         state: 'Some Artist',
-        timestamps: DiscordTimestamps(start: 10, end: 210),
-        assets: DiscordAssets(largeText: 'Some Album'),
+        timestamps: const DiscordTimestamps(start: 10, end: 210),
+        assets: const DiscordAssets(largeText: 'Some Album'),
         buttons: [
           DiscordButton(
             label: 'Listen on YouTube Music',
@@ -292,7 +308,7 @@ void main() {
     server.answerHandshake();
     await connecting;
 
-    for (var i = 0; i < 20 && server.pongs.isEmpty; i++) {
+    for (var i = 0; i < _pollAttempts && server.pongs.isEmpty; i++) {
       await Future<void>.delayed(const Duration(milliseconds: 25));
     }
     expect(server.pongs, ['"ping-nonce"']);
@@ -300,12 +316,12 @@ void main() {
     await client.disconnect();
   });
 
-  test('a rejected handshake surfaces Discord\'s reason', () async {
+  test("a rejected handshake surfaces Discord's reason", () async {
     final client = DiscordIpcClient(socketPaths: [server.path]);
     await client.initialize('999');
     final connecting = client.connect();
     await server.handshakeAnswered;
-    server.rejectHandshake(message: 'Invalid Client ID');
+    server.rejectHandshake();
     await expectLater(
       connecting,
       throwsA(
@@ -328,12 +344,7 @@ void main() {
     await client.initialize('999');
     final connecting = client.connect();
     await server.handshakeAnswered;
-    server._client!.add(
-      encodeRpcFrame(
-        2,
-        jsonEncode({'code': 4000, 'message': 'Invalid Client ID'}),
-      ),
-    );
+    server.rejectWithClose();
     await expectLater(
       connecting,
       throwsA(
@@ -371,7 +382,7 @@ void main() {
 
     // A second connect opens a fresh socket and handshakes again.
     final second = client.connect();
-    for (var i = 0; i < 20 && server.handshakes.length < 2; i++) {
+    for (var i = 0; i < _pollAttempts && server.handshakes.length < 2; i++) {
       await Future<void>.delayed(const Duration(milliseconds: 25));
     }
     expect(server.handshakes, hasLength(2), reason: 're-handshakes');
@@ -403,7 +414,11 @@ void main() {
       // is when a shared reader and completer would cross over.
       unawaited(client.disconnect());
       final second = client.connect();
-      for (var i = 0; i < 40 && server.handshakes.length < 2; i++) {
+      for (
+        var i = 0;
+        i < _overlapPollAttempts && server.handshakes.length < 2;
+        i++
+      ) {
         await Future<void>.delayed(const Duration(milliseconds: 25));
       }
       expect(server.handshakes, hasLength(2), reason: 're-handshakes');

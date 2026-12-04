@@ -6,14 +6,15 @@
 
 import 'dart:math' show log;
 
-import '../models/models.dart';
-import 'json.dart';
-import 'metadata.dart' show canonical;
-import 'track_merge.dart';
+import 'package:nixietube/core/innertube/json.dart';
+import 'package:nixietube/core/innertube/metadata.dart' show canonical;
+import 'package:nixietube/core/innertube/track_merge.dart';
+import 'package:nixietube/core/models/models.dart';
 
 /// Lowercases, maps every non-alphanumeric run to a space, trims.
 String canonicalMetadata(String value) => canonical(value);
 
+/// The node as an int, or null when the JSON held anything else.
 int? intOrNull(dynamic node) => node is int ? node : null;
 
 /// "m:ss" (or "h:mm:ss") to seconds; 0 when unparseable.
@@ -29,6 +30,7 @@ int toDurationSec(String s) {
   for (final p in parts) {
     acc = acc * 60 + p;
   }
+
   return acc;
 }
 
@@ -51,9 +53,11 @@ int parseRowDuration(dynamic li) {
     for (final run in runs) {
       final value = str(nav(run, const ['text']));
       if (value == null || !_durationRe.hasMatch(value)) continue;
+
       return toDurationSec(value);
     }
   }
+
   return 0;
 }
 
@@ -72,6 +76,7 @@ List<Thumbnail> parseThumbnailList(dynamic arr) {
       ),
     );
   }
+
   return out;
 }
 
@@ -94,6 +99,7 @@ List<Thumbnail> parseThumbnails(dynamic node) {
       if (seen.add(t.url)) out.add(t);
     }
   }
+
   return out;
 }
 
@@ -159,6 +165,7 @@ RatingStatus parseLikeRating(dynamic item) {
   if (sawDislike) return RatingStatus.dislike;
   if (sawIndifferent) return RatingStatus.indifferent;
   if (plainStatus != null) return plainStatus;
+
   return RatingStatus.unknown;
 }
 
@@ -166,8 +173,8 @@ final _durationRe = RegExp(r'\d{1,3}:\d{2}(:\d{2})?');
 
 final _viewsRe = RegExp(
   r'\d[\d.,\s]*(mila|mln|k|m|b)?\s*(views|riproduzioni|'
-  r'visualizzazioni|vues|vistas|aufrufe|weergaven|reproducciones|visualiza|'
-  r'visualizações|streams?|plays|再生|조회수|просмотров)',
+  'visualizzazioni|vues|vistas|aufrufe|weergaven|reproducciones|visualiza|'
+  'visualizações|streams?|plays|再生|조회수|просмотров)',
   caseSensitive: false,
 );
 
@@ -196,6 +203,10 @@ final _creditStripRe = RegExp(
   caseSensitive: false,
 );
 
+/// Characters a year is written in: what tells a bare year in a byline
+/// apart from any other number.
+const _yearLength = 4;
+
 /// True when a byline run is metadata, not a credit: bare joiners
 /// ("and", "feat"), type labels ("official", "lyric video"), years,
 /// durations and count strings ("1.2M views"). Byline runs mix real
@@ -222,8 +233,11 @@ bool isBylineNoise(String value) {
     return true;
   }
   if (_typeLabels.any((t) => canonicalMetadata(t) == v)) return true;
-  if (RegExp(r'(19|20)\d{2}').hasMatch(v) && v.length == 4) return true;
+  if (RegExp(r'(19|20)\d{2}').hasMatch(v) && v.length == _yearLength) {
+    return true;
+  }
   if (RegExp(r'^\d{1,3}:\d{2}(:\d{2})?$').hasMatch(v)) return true;
+
   return RegExp(
     r'\b(views|plays|likes|subscribers|followers|listeners|streams)\b',
     caseSensitive: false,
@@ -245,6 +259,7 @@ bool isCreditConjunction(String value) {
     'pres',
     'presents',
   };
+
   return joins.contains(canonicalMetadata(value));
 }
 
@@ -269,6 +284,7 @@ ArtistRef? channelRefFromRuns(List<dynamic> runLists) {
       }
     }
   }
+
   return null;
 }
 
@@ -283,9 +299,11 @@ ArtistRef? plainRefFromRuns(List<dynamic> runLists) {
       if (text.contains('•') || text.contains('·')) continue;
       if ('0123456789'.contains(text[0])) continue;
       if (isBylineNoise(text)) continue;
+
       return ArtistRef(text);
     }
   }
+
   return null;
 }
 
@@ -301,7 +319,7 @@ String detectReleaseYear(String text) =>
 ReleaseKind? detectReleaseKind(String text) {
   final tokens = text
       .toLowerCase()
-      .replaceAll(RegExp(r'[^a-z0-9]+'), ' ')
+      .replaceAll(RegExp('[^a-z0-9]+'), ' ')
       .split(' ')
       .where((t) => t.isNotEmpty)
       .toSet();
@@ -310,6 +328,7 @@ ReleaseKind? detectReleaseKind(String text) {
   if (tokens.contains('compilation')) return ReleaseKind.compilation;
   if (tokens.contains('mixed')) return ReleaseKind.mixed;
   if (tokens.contains('album')) return ReleaseKind.album;
+
   return null;
 }
 
@@ -324,6 +343,7 @@ String? firstVideoId(dynamic runs) {
     );
     if (id != null) return id;
   }
+
   return null;
 }
 
@@ -338,7 +358,7 @@ String? firstVideoId(dynamic runs) {
 Track? trackFromRow({
   required String? videoId,
   required String title,
-  required List<List> creditColumns,
+  required List<List<dynamic>> creditColumns,
   List<Thumbnail> thumbnails = const [],
   String? playlistId,
   String? views,
@@ -361,6 +381,7 @@ Track? trackFromRow({
     firstAlbumWins: firstAlbumWins,
   );
   final artists = _distinctArtists(credits.artists);
+
   return Track(
     videoId: videoId,
     title: title,
@@ -384,6 +405,7 @@ Track? parseListItem(dynamic li) {
   final titleRuns = cols[0];
   final identity = _listItemIdentity(li, titleRuns);
   if (identity == null) return null;
+
   return trackFromRow(
     videoId: identity.videoId,
     title: runsText(titleRuns),
@@ -396,10 +418,10 @@ Track? parseListItem(dynamic li) {
 }
 
 /// The text runs of every flex column of a list row.
-List<List> _listItemColumns(dynamic li) {
+List<List<dynamic>> _listItemColumns(dynamic li) {
   final flex = nav(li, const ['flexColumns']);
   if (flex is! List) return const [];
-  final cols = <List>[];
+  final cols = <List<dynamic>>[];
   for (final col in flex) {
     final runs = nav(col, const [
       'musicResponsiveListItemFlexColumnRenderer',
@@ -408,6 +430,7 @@ List<List> _listItemColumns(dynamic li) {
     ]);
     if (runs is List) cols.add(runs);
   }
+
   return cols;
 }
 
@@ -427,13 +450,14 @@ void _surfaceArtists(Map<String, List<ShelfItem>> out, List<ShelfItem> items) {
 /// The video id of a list row, and the playlist it belongs to.
 ({String videoId, String? playlistId})? _listItemIdentity(
   dynamic li,
-  List titleRuns,
+  List<dynamic> titleRuns,
 ) {
   final fromTitle = firstVideoId(titleRuns);
   if (fromTitle != null) return (videoId: fromTitle, playlistId: null);
   final watch = nav(li, const ['navigationEndpoint', 'watchEndpoint']);
   final videoId = str(nav(watch, const ['videoId']));
   if (videoId == null) return null;
+
   return (videoId: videoId, playlistId: str(nav(watch, const ['playlistId'])));
 }
 
@@ -452,7 +476,7 @@ class _CreditRun {
 /// embedded inside a run. List rows already use separate bullet runs;
 /// two-row subtitles often pack "Artist • Album" into one run. Linked
 /// runs (a browse id) stay whole, since the link applies to the run.
-List<_CreditRun> _creditRuns(List<List> columns) {
+List<_CreditRun> _creditRuns(List<List<dynamic>> columns) {
   final out = <_CreditRun>[];
   for (final col in columns) {
     for (final run in col) {
@@ -477,6 +501,7 @@ List<_CreditRun> _creditRuns(List<List> columns) {
       }
     }
   }
+
   return out;
 }
 
@@ -488,7 +513,7 @@ List<_CreditRun> _creditRuns(List<List> columns) {
 /// album instead of the last.
 ({List<ArtistRef> artists, AlbumRef? album, int duration, String views})
 _readRowCredits(
-  List<List> columns,
+  List<List<dynamic>> columns,
   String title, {
   bool detectViews = true,
   bool detectDuration = true,
@@ -573,6 +598,7 @@ _readRowCredits(
       }
     }
   }
+
   return (artists: artists, album: album, duration: duration, views: views);
 }
 
@@ -590,12 +616,13 @@ _readRowCredits(
     }
     final browseId = run.browseId;
     if (browseId != null && browseId.startsWith('UC')) {
-      hasArtist[hasArtist.length - 1] = true;
+      hasArtist.last = true;
     }
     if (browseId != null && browseId.startsWith('MPRE')) {
-      hasRelease[hasRelease.length - 1] = true;
+      hasRelease.last = true;
     }
   }
+
   return (hasArtist: hasArtist, hasRelease: hasRelease);
 }
 
@@ -610,6 +637,7 @@ bool _isArtistCredit(
       segments.hasArtist[segmentIdx] &&
       !(segmentIdx < segments.hasRelease.length &&
           segments.hasRelease[segmentIdx]);
+
   return inArtistZone &&
       credit.isNotEmpty &&
       !isBylineNoise(credit) &&
@@ -623,6 +651,7 @@ List<ArtistRef> _distinctArtists(List<ArtistRef> artists) {
   for (final artist in artists) {
     if (seen.add(artist.name)) distinct.add(artist);
   }
+
   return distinct;
 }
 
@@ -632,6 +661,7 @@ String? _firstChannelId(List<ArtistRef> artists) {
     final browseId = artist.browseId;
     if (browseId != null && browseId.startsWith('UC')) return browseId;
   }
+
   return null;
 }
 
@@ -650,6 +680,7 @@ bool parseExplicit(dynamic node) {
     );
     if (iconType == 'MUSIC_EXPLICIT_BADGE') return true;
   }
+
   return false;
 }
 
@@ -672,6 +703,7 @@ Track? parsePanelVideo(dynamic item) {
       str(nav(item, const ['lengthText', 'simpleText'])) ?? '',
     );
   }
+
   return trackFromRow(
     videoId: videoId,
     title: title,
@@ -711,6 +743,7 @@ Shelf? parseShelf(dynamic el) {
       }
     }
     if (items.isEmpty) return null;
+
     return Shelf(title, items, continuation: _shelfContinuation(el, carousel));
   }
   final musicShelf = el['musicShelfRenderer'];
@@ -728,12 +761,14 @@ Shelf? parseShelf(dynamic el) {
     }
     if (items.isEmpty) return null;
     if (title.isEmpty) title = 'Songs';
+
     return Shelf(
       title,
       items,
       continuation: _shelfContinuation(el, musicShelf),
     );
   }
+
   return null;
 }
 
@@ -770,6 +805,7 @@ String? _shelfContinuation(dynamic el, dynamic renderer) {
         if (next?.isNotEmpty == true) return next;
       }
     }
+
     return null;
   }
 
@@ -788,6 +824,7 @@ String? _shelfContinuation(dynamic el, dynamic renderer) {
       if (ct != null) return ct;
     }
   }
+
   return null;
 }
 
@@ -804,6 +841,7 @@ List<String> parseHomeMoods(dynamic res) {
     if (title.isEmpty || !seen.add(title.toLowerCase())) continue;
     out.add(title);
   }
+
   return out;
 }
 
@@ -827,6 +865,7 @@ Set<String> shelfArtistKeys({
       if (n.isNotEmpty) out.add(n);
     }
   }
+
   return out;
 }
 
@@ -850,6 +889,7 @@ List<Shelf> rankShelvesByProfile(
       final n = canonicalMetadata(a.name);
       if (n.isNotEmpty && artistKeys.contains(n)) return true;
     }
+
     return false;
   }
 
@@ -861,6 +901,7 @@ List<Shelf> rankShelvesByProfile(
       if (artistHit(t)) s += 2;
       final pid = t.playlistId ?? '';
       if (pid.startsWith('RDEM') || pid.startsWith('RDCLAK')) s += 2;
+
       return s;
     }
     if (item is BrowseItem) {
@@ -869,6 +910,7 @@ List<Shelf> rankShelvesByProfile(
         return 3;
       }
     }
+
     return 0;
   }
 
@@ -878,8 +920,10 @@ List<Shelf> rankShelvesByProfile(
   ];
   indexed.sort((a, b) {
     final byScore = b.score.compareTo(a.score);
+
     return byScore != 0 ? byScore : a.index.compareTo(b.index);
   });
+
   return [for (final e in indexed) shelves[e.index]];
 }
 
@@ -899,6 +943,7 @@ List<Track> mergeLocalRecents(
     ...server,
   ];
   final seen = <String>{};
+
   return [
     for (final t in out)
       if (seen.add(t.videoId)) t,
@@ -960,6 +1005,7 @@ ShelfItem? parseShelfItem(dynamic el) {
         browseParams: str(nav(endpoint, const ['params'])),
       );
     }
+
     return null;
   }
   final li = el['musicResponsiveListItemRenderer'];
@@ -967,6 +1013,7 @@ ShelfItem? parseShelfItem(dynamic el) {
     final t = parseListItem(li);
     if (t != null) return ShelfItem.song(t);
   }
+
   return null;
 }
 
@@ -976,6 +1023,7 @@ dynamic _browseEndpointFromRuns(dynamic runs) {
     final ep = nav(run, const ['navigationEndpoint', 'browseEndpoint']);
     if (ep != null) return ep;
   }
+
   return null;
 }
 
@@ -986,6 +1034,7 @@ dynamic _albumEndpointFromRuns(dynamic runs) {
     final id = str(nav(ep, const ['browseId']));
     if (id != null && id.startsWith('MPRE')) return ep;
   }
+
   return null;
 }
 
@@ -997,6 +1046,7 @@ String? _browseParamsFromRuns(dynamic runs) =>
 
 String? _artistBrowseId(dynamic runs) {
   final id = _browseIdFromRuns(runs);
+
   return (id != null && id.startsWith('UC')) ? id : null;
 }
 
@@ -1094,6 +1144,7 @@ BrowseItem? parseBrowseItem(dynamic li) {
   }
   if (browseId == null) return null;
   final subtitle = cols.skip(1).map(runsText).join(' ');
+
   return BrowseItem(
     title: title,
     subtitle: subtitle,
@@ -1171,6 +1222,7 @@ void parseSearchShelf(
                 item.track.copyWith(artists: [ArtistRef(title)]),
               );
             }
+
             return item;
           }).toList()
         : rawItems;
@@ -1209,9 +1261,9 @@ void parseSearchShelf(
 /// Splits text runs into segments at the " • " separator runs — the
 /// same splitBySeparator Metrolist/InnerTune apply to card subtitles,
 /// which read "Song • Artist • Album • 3:45".
-List<List> splitRunsBySeparator(dynamic runs) {
+List<List<dynamic>> splitRunsBySeparator(dynamic runs) {
   if (runs is! List) return const [];
-  final segments = <List>[];
+  final segments = <List<dynamic>>[];
   var current = <dynamic>[];
   for (final run in runs) {
     final text = run is Map ? str(run['text']) : null;
@@ -1223,6 +1275,7 @@ List<List> splitRunsBySeparator(dynamic runs) {
     }
   }
   segments.add(current);
+
   return segments;
 }
 
@@ -1301,6 +1354,7 @@ ShelfItem? parseSearchCardShelf(dynamic card) {
         }
       }
     }
+
     return ShelfItem.song(
       Track(
         videoId: videoId,
@@ -1316,6 +1370,7 @@ ShelfItem? parseSearchCardShelf(dynamic card) {
   // Browse card: artist, album or playlist, decided by the browse id.
   final browseId = str(nav(onTap, const ['browseEndpoint', 'browseId']));
   if (browseId == null || browseId.isEmpty) return null;
+
   return ShelfItem.browse(
     title: title,
     subtitle: typeLabel.isNotEmpty
@@ -1328,7 +1383,7 @@ ShelfItem? parseSearchCardShelf(dynamic card) {
   );
 }
 
-/// Ranks song search results against the raw [query], best match first.
+/// Ranks song search results against the raw `query`, best match first.
 ///
 /// YouTube answers "title + artist" queries (e.g. "kid again ivycomb")
 /// with the right recording buried among partial title matches, so a
@@ -1345,6 +1400,21 @@ ShelfItem? parseSearchCardShelf(dynamic card) {
 /// Exact full-query title matches still outscore everything; ties keep
 /// YouTube's order (stable sort), so plain single-word queries behave
 /// exactly as before.
+/// Multipliers behind the abbreviated view counts YouTube writes: "1.2M"
+/// is 1.2 times [_viewsMillions]. Doubles, like the parsed count they
+/// scale, so the product stays exact enough to round.
+const double _viewsMillions = 1e6;
+const double _viewsBillions = 1e9;
+
+/// Base of the logarithm the bonus is measured on; each decade of views is
+/// then worth [_viewsPointsPerDecade] points.
+const _viewsLogBase = 10;
+const _viewsPointsPerDecade = 10;
+
+/// Ceiling of the bonus: about a billion views, past which every recording
+/// is equally canonical as far as a search result is concerned.
+const _maxViewsBonus = 90;
+
 /// Log-scaled popularity bonus from a YouTube view-count string such as
 /// "1,234,567 views", "1.2M views", "1.2B views". Returns 0 when the
 /// count is missing or unparseable, so unknown popularity never outranks
@@ -1355,31 +1425,44 @@ int _viewsBonus(String views) {
   if (views.isEmpty) return 0;
   final m = RegExp(r'([\d.,]+)\s*([KMBkmb]?)').firstMatch(views.trim());
   if (m == null) return 0;
-  final suffix = m.group(2)!.toUpperCase();
-  final raw = m.group(1)!;
+  final suffix = (m.group(2) ?? '').toUpperCase();
+  final raw = m.group(1) ?? '';
   // YouTube writes view counts with the viewer's grouping separator, so
   // German shows "1.234.567" and English "1,234,567". An abbreviated
   // count is the only case with a fractional part ("4.5K", "4,5 M"),
   // which is what makes the reading unambiguous.
   final numStr = suffix.isEmpty
-      ? raw.replaceAll(RegExp(r'[.,]'), '')
+      ? raw.replaceAll(RegExp('[.,]'), '')
       : raw.replaceAll(',', '.');
   final value = double.tryParse(numStr);
   if (value == null || value <= 0) return 0;
   final mult = switch (suffix) {
     'K' => 1e3,
-    'M' => 1e6,
-    'B' => 1e9,
+    'M' => _viewsMillions,
+    'B' => _viewsBillions,
     _ => 1.0,
   };
   final total = value * mult;
   // log10 of 1B = 9; scale to ~0..90 so a 1B-view original beats a
   // 10k-view cover (~40) by ~50 points, within the tie-break range.
-  final logValue = (total <= 0) ? 0.0 : (log(total) / log(10));
-  final scaled = (logValue * 10).round();
-  return scaled.clamp(0, 90);
+  final logValue = (total <= 0) ? 0.0 : (log(total) / log(_viewsLogBase));
+  final scaled = (logValue * _viewsPointsPerDecade).round();
+
+  return scaled.clamp(0, _maxViewsBonus);
 }
 
+/// Search ranking weights: a whole-query title match outranks a title
+/// found inside the query, which outranks a per-word overlap, and an
+/// artist credit on the row is worth more when that artist is the one the
+/// top result named.
+const _exactTitlePoints = 400;
+const _titlePhrasePoints = 200;
+const _artistOverlapPoints = 50;
+const _dominantArtistPoints = 25;
+
+/// Orders a search's song results by how well each matches `query`: word hits
+/// in the title and the artists, an exact title, a dominant artist, then the
+/// view count. Ties keep the order YouTube sent.
 List<SongItem> rankSearchSongs(
   Iterable<SongItem> songs,
   String query, {
@@ -1392,9 +1475,11 @@ List<SongItem> rankSearchSongs(
 
   bool isDominant(SongItem s) => s.track.artists.any((artist) {
     final key = canonicalMetadata(artist.name);
-    return (artist.browseId != null &&
-            artist.browseId!.isNotEmpty &&
-            dominantIds.contains(artist.browseId)) ||
+    final browseId = artist.browseId;
+
+    return (browseId != null &&
+            browseId.isNotEmpty &&
+            dominantIds.contains(browseId)) ||
         (key.isNotEmpty && dominantNames.contains(key));
   });
 
@@ -1412,17 +1497,17 @@ List<SongItem> rankSearchSongs(
     final titleHits = titleTokens.where(queryTokens.contains).length;
     final artistHits = artistTokens.where(queryTokens.contains).length;
     var points = titleHits + artistHits;
-    if (titleCanon == queryCanon) points += 400;
-    if (queryCanon.contains(titleCanon)) points += 200;
+    if (titleCanon == queryCanon) points += _exactTitlePoints;
+    if (queryCanon.contains(titleCanon)) points += _titlePhrasePoints;
     if (titleTokens.every(queryTokens.contains)) points += 100;
-    if (artistHits > 0) points += 50;
-    if (isDominant(s)) points += 25;
+    if (artistHits > 0) points += _artistOverlapPoints;
+    if (isDominant(s)) points += _dominantArtistPoints;
+
     // Popularity: YouTube's view count is the only signal we have for
     // "which recording of this title is the canonical one" (e.g.
     // "Godzilla" → Eminem). Add a log-scaled bonus so a 1B-view
     // original outranks a 10k-view cover when text match is equal.
-    points += _viewsBonus(s.track.views);
-    return points;
+    return points + _viewsBonus(s.track.views);
   }
 
   final ranked = songs.toList();
@@ -1432,8 +1517,16 @@ List<SongItem> rankSearchSongs(
   ranked.sort((a, b) {
     final byScore = score(b).compareTo(score(a));
     if (byScore != 0) return byScore;
-    return sourceIndex[a]!.compareTo(sourceIndex[b]!);
+
+    final ai = sourceIndex[a];
+    final bi = sourceIndex[b];
+    if (ai == null || bi == null) {
+      throw StateError('song missing from the sort order');
+    }
+
+    return ai.compareTo(bi);
   });
+
   return ranked;
 }
 
@@ -1509,6 +1602,7 @@ AlbumDetail? buildAlbum(dynamic res, String browseId) {
       tracks.add(track);
     }
   }
+
   return AlbumDetail(
     title: albumTitle,
     subtitle: subtitle,
@@ -1545,6 +1639,7 @@ List<BrowseItem> _carouselItems(dynamic shelf) {
       ),
     );
   }
+
   return out;
 }
 
@@ -1584,15 +1679,19 @@ List<BrowseItem> _carouselDestination(
   if (items.any((item) => item.browseId.startsWith('VL'))) {
     return relatedPlaylists;
   }
+
   return albums;
 }
 
 /// The browse items of a list, without repeated ids.
 List<BrowseItem> _distinctById(List<BrowseItem> items) {
   final seen = <String>{};
+
   return items.where((item) => seen.add(item.browseId)).toList();
 }
 
+/// The artist page parsed out of a browse response: header, top songs and
+/// shelves. Null when the response carries no artist header.
 ArtistDetail? buildArtist(dynamic res) {
   final header =
       findFirst(res, 'musicImmersiveHeaderRenderer') ??
@@ -1613,7 +1712,7 @@ ArtistDetail? buildArtist(dynamic res) {
   // "songs"/"tracks" appears), but fall back to the first shelf whose
   // contents actually parse as tracks — the title match alone misses
   // localized pages ("Canciones principales", "Top-Titel", ...).
-  Map? topShelf;
+  Map<dynamic, dynamic>? topShelf;
   for (final s in findAll(res, 'musicShelfRenderer')) {
     if (s is! Map) continue;
     final title = runsText(nav(s, const ['title', 'runs'])).toLowerCase();
@@ -1629,7 +1728,7 @@ ArtistDetail? buildArtist(dynamic res) {
   final topSongs = <Track>[];
   // If the titled shelf yielded nothing parseable, try every shelf and
   // keep the first one that produces tracks.
-  List<Map> shelvesToTry = [];
+  final List<Map<dynamic, dynamic>> shelvesToTry = [];
   if (topShelf is Map) shelvesToTry.add(topShelf);
   for (final s in findAll(res, 'musicShelfRenderer')) {
     if (s is Map && s != topShelf) shelvesToTry.add(s);
@@ -1719,6 +1818,7 @@ ArtistDetail? buildArtist(dynamic res) {
       findFirst(res, 'musicDetailHeaderRenderer') ??
       findFirst(res, 'musicHeaderRenderer') ??
       editable;
+
   return (header: header, editable: editable);
 }
 
@@ -1731,6 +1831,7 @@ ArtistRef? _headerArtist(dynamic header) {
     nav(header, const ['straplineTextTwo', 'runs']),
     nav(header, const ['secondSubtitle', 'runs']),
   ];
+
   return channelRefFromRuns(runs) ?? plainRefFromRuns(runs);
 }
 
@@ -1796,6 +1897,7 @@ PlaylistDetail? buildPlaylist(dynamic res) {
     thumbnails = tracks.first.thumbnails;
   }
   final author = header is Map ? _headerArtist(header) : null;
+
   return PlaylistDetail(
     title: title,
     subtitle: subtitle,
@@ -1840,6 +1942,7 @@ List<Thumbnail> playlistArtworkThumbs(dynamic res) {
       }
     }
   }
+
   return thumbs;
 }
 
@@ -1867,12 +1970,17 @@ List<Track> panelsOf(dynamic res) {
     final t = parsePanelVideo(nav(p, const ['playlistPanelVideoRenderer']));
     if (t != null) out.add(t);
   }
+
   return out;
 }
 
 /// Visits every `musicResponsiveListItemRenderer` in [res], depth-first
 /// in document order, stopping after [maxItems] rows.
-void _walkListItems(dynamic res, int maxItems, void Function(Map item) visit) {
+void _walkListItems(
+  dynamic res,
+  int maxItems,
+  void Function(Map<dynamic, dynamic> item) visit,
+) {
   var total = 0;
   void walk(dynamic node) {
     if (node == null || total >= maxItems) return;
@@ -1881,6 +1989,7 @@ void _walkListItems(dynamic res, int maxItems, void Function(Map item) visit) {
         walk(e);
         if (total >= maxItems) return;
       }
+
       return;
     }
     if (node is! Map) return;
@@ -1888,6 +1997,7 @@ void _walkListItems(dynamic res, int maxItems, void Function(Map item) visit) {
     if (item is Map) {
       total++;
       visit(item);
+
       return;
     }
     for (final v in node.values) {
@@ -1912,6 +2022,7 @@ List<Track> parseHistoryTracks(dynamic res, {int maxItems = 500}) {
     final duration = parseRowDuration(item);
     tracks.add(duration > 0 ? t.copyWith(durationSec: duration) : t);
   });
+
   return tracks;
 }
 
@@ -1929,5 +2040,6 @@ Map<String, int> parseHistoryCounts(dynamic res, {int maxItems = 500}) {
       counts[id] = (counts[id] ?? 0) + 1;
     }
   });
+
   return counts;
 }

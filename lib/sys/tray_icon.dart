@@ -22,12 +22,16 @@ import 'dart:ui'
 
 import 'package:m3e_core/m3e_core.dart' show Shapes;
 
+/// Numbers one cubic segment of an SVG path spells out, `C` included: three
+/// x/y pairs, read as two control points and the endpoint.
+const _cubicValueCount = 6;
+
 /// Parses the SVG path subset M3E shape data uses (absolute and
 /// relative `M`, `L`, `C`, `Z` with decimal coordinates).
 Path parseSvgPath(String data) {
   final tokens = RegExp(r'[A-Za-z]|[+-]?(?:\d+\.?\d*|\.\d+)')
       .allMatches(data)
-      .map((m) => m.group(0)!)
+      .map((m) => m.group(0) ?? '')
       .toList();
   final path = Path();
   var i = 0;
@@ -38,12 +42,14 @@ Path parseSvgPath(String data) {
   bool isNumber() => i < tokens.length && double.tryParse(tokens[i]) != null;
   double nextNum() {
     if (i >= tokens.length) return 0.0;
+
     return double.parse(tokens[i++]);
   }
 
   Offset nextPoint(bool relative) {
     final x = nextNum();
     final y = nextNum();
+
     return relative ? Offset(cx + x, cy + y) : Offset(x, y);
   }
 
@@ -97,7 +103,7 @@ Path parseSvgPath(String data) {
           path.lineTo(cx, cy);
         }
       case 'C':
-        while (i + 6 <= tokens.length && isNumber()) {
+        while (i + _cubicValueCount <= tokens.length && isNumber()) {
           final p1 = nextPoint(relative);
           final p2 = nextPoint(relative);
           final p3 = nextPoint(relative);
@@ -108,11 +114,22 @@ Path parseSvgPath(String data) {
       default:
         // Unknown command: drop one token so parsing terminates.
         i++;
-        break;
     }
   }
+
   return path;
 }
+
+/// Centre of the unit icon tile, on either axis: the transport glyph is
+/// built as offsets from it, so it stays centred whatever the tile size.
+const double _tileCentre = 0.5;
+
+/// The play triangle in unit tile coordinates: the tip's x, the left
+/// edge's x, and the y of its top and bottom corners.
+const double _playTipX = 0.63;
+const double _playLeftX = 0.395;
+const double _playTopY = 0.345;
+const double _playBottomY = 0.655;
 
 /// Right-pointing triangle with rounded corners (quadratic corners
 /// like the Material rounded play glyph), in unit coordinates scaled
@@ -121,9 +138,9 @@ Path _roundedPlay(double size, double radius) {
   Offset lerp(Offset p, Offset q, double t) =>
       Offset(p.dx + (q.dx - p.dx) * t, p.dy + (q.dy - p.dy) * t);
   final pts = [
-    Offset(size * 0.63, size * 0.50), // tip
-    Offset(size * 0.395, size * 0.345), // top-left
-    Offset(size * 0.395, size * 0.655), // bottom-left
+    Offset(size * _playTipX, size * _tileCentre), // tip
+    Offset(size * _playLeftX, size * _playTopY), // top-left
+    Offset(size * _playLeftX, size * _playBottomY), // bottom-left
   ];
   final path = Path();
   for (var k = 0; k < 3; k++) {
@@ -142,6 +159,7 @@ Path _roundedPlay(double size, double radius) {
     path.quadraticBezierTo(p0.dx, p0.dy, q2.dx, q2.dy);
   }
   path.close();
+
   return path;
 }
 
@@ -154,19 +172,27 @@ Path _roundedPause(double size, double radius) {
   const barW = 0.11;
   const gap = 0.09;
   const halfH = 0.17;
-  for (final cx in [0.5 - gap / 2 - barW / 2, 0.5 + gap / 2 + barW / 2]) {
+  for (final cx in [
+    _tileCentre - gap / 2 - barW / 2,
+    _tileCentre + gap / 2 + barW / 2,
+  ]) {
     path.addRRect(
       RRect.fromLTRBR(
         size * (cx - barW / 2),
-        size * (0.5 - halfH),
+        size * (_tileCentre - halfH),
         size * (cx + barW / 2),
-        size * (0.5 + halfH),
+        size * (_tileCentre + halfH),
         Radius.circular(radius),
       ),
     );
   }
+
   return path;
 }
+
+/// Corner radius of the centre glyph, as a fraction of the tile size: the
+/// same rounding on the play triangle and the pause bars.
+const double _glyphCornerRadiusRatio = 0.055;
 
 /// Renders the cookie app icon at [size] pixels. The center glyph
 /// mirrors the transport state: pause bars while playing, the play
@@ -196,12 +222,18 @@ Future<Uint8List> renderTrayIcon({
   // it stays crisp at tray sizes).
   canvas.drawPath(
     playing
-        ? _roundedPause(size.toDouble(), size * 0.055)
-        : _roundedPlay(size.toDouble(), size * 0.055),
+        ? _roundedPause(size.toDouble(), size * _glyphCornerRadiusRatio)
+        : _roundedPlay(size.toDouble(), size * _glyphCornerRadiusRatio),
     Paint()..color = foreground,
   );
   final picture = recorder.endRecording();
   final image = await picture.toImage(size, size);
   final bytes = await image.toByteData(format: ImageByteFormat.png);
-  return bytes!.buffer.asUint8List();
+  // A PNG encode failure leaves the tray with nothing to draw: fail
+  // loudly instead of installing an empty icon.
+  if (bytes == null) {
+    throw StateError('the tray icon could not be encoded as PNG');
+  }
+
+  return bytes.buffer.asUint8List();
 }

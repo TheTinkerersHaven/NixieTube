@@ -2,18 +2,41 @@
 //
 // Immutable snapshots; the controller owns mutation and emits copies.
 
-import '../models/models.dart';
-import '../models/stream_quality.dart';
+import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/core/models/stream_quality.dart';
 
 /// Queue repeat behavior.
-enum RepeatMode { off, all, one }
+enum RepeatMode {
+  /// Play the queue once and stop at the end.
+  off,
+
+  /// Wrap around to the first track after the last one.
+  all,
+
+  /// Repeat the current track.
+  one,
+}
 
 /// Sleep timer mode: pause playback after a duration, at the end of
 /// the current track, or at the end of the queue. Off by default.
-enum SleepTimerMode { off, duration, endOfTrack, endOfQueue }
+enum SleepTimerMode {
+  /// No timer; the queue plays on.
+  off,
 
-/// Observable playback snapshot emitted by [PlayerController].
+  /// Pause once the state's `sleepTimerEndsAtMs` has passed.
+  duration,
+
+  /// Pause when the current track ends.
+  endOfTrack,
+
+  /// Pause when the last queued track ends.
+  endOfQueue,
+}
+
+/// Observable playback snapshot emitted by `PlayerController`.
 class PlayerState {
+  /// Creates a snapshot. Every field has a default — even the current
+  /// track — so a fresh state is an idle, empty queue.
   const PlayerState({
     this.current,
     this.playing = false,
@@ -38,6 +61,8 @@ class PlayerState {
 
   /// Currently loaded track, if any.
   final Track? current;
+
+  /// True while audio is coming out of the engine.
   final bool playing;
 
   /// True after an explicit stop (session cleared).
@@ -45,6 +70,8 @@ class PlayerState {
 
   /// True while the next stream URL is resolving/starting.
   final bool loading;
+
+  /// Playback position in milliseconds, as last reported by the engine.
   final int positionMs;
 
   /// Incremented on every seek so sliders can re-anchor.
@@ -56,18 +83,36 @@ class PlayerState {
 
   /// Track duration in milliseconds (catalog value until the engine reports).
   final int durationMs;
+
+  /// The volume the user set, on the app's own 0–100 scale, before the
+  /// attenuation and loudness correction that reach the engine.
   final int volume;
 
   /// What the resolver picked for the stream behind [current] — its codec,
   /// bitrate and YouTube's loudness for it. Null until a stream has been
   /// resolved, and cleared when the queue is.
   final StreamQuality? quality;
+
+  /// Tracks queued for playback, in playing order.
   final List<Track> queue;
+
+  /// Where the queue came from — an album, a playlist, "Your queue".
   final String queueSourceName;
+
+  /// Position of [current] in [queue]; -1 when nothing is loaded.
   final int index;
+
+  /// True while the shuffled order is the playing order.
   final bool shuffle;
+
+  /// How the queue repeats when it reaches its end.
   final RepeatMode repeat;
+
+  /// True when a finished queue carries on into the radio of its last
+  /// track instead of stopping.
   final bool autoplay;
+
+  /// Last playback error worth showing, if any.
   final String? error;
 
   /// Active sleep timer mode ([SleepTimerMode.off] when unset).
@@ -79,6 +124,8 @@ class PlayerState {
   /// already re-emits state twice a second.
   final int? sleepTimerEndsAtMs;
 
+  /// Returns a copy with the given fields replaced. The function-typed
+  /// parameters are what lets a caller set a nullable field back to null.
   PlayerState copyWith({
     Track? Function()? current,
     bool? playing,

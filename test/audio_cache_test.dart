@@ -12,13 +12,75 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:nixietube/core/player/audio_cache.dart';
 import 'package:nixietube/core/player/stream_proxy.dart';
 
+/// Modulus of the payload's byte pattern: a prime just under 256, so every
+/// byte stays distinct and inside a byte.
+const _bytePatternModulus = 251;
+
+/// Sizes of the bodies the fixtures serve, in kibibytes: 1.2 MB for the
+/// download that arrives in half-megabyte chunks, and the 20 KiB and 8 KiB
+/// bodies the proxy relays.
+const _bigBodyKiB = 1200;
+const _proxyBodyKiB = 20;
+const _refusingBodyKiB = 8;
+
+/// Size of the two files the trim tests put under the cap, in bytes.
+const _trimFileBytes = 80;
+
+/// The chunk a capture keeps, in bytes, and the byte it is filled with, so
+/// a chunk that lands at the wrong offset shows up.
+const _capturedChunkBytes = 400;
+const _chunkFillByte = 7;
+
+/// A total smaller than the prefix already captured: the cache must answer
+/// nothing for it.
+const _totalBelowCapture = 10;
+
+/// The shorter chunk the second capture keeps, in bytes.
+const _shortChunkBytes = 10;
+
+/// What an earlier run left behind: a `.part` file of this many bytes, all
+/// [_staleFillByte], against a total it claimed for itself.
+const _staleLeftoverBytes = 64;
+const _staleFillByte = 9;
+const _staleClaimedBytes = 4096;
+
+/// Total size of the capture file the two-writer test shares, in bytes.
+const _sharedCaptureTotalBytes = 200;
+
+/// Total size of the stream the complete-capture fixture feeds, in bytes:
+/// two chunks of three.
+const _completeStreamBytes = 6;
+
+/// Total size the hole test declares, and an offset past it.
+const _holeTotalBytes = 10;
+const _offsetPastTotal = 4000;
+
+/// The cached body the proxy serves, in bytes, and the exclusive end of the
+/// range asked of it (the header it sets spells `bytes=100-199`).
+const _cachedBodyBytes = 4096;
+const _rangeEndExclusive = 200;
+
+/// The stream of the seek-back test: 40 KiB declared, how much of it
+/// playback had pulled down, and the offset it seeked back to.
+const _seekbackTotalBytes = 40000;
+const _seekbackCapturedBytes = 20000;
+const _seekbackOffset = 5000;
+
+/// How much of a body a capture holds before a forward seek, in bytes: the
+/// first 4 KiB, which is where the relay picked it up again.
+const _capturedHeadBytes = 4096;
+
+/// Polls of 25 ms a wait gets for a promoted capture to land on disk.
+const _captureLandingPolls = 40;
+
 /// Payload of [length] bytes where every byte is `index % 251`, so a file
 /// that was written out of order is detectable.
 Uint8List _payload(int length) {
   final bytes = Uint8List(length);
   for (var i = 0; i < length; i++) {
-    bytes[i] = i % 251;
+    bytes[i] = i % _bytePatternModulus;
   }
+
   return bytes;
 }
 
@@ -49,6 +111,7 @@ class _Edge {
     if (refuse.contains(request.uri.path)) {
       response.statusCode = HttpStatus.forbidden;
       await response.close();
+
       return;
     }
     final range = request.headers.value(HttpHeaders.rangeHeader);
@@ -59,9 +122,10 @@ class _Edge {
       response.headers.contentLength = body.length;
       response.add(body);
       await response.close();
+
       return;
     }
-    final start = int.parse(match.group(1)!);
+    final start = int.parse(match.group(1) ?? '');
     final end = int.tryParse(match.group(2) ?? '') ?? body.length - 1;
     final slice = body.sublist(start, end + 1);
     response.statusCode = HttpStatus.partialContent;
@@ -80,7 +144,7 @@ void main() {
     test('a track is fetched in chunks and served afterwards', () async {
       final dir = await Directory.systemTemp.createTemp('nt-cache-download');
       addTearDown(() => dir.delete(recursive: true));
-      final edge = _Edge(_payload(1200 * 1024));
+      final edge = _Edge(_payload(_bigBodyKiB * 1024));
       await edge.start();
       addTearDown(() => edge.server.close(force: true));
       var resolves = 0;
@@ -88,6 +152,7 @@ void main() {
         dirPath: dir.path,
         resolveUrl: (videoId) async {
           resolves++;
+
           return edge.url(videoId);
         },
       );
@@ -95,8 +160,8 @@ void main() {
       await cache.download('track1');
 
       final file = cache.completeFile('track1');
-      expect(file, isNotNull);
-      expect(await file!.length(), edge.body.length);
+      if (file == null) fail('track1 never reached disk');
+      expect(await file.length(), edge.body.length);
       expect(await file.readAsBytes(), edge.body);
       // 1.2 MB in half-megabyte requests, one resolve for the whole file.
       expect(edge.requests, 3);
@@ -124,6 +189,7 @@ void main() {
         resolveUrl: (videoId) async {
           final index = calls < urls.length ? calls : urls.length - 1;
           calls++;
+
           return urls[index];
         },
       );
@@ -132,8 +198,8 @@ void main() {
 
       expect(calls, 2);
       final file = cache.completeFile('track2');
-      expect(file, isNotNull);
-      expect(await file!.readAsBytes(), edge.body);
+      if (file == null) fail('track2 never reached disk');
+      expect(await file.readAsBytes(), edge.body);
     });
 
     test('a cache that is switched off never touches the network', () async {
@@ -163,9 +229,11 @@ void main() {
         resolveUrl: (videoId) async => null,
       );
       final old = File('${dir.path}/old.audio')
-        ..writeAsBytesSync(List.filled(80, 1));
+        ..writeAsBytesSync(List.filled(_trimFileBytes, 1));
       old.setLastModifiedSync(DateTime.now().subtract(const Duration(days: 2)));
-      File('${dir.path}/new.audio').writeAsBytesSync(List.filled(80, 2));
+      File(
+        '${dir.path}/new.audio',
+      ).writeAsBytesSync(List.filled(_trimFileBytes, 2));
 
       await cache.trim();
 
@@ -185,11 +253,13 @@ void main() {
           resolveUrl: (videoId) async => null,
         );
         final first = File('${dir.path}/first.audio')
-          ..writeAsBytesSync(List.filled(80, 1));
+          ..writeAsBytesSync(List.filled(_trimFileBytes, 1));
         first.setLastModifiedSync(
           DateTime.now().subtract(const Duration(days: 2)),
         );
-        File('${dir.path}/second.audio').writeAsBytesSync(List.filled(80, 2));
+        File(
+          '${dir.path}/second.audio',
+        ).writeAsBytesSync(List.filled(_trimFileBytes, 2));
 
         await cache.trim();
         expect(first.existsSync(), isTrue);
@@ -216,24 +286,32 @@ void main() {
           resolveUrl: (_) async => null,
         );
 
-        final capture = cache.beginCapture('keep1', 0, total: 1000)!;
-        capture.add(List.filled(400, 7));
+        final capture = cache.beginCapture('keep1', 0, total: 1000);
+        if (capture == null) fail('the playing track got no capture');
+        capture.add(List.filled(_capturedChunkBytes, _chunkFillByte));
         await capture.close();
 
         // The bytes stay: they are what a seek back inside the track will
         // be answered from.
-        expect(cache.capturedPrefix('keep1', total: 1000)?.length, 400);
-        expect(cache.capturedPrefix('keep1', total: 10), isNull);
+        expect(
+          cache.capturedPrefix('keep1', total: 1000)?.length,
+          _capturedChunkBytes,
+        );
+        expect(
+          cache.capturedPrefix('keep1', total: _totalBelowCapture),
+          isNull,
+        );
 
         // Only the playing track's capture is worth the disk.
         cache.dropCapturesExcept('other');
         expect(cache.capturedPrefix('keep1'), isNull);
 
-        final second = cache.beginCapture('keep2', 0, total: 1000)!;
-        second.add(List.filled(10, 7));
+        final second = cache.beginCapture('keep2', 0, total: 1000);
+        if (second == null) fail('the second track got no capture');
+        second.add(List.filled(_shortChunkBytes, _chunkFillByte));
         await second.close();
         cache.dropCapturesExcept('keep2');
-        expect(cache.capturedPrefix('keep2')?.length, 10);
+        expect(cache.capturedPrefix('keep2')?.length, _shortChunkBytes);
       },
     );
 
@@ -246,9 +324,11 @@ void main() {
       );
       // What a previous run left behind: no capture of ours wrote it, so
       // a different bitrate could have.
-      File('${dir.path}/stale.audio.part').writeAsBytesSync(List.filled(64, 9));
+      File(
+        '${dir.path}/stale.audio.part',
+      ).writeAsBytesSync(List.filled(_staleLeftoverBytes, _staleFillByte));
 
-      expect(cache.capturedPrefix('stale', total: 4096), isNull);
+      expect(cache.capturedPrefix('stale', total: _staleClaimedBytes), isNull);
     });
 
     test('one writer at a time on the same capture file', () async {
@@ -259,16 +339,28 @@ void main() {
         resolveUrl: (_) async => null,
       );
 
-      final first = cache.beginCapture('both', 0, total: 200)!;
+      final first = cache.beginCapture(
+        'both',
+        0,
+        total: _sharedCaptureTotalBytes,
+      );
+      if (first == null) fail('the first request got no capture');
       // A second request that would land on the same offset gets no
       // capture: two sinks on one file would interleave into it.
-      expect(cache.beginCapture('both', 0, total: 200), isNull);
+      expect(
+        cache.beginCapture('both', 0, total: _sharedCaptureTotalBytes),
+        isNull,
+      );
       first.add(List.filled(100, 1));
       await first.close();
       // Once the first is done the next one continues where it stopped.
-      final next = cache.beginCapture('both', 100, total: 200);
-      expect(next, isNotNull);
-      await next!.close();
+      final next = cache.beginCapture(
+        'both',
+        100,
+        total: _sharedCaptureTotalBytes,
+      );
+      if (next == null) fail('the continuation got no capture');
+      await next.close();
     });
   });
 
@@ -281,15 +373,19 @@ void main() {
         resolveUrl: (_) async => null,
       );
 
-      final capture = cache.beginCapture('track4', 0, total: 6);
-      expect(capture, isNotNull);
-      capture!.add([1, 2, 3]);
+      final capture = cache.beginCapture(
+        'track4',
+        0,
+        total: _completeStreamBytes,
+      );
+      if (capture == null) fail('the stream got no capture');
+      capture.add([1, 2, 3]);
       capture.add([4, 5, 6]);
       await capture.close();
 
       final file = cache.completeFile('track4');
-      expect(file, isNotNull);
-      expect(await file!.readAsBytes(), [1, 2, 3, 4, 5, 6]);
+      if (file == null) fail('the capture never landed on disk');
+      expect(await file.readAsBytes(), [1, 2, 3, 4, 5, 6]);
     });
 
     test(
@@ -303,7 +399,8 @@ void main() {
         );
 
         final capture = cache.beginCapture('track5', 0, total: 100);
-        capture!.add([1, 2, 3]);
+        if (capture == null) fail('the short stream got no capture');
+        capture.add([1, 2, 3]);
         await capture.close();
 
         // The track is not complete, so playback never gets it from disk…
@@ -322,20 +419,24 @@ void main() {
         dirPath: dir.path,
         resolveUrl: (_) async => null,
       );
-      final first = cache.beginCapture('track6', 0, total: 10);
+      final first = cache.beginCapture('track6', 0, total: _holeTotalBytes);
 
-      expect(cache.beginCapture('track6', 4000, total: 10), isNull);
-      await first!.close();
+      expect(
+        cache.beginCapture('track6', _offsetPastTotal, total: _holeTotalBytes),
+        isNull,
+      );
+      if (first == null) fail('the first request got no capture');
+      await first.close();
     });
   });
 
   group('stream proxy cache', () {
-    tearDown(() => StreamProxy.instance.close());
+    tearDown(StreamProxy.instance.close);
 
     test('serves a complete file, honoring the range', () async {
       final dir = await Directory.systemTemp.createTemp('nt-cache-proxy');
       addTearDown(() => dir.delete(recursive: true));
-      final body = _payload(4096);
+      final body = _payload(_cachedBodyBytes);
       File('${dir.path}/cached1.audio').writeAsBytesSync(body);
       final cache = AudioCache(
         dirPath: dir.path,
@@ -362,7 +463,7 @@ void main() {
         <int>[],
         (all, chunk) => all..addAll(chunk),
       );
-      expect(received, body.sublist(100, 200));
+      expect(received, body.sublist(100, _rangeEndExclusive));
     });
 
     test('a seek back inside the capture never reaches the edge', () async {
@@ -375,8 +476,13 @@ void main() {
       StreamProxy.instance.cache = cache;
 
       // What playback pulled down before the listener seeked away.
-      final capture = cache.beginCapture('seek1', 0, total: 40000)!;
-      capture.add(_payload(20000));
+      final capture = cache.beginCapture(
+        'seek1',
+        0,
+        total: _seekbackTotalBytes,
+      );
+      if (capture == null) fail('the seekback track got no capture');
+      capture.add(_payload(_seekbackCapturedBytes));
       await capture.close();
 
       final client = HttpClient();
@@ -399,13 +505,16 @@ void main() {
         <int>[],
         (all, chunk) => all..addAll(chunk),
       );
-      expect(received, _payload(20000).sublist(5000));
+      expect(
+        received,
+        _payload(_seekbackCapturedBytes).sublist(_seekbackOffset),
+      );
     });
 
     test('a seek past the capture goes to the edge and continues it', () async {
       final dir = await Directory.systemTemp.createTemp('nt-cache-seekfwd');
       addTearDown(() => dir.delete(recursive: true));
-      final edge = _Edge(_payload(20 * 1024));
+      final edge = _Edge(_payload(_proxyBodyKiB * 1024));
       await edge.start();
       addTearDown(() => edge.server.close(force: true));
       final cache = AudioCache(
@@ -414,8 +523,9 @@ void main() {
       );
       StreamProxy.instance.cache = cache;
 
-      final capture = cache.beginCapture('seek2', 0, total: edge.body.length)!;
-      capture.add(edge.body.sublist(0, 4096));
+      final capture = cache.beginCapture('seek2', 0, total: edge.body.length);
+      if (capture == null) fail('the seeked track got no capture');
+      capture.add(edge.body.sublist(0, _capturedHeadBytes));
       await capture.close();
 
       final client = HttpClient();
@@ -431,18 +541,18 @@ void main() {
         <int>[],
         (all, chunk) => all..addAll(chunk),
       );
-      expect(received, edge.body.sublist(4096));
+      expect(received, edge.body.sublist(_capturedHeadBytes));
       expect(edge.requests, 1);
 
       // The relay continued the capture instead of starting a new one,
       // so the whole track is on disk for the next play.
       var file = cache.completeFile('seek2');
-      for (var i = 0; i < 40 && file == null; i++) {
+      for (var i = 0; i < _captureLandingPolls && file == null; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 25));
         file = cache.completeFile('seek2');
       }
-      expect(file, isNotNull);
-      expect(await file!.readAsBytes(), edge.body);
+      if (file == null) fail('the continued capture never completed');
+      expect(await file.readAsBytes(), edge.body);
     });
 
     test(
@@ -450,7 +560,7 @@ void main() {
       () async {
         final dir = await Directory.systemTemp.createTemp('nt-cache-strict');
         addTearDown(() => dir.delete(recursive: true));
-        final edge = _Edge(_payload(8 * 1024));
+        final edge = _Edge(_payload(_refusingBodyKiB * 1024));
         await edge.start();
         addTearDown(() => edge.server.close(force: true));
         final cache = AudioCache(
@@ -480,7 +590,7 @@ void main() {
     test('captures what it relays and replays it from disk', () async {
       final dir = await Directory.systemTemp.createTemp('nt-cache-relay');
       addTearDown(() => dir.delete(recursive: true));
-      final edge = _Edge(_payload(20 * 1024));
+      final edge = _Edge(_payload(_proxyBodyKiB * 1024));
       await edge.start();
       addTearDown(() => edge.server.close(force: true));
       final cache = AudioCache(
@@ -504,12 +614,12 @@ void main() {
       // The relay finished, so the capture is promoted; give the sink a
       // moment to land before checking.
       var file = cache.completeFile('relay1');
-      for (var i = 0; i < 40 && file == null; i++) {
+      for (var i = 0; i < _captureLandingPolls && file == null; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 25));
         file = cache.completeFile('relay1');
       }
-      expect(file, isNotNull);
-      expect(await file!.readAsBytes(), edge.body);
+      if (file == null) fail('the relayed capture never completed');
+      expect(await file.readAsBytes(), edge.body);
 
       // Played back from disk: the edge is not asked again.
       final requests = edge.requests;

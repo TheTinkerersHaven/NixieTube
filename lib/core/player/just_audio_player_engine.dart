@@ -14,13 +14,31 @@
 // for a few tens of milliseconds between tracks.
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:just_audio/just_audio.dart' as ja;
 
-import 'player_engine.dart';
+import 'package:nixietube/core/player/player_engine.dart';
+import 'package:nixietube/sys/platform_features.dart';
+
+/// The fraction [ja.AudioPlayer.setVolume] wants for an amplitude
+/// [fraction] between 0 and 1.
+///
+/// mpv, which carries the desktop backend, reads its `volume` property as
+/// the cube of the amplitude, so a linear fraction sent straight through
+/// arrived far quieter than asked (50 % left −18 dB, not −6). The inverse
+/// cube root puts the requested amplitude back on that curve; a linear
+/// backend takes the fraction untouched.
+double engineVolumeFraction(double fraction, {required bool cubic}) =>
+    cubic ? math.pow(fraction, _cubeRootExponent).toDouble() : fraction;
+
+/// The exponent that inverts mpv's `(volume)³` volume curve.
+const _cubeRootExponent = 1 / 3;
 
 /// [PlayerEngine] backed by just_audio.
 class JustAudioPlayerEngine implements PlayerEngine {
+  /// Creates the engine and attaches it to a fresh just_audio player, which
+  /// stays private: every playback call goes through the engine.
   JustAudioPlayerEngine() {
     _stateSub = _player.playerStateStream.listen((state) {
       final processing = state.processingState;
@@ -42,63 +60,6 @@ class JustAudioPlayerEngine implements PlayerEngine {
     _indexSub = _player.currentIndexStream.listen(_onIndex);
   }
 
-  /// Reports a move *forward* in the playlist: the queued entry took over
-  /// because the track in front of it ended. The shift back to index 0
-  /// that a promote causes, and the reset a new window causes, are both
-  /// silent — they are ours, not a handover.
-  void _onIndex(int? index) {
-    if (_released || index == null) return;
-    final previous = _lastIndex;
-    _lastIndex = index;
-    _playing = index;
-    if (previous == null || index <= previous) return;
-    for (final l in List.of(_listeners)) {
-      l.onAdvanced();
-    }
-  }
-
-  /// Runs playlist edits one at a time, in call order: the plugin relays
-  /// them to one native playlist, and an insert that lands between a
-  /// remove's two steps leaves the window holding the wrong entries.
-  ///
-  /// Bounded: a just_audio playlist edit can wait forever on the index
-  /// event it expects next (its sequence broadcast parks until the playing
-  /// index is reported, and a platform that has just gone idle never
-  /// reports one). Without the ceiling that stuck edit blocks this chain
-  /// for the rest of the session, and every later open — which waits on it
-  /// — never reaches the backend: a player that shows a song and no
-  /// longer plays anything.
-  Future<void> _serial(Future<void> Function() op) {
-    final next = _ops.then((_) async {
-      try {
-        await op().timeout(_editTimeout);
-      } catch (_) {
-        // Whatever the edit was going to leave queued is unknown now.
-        _queuedUrl = null;
-      }
-    });
-    _ops = next;
-    return next;
-  }
-
-  /// Drops the entries before the playing one, so the window is always
-  /// the playing entry followed by the queued one. After a handover —
-  /// theirs or ours — the finished entry is still sitting at index 0.
-  ///
-  /// Which entry plays comes from [_playing], never from the player's own
-  /// [ja.AudioPlayer.currentIndex]: that one only catches up when the
-  /// backend reports the move, and removing the entry that is still
-  /// playing would cut the sound off.
-  Future<void> _dropFinished() async {
-    var current = _active;
-    while (current > 0 && _player.audioSources.isNotEmpty) {
-      await _player.removeAudioSourceAt(0);
-      current--;
-      _playing = current;
-      _lastIndex = current;
-    }
-  }
-
   final ja.AudioPlayer _player = ja.AudioPlayer();
   final List<PlayerEngineListener> _listeners = [];
   late final StreamSubscription<ja.PlayerState> _stateSub;
@@ -114,14 +75,6 @@ class JustAudioPlayerEngine implements PlayerEngine {
   /// edits we make ourselves.
   int _playing = 0;
 
-  /// The entry that is playing, as fresh as the reports get: the player's
-  /// own index is updated before our listener runs, so taking the later
-  /// of the two avoids removing an entry that just started.
-  int get _active {
-    final reported = _player.currentIndex ?? 0;
-    return reported > _playing ? reported : _playing;
-  }
-
   /// URL of the entry queued behind the playing one, so asking for the
   /// same one again is free and a stale one is replaced.
   String? _queuedUrl;
@@ -136,6 +89,16 @@ class JustAudioPlayerEngine implements PlayerEngine {
   /// Ceiling for waiting on a source that is still opening before a seek,
   /// see [_awaitOpen].
   static const Duration _seekOpenTimeout = Duration(seconds: 3);
+
+  /// Shift behind the bound a millisecond duration is clamped to before it
+  /// becomes a [Duration]: 2^62 µs is inside a signed 64-bit int with room
+  /// for the microseconds conversion, so a bogus backend value clamps
+  /// instead of overflowing.
+  static const int _durationClampShift = 62;
+
+  /// Longest a backend error is shown at: a settings row carries it on one
+  /// line, and the tail of an mpv message says nothing the head did not.
+  static const int _maxErrorChars = 160;
 
   /// Counts opens, so an open that a newer one has superseded does not
   /// start playing its stream over the newer one's.
@@ -155,43 +118,13 @@ class JustAudioPlayerEngine implements PlayerEngine {
   /// re-reports on every subsequent event is only recovered from once.
   String? _lastError;
 
-  /// Turns a backend error into something worth showing.
-  ///
-  /// A refused CDN stream reads as `Failed to open <very long url>.`; the
-  /// URL is noise in a settings row, so it is dropped and what is left is
-  /// the part that says what happened.
-  static String _describe(Object error) {
-    final raw = error is ja.PlayerException
-        ? (error.message ?? '')
-        : error.toString();
-    final text = raw.trim();
-    final withoutUrl = text.replaceFirst(
-      RegExp(r'\s*Failed to open\b.*$', caseSensitive: false),
-      '',
-    );
-    final cleaned = withoutUrl.trim();
-    if (cleaned.isEmpty) return 'the stream was refused';
-    return cleaned.length > 160 ? '${cleaned.substring(0, 160)}…' : cleaned;
-  }
+  /// The entry that is playing, as fresh as the reports get: the player's
+  /// own index is updated before our listener runs, so taking the later
+  /// of the two avoids removing an entry that just started.
+  int get _active {
+    final reported = _player.currentIndex ?? 0;
 
-  /// Routes a backend error to whoever is waiting for it: an open in
-  /// flight takes it as its own failure, anything else is a stream dying
-  /// under us and goes to the listeners so the controller can recover.
-  void _onError(ja.PlayerException error) {
-    if (_released) return;
-    final message = _describe(error);
-    final open = _openFailure;
-    if (open != null && !open.isCompleted) {
-      // `play` reports this itself; notifying as well would start a second,
-      // concurrent recovery for the same failure.
-      open.complete(message);
-      return;
-    }
-    if (message == _lastError) return;
-    _lastError = message;
-    for (final l in List.of(_listeners)) {
-      l.onError(message);
-    }
+    return reported > _playing ? reported : _playing;
   }
 
   @override
@@ -217,7 +150,7 @@ class JustAudioPlayerEngine implements PlayerEngine {
     // (the load goes in paused), and the play below is then always real.
     try {
       await _player.pause();
-    } catch (_) {}
+    } on Object catch (_) {}
     if (_released || gen != _playGen) return 'superseded';
     // A new window replaces whatever was queued in the old one.
     _queuedUrl = null;
@@ -225,10 +158,13 @@ class JustAudioPlayerEngine implements PlayerEngine {
     _openFailure = failure;
     try {
       final opened = _player
-          .setAudioSources([
-            ja.AudioSource.uri(Uri.parse(url)),
-            if (nextUrl != null) ja.AudioSource.uri(Uri.parse(nextUrl)),
-          ], initialIndex: 0)
+          .setAudioSources(
+            [
+              ja.AudioSource.uri(Uri.parse(url)),
+              if (nextUrl != null) ja.AudioSource.uri(Uri.parse(nextUrl)),
+            ],
+            initialIndex: 0,
+          )
           .then<Object?>((_) => null, onError: (Object error) => error);
       // Whichever lands first decides the attempt: the load completing, or
       // the backend refusing the stream.
@@ -248,7 +184,7 @@ class JustAudioPlayerEngine implements PlayerEngine {
       if (_player.playing) {
         try {
           await _player.pause();
-        } catch (_) {}
+        } on Object catch (_) {}
       }
       if (gen != _playGen) return 'superseded';
       // just_audio's play() future completes when playback *ends* (paused,
@@ -257,8 +193,9 @@ class JustAudioPlayerEngine implements PlayerEngine {
       // open timeout fire mid-playback, restarting the track.
       unawaited(_player.play().catchError((Object _) {}));
       _lastError = null;
+
       return null;
-    } catch (error) {
+    } on Object catch (error) {
       return _describe(error);
     } finally {
       if (identical(_openFailure, failure)) _openFailure = null;
@@ -303,7 +240,7 @@ class JustAudioPlayerEngine implements PlayerEngine {
     final gen = _playGen;
     try {
       await _player.pause();
-    } catch (_) {}
+    } on Object catch (_) {}
     // A skip that opened a new stream while this pause was in flight owns
     // the player now. The platform call lands after that open's own play
     // request, which would leave the screen on a song parked silently at
@@ -318,7 +255,7 @@ class JustAudioPlayerEngine implements PlayerEngine {
     if (_released) return;
     try {
       await _player.play();
-    } catch (_) {}
+    } on Object catch (_) {}
   }
 
   @override
@@ -326,7 +263,7 @@ class JustAudioPlayerEngine implements PlayerEngine {
     if (_released) return;
     try {
       await _player.stop();
-    } catch (_) {}
+    } on Object catch (_) {}
   }
 
   @override
@@ -335,8 +272,177 @@ class JustAudioPlayerEngine implements PlayerEngine {
     await _awaitOpen();
     if (_released) return;
     try {
-      await _player.seek(Duration(milliseconds: ms.clamp(0, 1 << 62)));
-    } catch (_) {}
+      await _player.seek(
+        Duration(milliseconds: ms.clamp(0, 1 << _durationClampShift)),
+      );
+    } on Object catch (_) {}
+  }
+
+  @override
+  Future<void> setVolume(int volume) async {
+    if (_released) return;
+    final fraction = volume.clamp(0, 100) / 100.0;
+    try {
+      await _player.setVolume(
+        engineVolumeFraction(
+          fraction,
+          cubic: engineVolumeIsCubic(currentPlatform()),
+        ),
+      );
+    } on Object catch (_) {}
+  }
+
+  @override
+  int positionMs() {
+    if (_released) return 0;
+    try {
+      return _player.position.inMilliseconds.clamp(0, 1 << _durationClampShift);
+    } on Object catch (_) {
+      return 0;
+    }
+  }
+
+  @override
+  int durationMs() {
+    if (_released) return 0;
+    try {
+      return _player.duration?.inMilliseconds.clamp(
+            0,
+            1 << _durationClampShift,
+          ) ??
+          0;
+    } on Object catch (_) {
+      return 0;
+    }
+  }
+
+  @override
+  bool isPlaying() {
+    if (_released) return false;
+    try {
+      return _player.playing;
+    } on Object catch (_) {
+      return false;
+    }
+  }
+
+  @override
+  Future<void> release() async {
+    if (_released) return;
+    _released = true;
+    await _stateSub.cancel();
+    await _errorSub.cancel();
+    await _indexSub.cancel();
+    _listeners.clear();
+    try {
+      await _player.dispose();
+    } on Object catch (_) {}
+  }
+
+  @override
+  void addListener(PlayerEngineListener listener) {
+    _listeners.add(listener);
+  }
+
+  /// Reports a move *forward* in the playlist: the queued entry took over
+  /// because the track in front of it ended. The shift back to index 0
+  /// that a promote causes, and the reset a new window causes, are both
+  /// silent — they are ours, not a handover.
+  void _onIndex(int? index) {
+    if (_released || index == null) return;
+    final previous = _lastIndex;
+    _lastIndex = index;
+    _playing = index;
+    if (previous == null || index <= previous) return;
+    for (final l in List.of(_listeners)) {
+      l.onAdvanced();
+    }
+  }
+
+  /// Runs playlist edits one at a time, in call order: the plugin relays
+  /// them to one native playlist, and an insert that lands between a
+  /// remove's two steps leaves the window holding the wrong entries.
+  ///
+  /// Bounded: a just_audio playlist edit can wait forever on the index
+  /// event it expects next (its sequence broadcast parks until the playing
+  /// index is reported, and a platform that has just gone idle never
+  /// reports one). Without the ceiling that stuck edit blocks this chain
+  /// for the rest of the session, and every later open — which waits on it
+  /// — never reaches the backend: a player that shows a song and no
+  /// longer plays anything.
+  Future<void> _serial(Future<void> Function() op) {
+    final next = _ops.then((_) async {
+      try {
+        await op().timeout(_editTimeout);
+      } on Object catch (_) {
+        // Whatever the edit was going to leave queued is unknown now.
+        _queuedUrl = null;
+      }
+    });
+    _ops = next;
+
+    return next;
+  }
+
+  /// Drops the entries before the playing one, so the window is always
+  /// the playing entry followed by the queued one. After a handover —
+  /// theirs or ours — the finished entry is still sitting at index 0.
+  ///
+  /// Which entry plays comes from [_playing], never from the player's own
+  /// [ja.AudioPlayer.currentIndex]: that one only catches up when the
+  /// backend reports the move, and removing the entry that is still
+  /// playing would cut the sound off.
+  Future<void> _dropFinished() async {
+    var current = _active;
+    while (current > 0 && _player.audioSources.isNotEmpty) {
+      await _player.removeAudioSourceAt(0);
+      current--;
+      _playing = current;
+      _lastIndex = current;
+    }
+  }
+
+  /// Turns a backend error into something worth showing.
+  ///
+  /// A refused CDN stream reads as `Failed to open <very long url>.`; the
+  /// URL is noise in a settings row, so it is dropped and what is left is
+  /// the part that says what happened.
+  static String _describe(Object error) {
+    final raw = error is ja.PlayerException
+        ? (error.message ?? '')
+        : error.toString();
+    final text = raw.trim();
+    final withoutUrl = text.replaceFirst(
+      RegExp(r'\s*Failed to open\b.*$', caseSensitive: false),
+      '',
+    );
+    final cleaned = withoutUrl.trim();
+    if (cleaned.isEmpty) return 'the stream was refused';
+
+    return cleaned.length > _maxErrorChars
+        ? '${cleaned.substring(0, _maxErrorChars)}…'
+        : cleaned;
+  }
+
+  /// Routes a backend error to whoever is waiting for it: an open in
+  /// flight takes it as its own failure, anything else is a stream dying
+  /// under us and goes to the listeners so the controller can recover.
+  void _onError(ja.PlayerException error) {
+    if (_released) return;
+    final message = _describe(error);
+    final open = _openFailure;
+    if (open != null && !open.isCompleted) {
+      // `play` reports this itself; notifying as well would start a second,
+      // concurrent recovery for the same failure.
+      open.complete(message);
+
+      return;
+    }
+    if (message == _lastError) return;
+    _lastError = message;
+    for (final l in List.of(_listeners)) {
+      l.onError(message);
+    }
   }
 
   /// Waits for a source that is still opening, where a seek is lost.
@@ -354,62 +460,6 @@ class JustAudioPlayerEngine implements PlayerEngine {
             (state) => state.processingState != ja.ProcessingState.loading,
           )
           .timeout(_seekOpenTimeout);
-    } catch (_) {}
-  }
-
-  @override
-  Future<void> setVolume(int volume) async {
-    if (_released) return;
-    try {
-      await _player.setVolume(volume.clamp(0, 100) / 100.0);
-    } catch (_) {}
-  }
-
-  @override
-  int positionMs() {
-    if (_released) return 0;
-    try {
-      return _player.position.inMilliseconds.clamp(0, 1 << 62);
-    } catch (_) {
-      return 0;
-    }
-  }
-
-  @override
-  int durationMs() {
-    if (_released) return 0;
-    try {
-      return _player.duration?.inMilliseconds.clamp(0, 1 << 62) ?? 0;
-    } catch (_) {
-      return 0;
-    }
-  }
-
-  @override
-  bool isPlaying() {
-    if (_released) return false;
-    try {
-      return _player.playing;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  @override
-  Future<void> release() async {
-    if (_released) return;
-    _released = true;
-    await _stateSub.cancel();
-    await _errorSub.cancel();
-    await _indexSub.cancel();
-    _listeners.clear();
-    try {
-      await _player.dispose();
-    } catch (_) {}
-  }
-
-  @override
-  void addListener(PlayerEngineListener listener) {
-    _listeners.add(listener);
+    } on Object catch (_) {}
   }
 }

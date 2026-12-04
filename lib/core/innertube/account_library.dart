@@ -5,25 +5,36 @@
 // Everything here rides the signed-in InnerTube session (cookie +
 // SAPISIDHASH), so no second credential is needed anywhere in the app.
 
-import '../models/models.dart';
-import 'inner_tube.dart';
+import 'package:nixietube/core/innertube/inner_tube.dart';
+import 'package:nixietube/core/models/models.dart';
 
 /// Read/write access to the signed-in account's library.
 ///
 /// The methods are overridable so tests can stub the library without
 /// touching the network.
 class AccountLibrary {
+  /// Creates the library over an InnerTube client, which only a test double
+  /// that stubs every call it makes may leave out.
   AccountLibrary({this.tube});
 
   /// The InnerTube client carrying the signed-in session. Null in
   /// test doubles that override every method they use.
   final InnerTube? tube;
 
+  /// The song count YouTube reports for the liked-music playlist.
+  ///
+  /// The playlist's header counts every entry ("524 songs") while its
+  /// shelf only renders the ones it can show, so the count and the
+  /// number of listed rows differ — as they do in YouTube Music
+  /// itself. Null until the playlist was read.
+  int? get likedCount => tube?.likedCount;
+
   InnerTube get _tube {
     final t = tube;
     if (t == null) {
       throw StateError('AccountLibrary has no InnerTube client');
     }
+
     return t;
   }
 
@@ -33,6 +44,7 @@ class AccountLibrary {
   /// Recently played tracks (the watch history).
   Future<List<Track>> recentActivity({int max = 30}) async {
     final snapshot = await _tube.historySnapshot(maxItems: max);
+
     return snapshot.tracks;
   }
 
@@ -44,14 +56,6 @@ class AccountLibrary {
   /// newest like first.
   Future<List<Track>> likedVideos({int max = 2000}) =>
       _tube.likedVideos(max: max);
-
-  /// The song count YouTube reports for the liked-music playlist.
-  ///
-  /// The playlist's header counts every entry ("524 songs") while its
-  /// shelf only renders the ones it can show, so the count and the
-  /// number of listed rows differ — as they do in YouTube Music
-  /// itself. Null until the playlist was read.
-  int? get likedCount => tube?.likedCount;
 
   /// Tracks of one playlist, in playlist order.
   Future<List<Track>> playlistTracks(String playlistId, {int max = 5000}) =>

@@ -22,12 +22,12 @@ import 'dart:io' show Directory, File;
 
 import 'package:dio/dio.dart';
 
-import '../../sys/atomic_io.dart';
-import '../../sys/http_client.dart';
-import '../../sys/log.dart';
-import '../../sys/paths.dart';
+import 'package:nixietube/sys/atomic_io.dart';
+import 'package:nixietube/sys/http_client.dart';
+import 'package:nixietube/sys/log.dart';
+import 'package:nixietube/sys/paths.dart';
 
-final _log = TaggedLog('jsc');
+const _log = TaggedLog('jsc');
 
 /// Artifacts kept on disk. Each one is a few megabytes and YouTube keeps
 /// at most a couple of player versions alive at a time, so a handful
@@ -39,8 +39,16 @@ const _keepOnDisk = 4;
 /// a time, and a miss only costs a file read.
 const _keepInMemory = 2;
 
+/// Shortest body that can be a solver artifact rather than an error page.
+const _minArtifactLength = 4096;
+
+/// The status a published artifact is served with.
+const _httpOk = 200;
+
 /// Client for the pre-solved player scripts the project publishes.
 class PresolvedPlayers {
+  /// Reads artifacts from `baseUrl` over `dio` or the resilient client,
+  /// keeping them under `dir` when one is named.
   PresolvedPlayers({
     Dio? dio,
     this.dir,
@@ -55,19 +63,6 @@ class PresolvedPlayers {
       'https://raw.githubusercontent.com/TheTinkerersHaven/NixieTube/'
       'player-cache';
 
-  /// Player versions are short hex-ish slugs like `b485e332`. Anything
-  /// else is refused rather than pasted into a URL and a file name.
-  static final _validId = RegExp(r'^[A-Za-z0-9_-]{1,64}$');
-
-  /// The artifact is the solver core's own output: player code that fills
-  /// a `_result` object with the `sig` and `n` entry points. Anything else
-  /// that came back (an error page, a truncated body) is treated as a miss
-  /// instead of being handed to the engine.
-  static bool looksPreprocessed(String script) =>
-      script.length > 4096 && script.contains('_result.sig');
-
-  final Dio _dio;
-
   /// Where the artifacts are cached; null keeps them in the app's cache
   /// directory. Tests and tooling pass a temporary one.
   final String? dir;
@@ -78,10 +73,31 @@ class PresolvedPlayers {
   /// Upper bound for one download.
   final Duration timeout;
 
+  /// Player versions are short hex-ish slugs like `b485e332`. Anything
+  /// else is refused rather than pasted into a URL and a file name.
+  static final _validId = RegExp(r'^[A-Za-z0-9_-]{1,64}$');
+
+  final Dio _dio;
+
   /// The last artifacts read, so a screenful of resolves does not re-read
   /// several megabytes from disk for each track. Bounded to the versions in
   /// play at once: each entry is a multi-megabyte string.
   final Map<String, String> _memory = {};
+
+  /// Fetches in flight, by version.
+  final Map<String, Future<String?>> _fetching = {};
+
+  /// Versions that came back empty, and when, so a rotation the branch has
+  /// not published yet does not cost a network attempt per resolve.
+  final Map<String, DateTime> _misses = {};
+  static const _missTtl = Duration(minutes: 10);
+
+  /// The artifact is the solver core's own output: player code that fills
+  /// a `_result` object with the `sig` and `n` entry points. Anything else
+  /// that came back (an error page, a truncated body) is treated as a miss
+  /// instead of being handed to the engine.
+  static bool looksPreprocessed(String script) =>
+      script.length > _minArtifactLength && script.contains('_result.sig');
 
   /// The pre-solved script for [playerId], from memory, then disk, then
   /// the published branch. Null when there is none, and never throws.
@@ -92,6 +108,7 @@ class PresolvedPlayers {
     if (inMemory != null) {
       // Touched, so the version being played is the last one evicted.
       _remember(id, inMemory);
+
       return Future.value(inMemory);
     }
     // One download per version, shared by every caller that wants it: a
@@ -104,16 +121,9 @@ class PresolvedPlayers {
     fetch.whenComplete(() {
       _fetching.remove(id)?.ignore();
     }).ignore();
+
     return fetch;
   }
-
-  /// Fetches in flight, by version.
-  final Map<String, Future<String?>> _fetching = {};
-
-  /// Versions that came back empty, and when, so a rotation the branch has
-  /// not published yet does not cost a network attempt per resolve.
-  final Map<String, DateTime> _misses = {};
-  static const _missTtl = Duration(minutes: 10);
 
   /// Forgets a version's cached artifact — memory, disk, and the negative
   /// cache — so the next fetch asks the branch (or falls back) again.
@@ -130,7 +140,7 @@ class PresolvedPlayers {
     try {
       final file = File(_path(id));
       if (await file.exists()) await file.delete();
-    } catch (_) {}
+    } on Object catch (_) {}
   }
 
   Future<String?> _fetchUncached(String id) async {
@@ -141,6 +151,7 @@ class PresolvedPlayers {
     final cached = await _readCached(id);
     if (cached != null) {
       _remember(id, cached);
+
       return cached;
     }
     try {
@@ -148,23 +159,27 @@ class PresolvedPlayers {
           .getUri<String>(Uri.parse('$baseUrl/$id.js'))
           .timeout(timeout);
       final body = (res.data ?? '').trim();
-      if (res.statusCode != 200) {
+      if (res.statusCode != _httpOk) {
         _log.d('no pre-solved player for $id: HTTP ${res.statusCode}');
         _misses[id] = DateTime.now();
+
         return null;
       }
       if (!looksPreprocessed(body)) {
         _log.w('pre-solved player for $id is not a solver artifact');
         _misses[id] = DateTime.now();
+
         return null;
       }
       _remember(id, body);
       await _writeCached(id, body);
       _log.d('fetched pre-solved player $id (${body.length} bytes)');
+
       return body;
-    } catch (error) {
+    } on Object catch (error) {
       _log.d('pre-solved player for $id unavailable: $error');
       _misses[id] = DateTime.now();
+
       return null;
     }
   }
@@ -181,8 +196,9 @@ class PresolvedPlayers {
       final file = File(_path(id));
       if (!await file.exists()) return null;
       final script = await file.readAsString();
+
       return looksPreprocessed(script) ? script : null;
-    } catch (_) {
+    } on Object catch (_) {
       return null;
     }
   }
@@ -191,7 +207,7 @@ class PresolvedPlayers {
     try {
       await writeAtomic(_path(id), script);
       _prune();
-    } catch (error) {
+    } on Object catch (error) {
       _log.d('could not cache the pre-solved player $id: $error');
     }
   }
@@ -223,7 +239,7 @@ class PresolvedPlayers {
       for (final file in files.skip(_keepOnDisk)) {
         file.deleteSync();
       }
-    } catch (_) {
+    } on Object catch (_) {
       // A cache that cannot be trimmed is not worth an error.
     }
   }

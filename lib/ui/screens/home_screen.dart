@@ -3,22 +3,55 @@
 
 import 'dart:async' show unawaited;
 
-import 'package:material_ui/material_ui.dart';
 import 'package:m3e_core/m3e_core.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/state/pinned_picks_state.dart';
+import 'package:nixietube/ui/state/quick_picks.dart';
+import 'package:nixietube/ui/theme.dart';
+import 'package:nixietube/ui/widgets/artwork_image.dart';
+import 'package:nixietube/ui/widgets/cards.dart';
+import 'package:nixietube/ui/widgets/loading_placeholders.dart';
+import 'package:nixietube/ui/widgets/rails.dart';
+import 'package:nixietube/ui/widgets/screen_list.dart';
+import 'package:nixietube/ui/widgets/track_row.dart';
 import 'package:provider/provider.dart';
-import 'package:skeletonizer/skeletonizer.dart';
 import 'package:silky_scroll/silky_scroll.dart';
+import 'package:skeletonizer/skeletonizer.dart';
 
-import '../../core/models/models.dart';
-import '../app_state.dart';
-import '../state/pinned_picks_state.dart';
-import '../theme.dart';
-import '../widgets/screen_list.dart';
-import '../widgets/artwork_image.dart';
-import '../widgets/cards.dart';
-import '../widgets/loading_placeholders.dart';
-import '../widgets/rails.dart';
-import '../widgets/track_row.dart';
+/// How many bones each loading placeholder lays out: a browse rail's worth
+/// of covers, a song shelf's rows, and a Discover rail's cards, so a
+/// skeleton never changes shape while the real content lands.
+const _placeholderBrowseCards = 6;
+const _placeholderSongRows = 10;
+const _placeholderDiscoverCards = 12;
+
+/// The header avatar, and the smaller one a phone gets so the first row of
+/// content clears the fold.
+const _avatarSize = 44.0;
+const _compactAvatarSize = 32.0;
+
+/// Greeting hours, inclusive: morning is 5..11, afternoon 12..17, and
+/// anything else reads as evening.
+const _morningStartHour = 5;
+const _morningEndHour = 11;
+const _afternoonStartHour = 12;
+const _afternoonEndHour = 17;
+
+/// How many of the most recent plays "Jump back in" carries.
+const _jumpBackInCards = 14;
+
+/// The personal block only earns its place on the page once there are this
+/// many sources to fill it.
+const _minPersonalPickSources = 6;
+
+/// The quick-picks grid takes its column count from the grid width divided
+/// by this tile width, kept between [_minQuickPickCols] and
+/// [_maxQuickPickCols] columns.
+const double _quickPickTileWidth = 170;
+const int _minQuickPickCols = 3;
+const int _maxQuickPickCols = 6;
 
 /// Home screen with greeting, mood chips, the personal block (quick-picks
 /// grid, plus the liked-songs column on wide windows), and then the pinned
@@ -26,273 +59,14 @@ import '../widgets/track_row.dart';
 /// Albums made for you and the remaining personalized feed rows, with the
 /// trending rows (the user's country, then worldwide) last.
 class HomeScreen extends StatelessWidget {
+  /// Creates the home screen; it reads its state from the context.
   const HomeScreen({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    // HomeUiState is immutable (copyWith reassigns), so select detects
-    // changes by identity; the other fields it reads are all reassigned
-    // values too. The screen therefore rebuilds only when the home feed
-    // or one of its personalization inputs actually changes.
-    final home = context.select<AppState, HomeUiState>((s) => s.home);
-    final account = context.select<AppState, String?>((s) => s.account);
-    final activity = context.select<AppState, List<Track>>((s) => s.activity);
-    // Reassigned (not mutated) on history import, so these selects
-    // fire and quick picks re-rank. Local bumps mutate in place but
-    // always ride with an activity reassignment, which rebuilds anyway.
-    final playCounts = context.select<AppState, Map<String, int>>(
-      (s) => s.playCounts,
-    );
-    final historyTracks = context.select<AppState, List<Track>>(
-      (s) => s.historyTracks,
-    );
-    final discover = context.select<AppState, List<Track>>((s) => s.discover);
-    final discoverLoading = context.select<AppState, bool>(
-      (s) => s.discoverLoading,
-    );
-    final liked = context.select<AppState, List<Track>>((s) => s.liked);
-    final pins = context.select<AppState, List<ShelfItem>>(
-      (s) => s.pinnedPicks,
-    );
-    final accountAvatar = context.select<AppState, String?>(
-      (s) => s.accountAvatar,
-    );
-    // The grid's own readiness: liked songs and recent activity, not the
-    // whole library (playlists and artists take longer).
-    final quickPicksLoading = context.select<AppState, bool>(
-      (s) => s.quickPicksLoading,
-    );
-    final state = context.read<AppState>();
-    // Phones stack the sections a little tighter than the desktop does.
-    final sectionGap = homeSectionSpacingOf(context);
-    // Each feed owns its own sections and its own skeleton: the
-    // personalized rows paint as soon as their feed answers, Explore's
-    // rails and the Charts preview follow as theirs do.
-    final shelvesPending = home.shelvesLoading;
-    final explorePending = home.exploreLoading;
-    final chartsPending = home.chartsLoading;
-    if (home.error != null && home.shelves.isEmpty) {
-      return Center(
-        child: ErrorBox(message: home.error!, onRetry: () => state.loadHome()),
-      );
-    }
-    final songs = rankPickSongs(
-      activity: activity,
-      liked: liked,
-      history: historyTracks,
-      counts: playCounts,
-      nonce: state.quickPicksNonce,
-    );
-    final showPersonalPicks =
-        account != null && (songs.length + pins.length) >= 6;
-    // Fixed home sections, sourced from the pinned feeds in section
-    // order: the personalized feed carries the user's own rows (Listen
-    // again, Forgotten favorites), Explore the stable editorial rails
-    // (New releases, Trending) and the Charts feed the worldwide chart.
-    // Placeholders while loading keep the layout from popping in.
-    final listenAgain = shelvesPending
-        ? _placeholderSongShelf()
-        : firstShelfWithTitle(home.shelves, const ['listen again']);
-    final forgotten = shelvesPending
-        ? _placeholderBrowseShelf()
-        : firstShelfWithTitle(home.shelves, const ['forgotten']);
-    final newReleases = explorePending
-        ? _placeholderBrowseShelf()
-        : firstShelfWithTitle(home.explore, const ['new album', 'new release']);
-    // The country row's feed shelf is region-derived, so its header names
-    // the country the Charts feed reports; before that lands (or when it
-    // is unknown) the shelf keeps its own name.
-    final trending = explorePending
-        ? _placeholderSongShelf()
-        : firstShelfWithTitle(home.explore, const ['trend']);
-    final trendingTitle = home.country == null
-        ? 'Trending'
-        : 'Trending in ${home.country}';
-    final globalTrending = chartsPending
-        ? _placeholderSongShelf()
-        : home.globalTrending.isEmpty
-        ? null
-        : Shelf('', [for (final t in home.globalTrending) ShelfItem.song(t)]);
-    final recaps = shelvesPending
-        ? const <Shelf>[]
-        : [
-            for (final s in home.shelves)
-              if (s.title.toLowerCase().contains('recap')) s,
-          ];
-    // Everything not already pinned above renders after the fixed
-    // sections, still ranked so user-overlapping rows come first.
-    // Mix items are not repeated here: they already surface under
-    // "Albums made for you" (via [AppState.mixes]), so a leftover shelf
-    // that contains mixes (e.g. a mood playlist shelf) would otherwise
-    // show the same cards twice.
-    final leftovers = shelvesPending
-        ? const <Shelf>[]
-        : [
-                for (final s in home.shelves)
-                  if (isLeftoverShelf(
-                    s.title,
-                    showingPersonalPicks: showPersonalPicks,
-                  ))
-                    s,
-              ]
-              .map(
-                (s) => Shelf(
-                  s.title,
-                  s.items.where((item) => !AppState.isMixItem(item)).toList(),
-                  continuation: s.continuation,
-                ),
-              )
-              .where((s) => s.items.isNotEmpty)
-              .toList();
-    final rankedShelves = shelvesPending
-        ? const <Shelf>[]
-        : state.rankedHomeShelves(leftovers);
-    // The quick-picks grid keeps its skeleton until ITS data (account +
-    // library activity) is loaded — not until the home shelves land — so
-    // it paints as soon as the liked songs and activity arrive.
-    // Only signed-in users get it.
-    final gridLoading =
-        account != null && (quickPicksLoading || home.shelvesLoading);
-    final showGrid = gridLoading || showPersonalPicks;
-    return Container(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [
-            Theme.of(context).colorScheme.primaryContainer
-                .withValues(alpha: 0.35),
-            Theme.of(context).colorScheme.surface,
-          ],
-          stops: const [0.0, 0.45],
-        ),
-      ),
-      child: Skeletonizer(
-        // While the feed loads, the whole layout renders as skeletons and
-        // reveals in place (the shimmer comes from the theme config).
-        enabled: shelvesPending,
-        enableSwitchAnimation: true,
-        child: SilkyListView(
-          scrollSpeed: 1.5,
-          silkyScrollDuration: const Duration(milliseconds: 700),
-          animationCurve: Curves.easeOutQuart,
-          // Bottom clearance for the floating player bar overlay.
-          // The top inset keeps the greeting below the transparent
-          // status bar while the gradient above runs behind it.
-          padding: EdgeInsets.fromLTRB(
-            screenGutterOf(context),
-            screenPadding + MediaQuery.viewPaddingOf(context).top,
-            screenGutterOf(context),
-            screenPadding + playerBarClearance,
-          ),
-          children: [
-            _greeting(context, account: account, accountAvatar: accountAvatar),
-            SizedBox(height: sectionGap),
-            _moods(context, state),
-            // Personal block next, no matter what: the quick-picks
-            // grid (and the liked list on wide windows) or the
-            // jump-back-in fallback on sparse accounts always render
-            // above the fixed sections.
-            if (showGrid) ...[
-              // Own skeleton scope: the grid keeps shimmering until its
-              // own data (library) is ready, independent of the shelves.
-              // Pins stay out of skeleton pools (never mix real pins
-              // with placeholders).
-              Skeletonizer(
-                enabled: gridLoading,
-                enableSwitchAnimation: true,
-                child: _personal(
-                  context,
-                  state,
-                  songs,
-                  loading: gridLoading,
-                  pins: gridLoading ? const <ShelfItem>[] : pins,
-                ),
-              ),
-            ] else if (account != null && activity.isNotEmpty) ...[
-              _jumpBackIn(context, state),
-              SizedBox(height: sectionGap),
-            ],
-            // Personal sections first, then the editorial and trending
-            // rows. Browsable shelves render as horizontal cover rails;
-            // song-only shelves render as columns of rows that scroll
-            // sideways, save for the ones asked to read as covers (see
-            // [_ShelfSection.songRail]).
-            if (discover.isNotEmpty) ...[
-              _discover(context, state),
-              SizedBox(height: sectionGap),
-            ] else if (account != null && discoverLoading) ...[
-              // The rail is built from the library that just landed, so
-              // its slot is held open rather than inserting a row above
-              // the sections once the radios come back.
-              Skeletonizer(
-                enabled: true,
-                enableSwitchAnimation: true,
-                child: _discover(context, state, items: _placeholderDiscover()),
-              ),
-              SizedBox(height: sectionGap),
-            ],
-            if (listenAgain != null) ...[
-              _pending(
-                shelvesPending,
-                _ShelfSection(shelf: listenAgain, title: 'Listen Again'),
-              ),
-              SizedBox(height: sectionGap),
-            ],
-            if (forgotten != null) ...[
-              _pending(
-                shelvesPending,
-                _ShelfSection(
-                  shelf: forgotten,
-                  title: 'Forgotten favorites',
-                  songRail: true,
-                ),
-              ),
-              SizedBox(height: sectionGap),
-            ],
-            if (newReleases != null) ...[
-              _pending(
-                explorePending,
-                _ShelfSection(shelf: newReleases, title: 'New releases'),
-              ),
-              SizedBox(height: sectionGap),
-            ],
-            _albumsMadeForYou(context, state, shelvesPending, recaps),
-            for (final shelf in rankedShelves) ...[
-              _ShelfSection(shelf: shelf),
-              SizedBox(height: sectionGap),
-            ],
-            // Trending closes the screen, country first: the region row
-            // Explore serves, then the worldwide chart.
-            if (trending != null) ...[
-              _pending(
-                explorePending,
-                _ShelfSection(shelf: trending, title: trendingTitle),
-              ),
-              SizedBox(height: sectionGap),
-            ],
-            if (globalTrending != null) ...[
-              _pending(
-                chartsPending,
-                _ShelfSection(
-                  shelf: globalTrending,
-                  title: 'Trending globally',
-                ),
-              ),
-              SizedBox(height: sectionGap),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
 
   /// Keeps a section shimmering on its own once the personalized feed has
   /// painted: the outer scope is only enabled while those shelves are on
   /// their way, so a feed that is still in flight brings its own.
-  Widget _pending(bool pending, Widget child) => pending
-      ? Skeletonizer(enabled: true, enableSwitchAnimation: true, child: child)
-      : child;
+  Widget _pending(bool pending, Widget child) =>
+      pending ? Skeletonizer(enableSwitchAnimation: true, child: child) : child;
 
   /// Placeholder quick-picks while the personal data loads, so the grid
   /// is skeletonized instead of popping in later. The count is the grid's
@@ -305,8 +79,6 @@ class HomeScreen extends StatelessWidget {
           Track(
             videoId: 'skeleton-song-$i',
             title: 'Song title',
-            artists: const [],
-            thumbnails: const [],
           ),
         ),
     ];
@@ -315,7 +87,7 @@ class HomeScreen extends StatelessWidget {
   /// Placeholder browse rail (6 cards) for a skeleton fixed section, so
   /// the layout shows a stable cover rail instead of popping in later.
   Shelf _placeholderBrowseShelf() => Shelf('', [
-    for (var i = 0; i < 6; i++)
+    for (var i = 0; i < _placeholderBrowseCards; i++)
       ShelfItem.browse(
         title: 'Album title',
         subtitle: 'Artist name',
@@ -327,13 +99,11 @@ class HomeScreen extends StatelessWidget {
   /// Placeholder song shelf (10 rows) for a skeleton fixed section; the
   /// row columns stack these as two columns of five rows.
   Shelf _placeholderSongShelf() => Shelf('', [
-    for (var i = 0; i < 10; i++)
+    for (var i = 0; i < _placeholderSongRows; i++)
       ShelfItem.song(
         Track(
           videoId: 'skeleton-$i',
           title: 'Song title',
-          artists: const [],
-          thumbnails: const [],
         ),
       ),
   ]);
@@ -348,13 +118,14 @@ class HomeScreen extends StatelessWidget {
     // titleLarge instead of headlineMedium, and the name on one tight
     // line, so the first row of content is visible without scrolling.
     final compact = isCompactLayout(context);
-    final avatarSize = compact ? 32.0 : 44.0;
+    final avatarSize = compact ? _compactAvatarSize : _avatarSize;
     final hour = DateTime.now().hour;
-    final greeting = hour >= 5 && hour <= 11
+    final greeting = hour >= _morningStartHour && hour <= _morningEndHour
         ? 'Good morning'
-        : hour >= 12 && hour <= 17
+        : hour >= _afternoonStartHour && hour <= _afternoonEndHour
         ? 'Good afternoon'
         : 'Good evening';
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -428,6 +199,7 @@ class HomeScreen extends StatelessWidget {
   Widget _moods(BuildContext context, AppState state) {
     final moods = context.select<AppState, List<String>>((s) => s.home.moods);
     if (moods.isEmpty) return const SizedBox.shrink();
+
     return Column(
       children: [
         SizedBox(
@@ -438,6 +210,7 @@ class HomeScreen extends StatelessWidget {
             separatorBuilder: (_, _) => const SizedBox(width: 8),
             itemBuilder: (context, i) {
               final mood = moods[i];
+
               return ActionChip(
                 label: Text(mood),
                 onPressed: () => state.searchAndGo(mood),
@@ -477,6 +250,7 @@ class HomeScreen extends StatelessWidget {
         ),
     ];
     if (entries.isEmpty) return const SizedBox.shrink();
+
     return Column(
       children: [
         CardRail(
@@ -485,16 +259,19 @@ class HomeScreen extends StatelessWidget {
           itemBuilder: (context, i, width) {
             final entry = entries[i];
             final mix = entry.mix;
+
             return BrowseCard(
               item: entry.item,
               width: width,
               onTap: () {
                 if (mix != null) {
                   if (!loading) unawaited(state.playMix(mix));
+
                   return;
                 }
                 if (entry.item.isPlaylist) {
                   state.openPlaylistById(entry.item.browseId, item: entry.item);
+
                   return;
                 }
                 state.go(Screen.detail, detail: entry.item);
@@ -531,6 +308,7 @@ class HomeScreen extends StatelessWidget {
           // Phones keep just the grid: liked songs live in the
           // library's "Liked songs" playlist there.
           if (isCompactLayout(context)) return grid;
+
           // Narrow desktop windows: liked list capped at 400px, scrolling
           // inside.
           return Column(
@@ -541,6 +319,7 @@ class HomeScreen extends StatelessWidget {
             ],
           );
         }
+
         // Wide: cut the liked list to the grid's exact height so its rows
         // scroll/clip where the quick-pick tiles end.
         return Row(
@@ -567,12 +346,14 @@ class HomeScreen extends StatelessWidget {
 
   Widget _jumpBackIn(BuildContext context, AppState state) {
     final playingId = state.playerState.current?.videoId;
-    final tracks = state.activity.take(14).toList();
+    final tracks = state.activity.take(_jumpBackInCards).toList();
+
     return CardRail(
       title: 'Jump back in',
       itemCount: tracks.length,
       itemBuilder: (context, i, width) {
         final t = tracks[i];
+
         return TrackRailCard(
           track: t,
           width: width,
@@ -587,12 +368,10 @@ class HomeScreen extends StatelessWidget {
   /// Discover placeholders: a rail's worth of cards while the rail is
   /// still being built from the library that just landed.
   List<Track> _placeholderDiscover() => [
-    for (var i = 0; i < 12; i++)
+    for (var i = 0; i < _placeholderDiscoverCards; i++)
       Track(
         videoId: 'skeleton-d$i',
         title: 'Song title',
-        artists: const [],
-        thumbnails: const [],
       ),
   ];
 
@@ -601,6 +380,7 @@ class HomeScreen extends StatelessWidget {
     final tracks = items ?? state.discover;
     final loading = items != null;
     final playingId = state.playerState.current?.videoId;
+
     return CardRail(
       title: 'Discover',
       trailing: (height) => M3ETextButton(
@@ -619,6 +399,7 @@ class HomeScreen extends StatelessWidget {
       itemCount: tracks.length,
       itemBuilder: (context, i, width) {
         final t = tracks[i];
+
         return TrackRailCard(
           track: t,
           width: width,
@@ -630,11 +411,274 @@ class HomeScreen extends StatelessWidget {
       },
     );
   }
+
+  @override
+  Widget build(BuildContext context) {
+    // HomeUiState is immutable (copyWith reassigns), so select detects
+    // changes by identity; the other fields it reads are all reassigned
+    // values too. The screen therefore rebuilds only when the home feed
+    // or one of its personalization inputs actually changes.
+    final home = context.select<AppState, HomeUiState>((s) => s.home);
+    final account = context.select<AppState, String?>((s) => s.account);
+    final activity = context.select<AppState, List<Track>>((s) => s.activity);
+    // Reassigned (not mutated) on history import, so these selects
+    // fire and quick picks re-rank. Local bumps mutate in place but
+    // always ride with an activity reassignment, which rebuilds anyway.
+    final playCounts = context.select<AppState, Map<String, int>>(
+      (s) => s.playCounts,
+    );
+    final historyTracks = context.select<AppState, List<Track>>(
+      (s) => s.historyTracks,
+    );
+    final discover = context.select<AppState, List<Track>>((s) => s.discover);
+    final discoverLoading = context.select<AppState, bool>(
+      (s) => s.discoverLoading,
+    );
+    final liked = context.select<AppState, List<Track>>((s) => s.liked);
+    final pins = context.select<AppState, List<ShelfItem>>(
+      (s) => s.pinnedPicks,
+    );
+    final accountAvatar = context.select<AppState, String?>(
+      (s) => s.accountAvatar,
+    );
+    // The grid's own readiness: liked songs and recent activity, not the
+    // whole library (playlists and artists take longer).
+    final quickPicksLoading = context.select<AppState, bool>(
+      (s) => s.quickPicksLoading,
+    );
+    final state = context.read<AppState>();
+    // Phones stack the sections a little tighter than the desktop does.
+    final sectionGap = homeSectionSpacingOf(context);
+    // Each feed owns its own sections and its own skeleton: the
+    // personalized rows paint as soon as their feed answers, Explore's
+    // rails and the Charts preview follow as theirs do.
+    final shelvesPending = home.shelvesLoading;
+    final explorePending = home.exploreLoading;
+    final chartsPending = home.chartsLoading;
+    final homeError = home.error;
+    if (homeError != null && home.shelves.isEmpty) {
+      return Center(
+        child: ErrorBox(message: homeError, onRetry: state.loadHome),
+      );
+    }
+    // Memoised in the state on the identities it reads: the ranking walks
+    // the whole library, and this screen rebuilds for most reasons that
+    // leave the library alone.
+    final songs = state.quickPickSongs(
+      activity: activity,
+      liked: liked,
+      history: historyTracks,
+      counts: playCounts,
+    );
+    final showPersonalPicks =
+        account != null &&
+        (songs.length + pins.length) >= _minPersonalPickSources;
+    // Fixed home sections, sourced from the pinned feeds in section
+    // order: the personalized feed carries the user's own rows (Listen
+    // again, Forgotten favorites), Explore the stable editorial rails
+    // (New releases, Trending) and the Charts feed the worldwide chart.
+    // Placeholders while loading keep the layout from popping in.
+    final listenAgain = shelvesPending
+        ? _placeholderSongShelf()
+        : firstShelfWithTitle(home.shelves, const ['listen again']);
+    final forgotten = shelvesPending
+        ? _placeholderBrowseShelf()
+        : firstShelfWithTitle(home.shelves, const ['forgotten']);
+    final newReleases = explorePending
+        ? _placeholderBrowseShelf()
+        : firstShelfWithTitle(home.explore, const ['new album', 'new release']);
+    // The country row's feed shelf is region-derived, so its header names
+    // the country the Charts feed reports; before that lands (or when it
+    // is unknown) the shelf keeps its own name.
+    final trending = explorePending
+        ? _placeholderSongShelf()
+        : firstShelfWithTitle(home.explore, const ['trend']);
+    final trendingTitle = home.country == null
+        ? 'Trending'
+        : 'Trending in ${home.country}';
+    final globalTrending = chartsPending
+        ? _placeholderSongShelf()
+        : home.globalTrending.isEmpty
+        ? null
+        : Shelf('', [for (final t in home.globalTrending) ShelfItem.song(t)]);
+    final recaps = shelvesPending
+        ? const <Shelf>[]
+        : [
+            for (final s in home.shelves)
+              if (s.title.toLowerCase().contains('recap')) s,
+          ];
+    // Everything not already pinned above renders after the fixed
+    // sections, still ranked so user-overlapping rows come first.
+    // Mix items are not repeated here: they already surface under
+    // "Albums made for you" (via [AppState.mixes]), so a leftover shelf
+    // that contains mixes (e.g. a mood playlist shelf) would otherwise
+    // show the same cards twice.
+    // Rank the feed itself, then take the leftover rows out of the ranked
+    // list: ranking a fresh sub-list each build meant walking every item on
+    // the page for a list the memo had already seen. Ordering is a stable
+    // sort, so filtering after it keeps the same relative order.
+    final rankedShelves = shelvesPending
+        ? const <Shelf>[]
+        : [
+            for (final s in state.rankedHomeShelves(home.shelves))
+              if (isLeftoverShelf(
+                s.title,
+                showingPersonalPicks: showPersonalPicks,
+              ))
+                Shelf(
+                  s.title,
+                  s.items.where((item) => !AppState.isMixItem(item)).toList(),
+                  continuation: s.continuation,
+                ),
+          ].where((s) => s.items.isNotEmpty).toList();
+    // The quick-picks grid keeps its skeleton until ITS data (account +
+    // library activity) is loaded — not until the home shelves land — so
+    // it paints as soon as the liked songs and activity arrive.
+    // Only signed-in users get it.
+    final gridLoading =
+        account != null && (quickPicksLoading || home.shelvesLoading);
+    final showGrid = gridLoading || showPersonalPicks;
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            Theme.of(context).colorScheme.primaryContainer
+                .withValues(alpha: 0.35),
+            Theme.of(context).colorScheme.surface,
+          ],
+          stops: const [0.0, 0.45],
+        ),
+      ),
+      child: Skeletonizer(
+        // While the feed loads, the whole layout renders as skeletons and
+        // reveals in place (the shimmer comes from the theme config).
+        enabled: shelvesPending,
+        enableSwitchAnimation: true,
+        child: SilkyListView(
+          scrollSpeed: 1.5,
+          silkyScrollDuration: const Duration(milliseconds: 700),
+          animationCurve: Curves.easeOutQuart,
+          // Bottom clearance for the floating player bar overlay.
+          // The top inset keeps the greeting below the transparent
+          // status bar while the gradient above runs behind it.
+          padding: EdgeInsets.fromLTRB(
+            screenGutterOf(context),
+            screenPadding + MediaQuery.viewPaddingOf(context).top,
+            screenGutterOf(context),
+            screenPadding + playerBarClearance,
+          ),
+          children: [
+            _greeting(context, account: account, accountAvatar: accountAvatar),
+            SizedBox(height: sectionGap),
+            _moods(context, state),
+            // Personal block next, no matter what: the quick-picks
+            // grid (and the liked list on wide windows) or the
+            // jump-back-in fallback on sparse accounts always render
+            // above the fixed sections.
+            if (showGrid) ...[
+              // Own skeleton scope: the grid keeps shimmering until its
+              // own data (library) is ready, independent of the shelves.
+              // Pins stay out of skeleton pools (never mix real pins
+              // with placeholders).
+              Skeletonizer(
+                enabled: gridLoading,
+                enableSwitchAnimation: true,
+                child: _personal(
+                  context,
+                  state,
+                  songs,
+                  loading: gridLoading,
+                  pins: gridLoading ? const <ShelfItem>[] : pins,
+                ),
+              ),
+            ] else if (account != null && activity.isNotEmpty) ...[
+              _jumpBackIn(context, state),
+              SizedBox(height: sectionGap),
+            ],
+            // Personal sections first, then the editorial and trending
+            // rows. Browsable shelves render as horizontal cover rails;
+            // song-only shelves render as columns of rows that scroll
+            // sideways, save for the ones asked to read as covers (see
+            // [_ShelfSection.songRail]).
+            if (discover.isNotEmpty) ...[
+              _discover(context, state),
+              SizedBox(height: sectionGap),
+            ] else if (account != null && discoverLoading) ...[
+              // The rail is built from the library that just landed, so
+              // its slot is held open rather than inserting a row above
+              // the sections once the radios come back.
+              Skeletonizer(
+                enableSwitchAnimation: true,
+                child: _discover(context, state, items: _placeholderDiscover()),
+              ),
+              SizedBox(height: sectionGap),
+            ],
+            if (listenAgain != null) ...[
+              _pending(
+                shelvesPending,
+                _ShelfSection(shelf: listenAgain, title: 'Listen Again'),
+              ),
+              SizedBox(height: sectionGap),
+            ],
+            if (forgotten != null) ...[
+              _pending(
+                shelvesPending,
+                _ShelfSection(
+                  shelf: forgotten,
+                  title: 'Forgotten favorites',
+                  songRail: true,
+                ),
+              ),
+              SizedBox(height: sectionGap),
+            ],
+            if (newReleases != null) ...[
+              _pending(
+                explorePending,
+                _ShelfSection(shelf: newReleases, title: 'New releases'),
+              ),
+              SizedBox(height: sectionGap),
+            ],
+            _albumsMadeForYou(context, state, shelvesPending, recaps),
+            for (final shelf in rankedShelves) ...[
+              _ShelfSection(shelf: shelf),
+              SizedBox(height: sectionGap),
+            ],
+            // Trending closes the screen, country first: the region row
+            // Explore serves, then the worldwide chart.
+            if (trending != null) ...[
+              _pending(
+                explorePending,
+                _ShelfSection(shelf: trending, title: trendingTitle),
+              ),
+              SizedBox(height: sectionGap),
+            ],
+            if (globalTrending != null) ...[
+              _pending(
+                chartsPending,
+                _ShelfSection(
+                  shelf: globalTrending,
+                  title: 'Trending globally',
+                ),
+              ),
+              SizedBox(height: sectionGap),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 /// Columns the quick-picks grid lays out at [gridWidth]. Shared by the
 /// grid metrics and the loading skeleton, which fills every cell.
-int quickPickCols(double gridWidth) => (gridWidth / 170).floor().clamp(3, 6);
+int quickPickCols(double gridWidth) =>
+    (gridWidth / _quickPickTileWidth).floor().clamp(
+      _minQuickPickCols,
+      _maxQuickPickCols,
+    );
 
 /// Grid geometry shared by [_QuickPicksGrid] and the liked-list height
 /// computation, so both agree on the rendered grid height.
@@ -649,6 +693,7 @@ int quickPickCols(double gridWidth) => (gridWidth / 170).floor().clamp(3, 6);
   final shown = pickCount.clamp(0, cols * 3);
   final rows = shown == 0 ? 0 : (shown / cols).ceil();
   final tile = gridWidth / cols;
+
   return (cols: cols, shown: shown, rows: rows, tile: tile);
 }
 
@@ -657,6 +702,7 @@ int quickPickCols(double gridWidth) => (gridWidth / 170).floor().clamp(3, 6);
 /// under it, so the liked column can be cut to the same height.
 double quickPicksHeight(ThemeData theme, double gridWidth, int pickCount) {
   final m = quickPickMetrics(gridWidth, pickCount);
+
   return sectionHeadingHeight(theme) +
       sectionHeaderGap +
       m.rows * m.tile +
@@ -685,6 +731,7 @@ int quickPickPages(int pickCount) => pickCount <= 0
 /// the pool cannot fill it.
 int quickPickPageRows(int pickCount) {
   final shown = pickCount < phonePicksPerPage ? pickCount : phonePicksPerPage;
+
   return shown <= 0 ? 0 : (shown + 2) ~/ 3;
 }
 
@@ -694,77 +741,8 @@ double quickPickPageHeight(double gridWidth, int pickCount) {
   final rows = quickPickPageRows(pickCount);
   if (rows == 0) return 0;
   final tile = (gridWidth - quickPickGap * 2) / 3;
+
   return sectionHeaderGap + rows * tile + (rows - 1) * quickPickGap;
-}
-
-/// Quick-picks source pool in three tiers: replayed songs first
-/// (local or history play count above 1, any source), then recent
-/// songs played at most once, then older songs (liked or history
-/// tracks out of rotation here). Track objects come activity-first
-/// (freshest metadata), then liked, then history. Within each tier,
-/// tracks sort by `(_stableHash(videoId) ^ nonce)` — a stable
-/// pseudo-random order that varies per launch ([nonce] rotates)
-/// without re-dealing when the pool grows: newcomers slot in by
-/// hash rank while existing tiles keep their relative order, so
-/// background refreshes stop scrambling the grid. Capped at [cap]
-/// tracks. Pure for unit tests (also used by the grid tests).
-List<ShelfItem> rankPickSongs({
-  required List<Track> activity,
-  required List<Track> liked,
-  required List<Track> history,
-  required Map<String, int> counts,
-  int cap = 30,
-  int nonce = 0,
-}) {
-  final inActivity = <String>{for (final t in activity) t.videoId};
-  final seen = <String>{};
-  final replayed = <Track>[];
-  final recent = <Track>[];
-  final old = <Track>[];
-  void consider(Track t) {
-    if (t.videoId.isEmpty || !seen.add(t.videoId)) return;
-    if ((counts[t.videoId] ?? 0) > 1) {
-      replayed.add(t);
-    } else if (inActivity.contains(t.videoId)) {
-      recent.add(t);
-    } else {
-      old.add(t);
-    }
-  }
-
-  for (final t in activity) {
-    consider(t);
-  }
-  for (final t in liked) {
-    consider(t);
-  }
-  for (final t in history) {
-    consider(t);
-  }
-  int hashOrder(Track a, Track b) {
-    final c = (_stableHash(a.videoId) ^ nonce).compareTo(
-      _stableHash(b.videoId) ^ nonce,
-    );
-    return c != 0 ? c : a.videoId.compareTo(b.videoId);
-  }
-
-  replayed.sort(hashOrder);
-  recent.sort(hashOrder);
-  old.sort(hashOrder);
-  final ordered = [...replayed, ...recent, ...old].take(cap).toList();
-  return [for (final t in ordered) ShelfItem.song(t)];
-}
-
-/// Deterministic string hash (FNV-1a): unlike [String.hashCode],
-/// stable across runs and VMs, so tier orders (and their tests)
-/// don't depend on the runtime.
-int _stableHash(String s) {
-  var h = 0x811c9dc5;
-  for (var i = 0; i < s.length; i++) {
-    h ^= s.codeUnitAt(i);
-    h = (h * 0x01000193) & 0xffffffff;
-  }
-  return h;
 }
 
 /// Artwork identity for quick-picks diversity: the same cover is served
@@ -774,6 +752,7 @@ int _stableHash(String s) {
 String pickArtKey(Track track) {
   final art = track.displayArtwork;
   if (art == null || art.isEmpty) return 'id:${track.videoId}';
+
   return art.replaceFirst(RegExp(r'=w\d+-h\d+.*$'), '');
 }
 
@@ -796,6 +775,7 @@ List<ShelfItem> orderQuickPicks({
   bool fresh(ShelfItem item) {
     final k = PinnedPicksState.keyOf(item);
     if (k == null) return true;
+
     return seenIds.add(k);
   }
 
@@ -831,6 +811,7 @@ List<ShelfItem> orderQuickPicks({
     if (out.length >= slots) break;
     out.add(item);
   }
+
   return out;
 }
 
@@ -860,12 +841,6 @@ class _QuickPicksGridState extends State<_QuickPicksGrid> {
   final PageController _controller = PageController();
   int _page = 0;
 
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
   void _goToPage(int page) {
     if (!_controller.hasClients) return;
     _controller.animateToPage(
@@ -881,6 +856,7 @@ class _QuickPicksGridState extends State<_QuickPicksGrid> {
     final playingId = context.select<AppState, String?>(
       (s) => s.playerState.current?.videoId,
     );
+
     return LayoutBuilder(
       builder: (context, constraints) {
         // Pins count toward the slots and the row count: sizing the grid
@@ -937,6 +913,7 @@ class _QuickPicksGridState extends State<_QuickPicksGrid> {
           const innerRadius = Radius.circular(4);
           final row = index ~/ 3;
           final lastRow = (count / 3).ceil() - 1;
+
           return BorderRadius.only(
             topLeft: row == 0 && index % 3 == 0 ? radius : innerRadius,
             topRight: row == 0 && index % 3 == 2 ? radius : innerRadius,
@@ -954,6 +931,7 @@ class _QuickPicksGridState extends State<_QuickPicksGrid> {
               : const EdgeInsets.all(4);
           if (item is SongItem) {
             final t = item.track;
+
             return QuickPickCard(
               title: t.title,
               subtitle: t.artistNames(),
@@ -969,11 +947,11 @@ class _QuickPicksGridState extends State<_QuickPicksGrid> {
           // Pinned browsable entries (albums, artists, playlists).
           final b = item as BrowseItem;
           final art = b.thumbnails.isEmpty ? null : b.bestArtwork;
+
           return QuickPickCard(
             title: b.title,
             subtitle: b.subtitle,
             art: art,
-            playing: false,
             padding: tilePadding,
             borderRadius: radius,
             showArrow:
@@ -1010,6 +988,7 @@ class _QuickPicksGridState extends State<_QuickPicksGrid> {
               ],
             );
           }
+
           return Semantics(
             onLongPressHint: 'Pin or unpin to quick picks',
             child: GestureDetector(
@@ -1103,6 +1082,7 @@ class _QuickPicksGridState extends State<_QuickPicksGrid> {
         // expressive corners wrap the page instead of the whole grid.
         final pages = quickPickPages(picks.length);
         final page = pages == 0 ? 0 : _page.clamp(0, pages - 1);
+
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -1120,6 +1100,7 @@ class _QuickPicksGridState extends State<_QuickPicksGrid> {
                     picks.length,
                   );
                   final pagePicks = picks.sublist(start, end);
+
                   return GridView.builder(
                     gridDelegate:
                         const SliverGridDelegateWithFixedCrossAxisCount(
@@ -1152,6 +1133,12 @@ class _QuickPicksGridState extends State<_QuickPicksGrid> {
       },
     );
   }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
 }
 
 /// Page indicator for the phone quick-picks grid: one dot per page, the
@@ -1174,6 +1161,7 @@ class _PageDots extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+
     return Padding(
       padding: const EdgeInsets.only(top: 6),
       child: Row(
@@ -1242,6 +1230,7 @@ class _PersonalHeading extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final height = sectionHeadingHeight(theme);
+
     return Padding(
       padding: const EdgeInsets.only(bottom: sectionHeaderGap),
       child: Row(
@@ -1260,7 +1249,7 @@ class _PersonalHeading extends StatelessWidget {
                     Flexible(
                       child: Text(title, style: theme.textTheme.titleLarge),
                     ),
-                    if (note != null) ...[
+                    if (note case final caption?) ...[
                       const SizedBox(width: 8),
                       Flexible(
                         child: Tooltip(
@@ -1269,7 +1258,7 @@ class _PersonalHeading extends StatelessWidget {
                               'its playlist page only serves the ones it '
                               'renders — the rest cannot be loaded.',
                           child: Text(
-                            note!,
+                            caption,
                             overflow: TextOverflow.ellipsis,
                             style: theme.textTheme.bodySmall?.copyWith(
                               color: theme.colorScheme.onSurfaceVariant,
@@ -1305,6 +1294,7 @@ class _LikedSideList extends StatelessWidget {
       (s) => s.playerState.current?.videoId,
     );
     final note = state.likedLoadNote;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1334,6 +1324,7 @@ class _LikedSideList extends StatelessWidget {
             bottomClearance: 0,
             itemBuilder: (context, i) {
               final t = liked[i];
+
               return TrackRow(
                 track: t,
                 playing: t.videoId == playingId,
@@ -1357,6 +1348,7 @@ void _playShelfSong(AppState state, List<Track> songs, int index) {
   final tapped = songs[index];
   if (AppState.isMixSeed(tapped)) {
     unawaited(state.playMixSeed(tapped));
+
     return;
   }
   state.playSongs(songs, index);
@@ -1379,6 +1371,7 @@ Shelf? firstShelfWithTitle(List<Shelf> shelves, List<String> needles) {
       if (t.contains(n)) return s;
     }
   }
+
   return null;
 }
 
@@ -1389,6 +1382,7 @@ Shelf? firstShelfWithTitle(List<Shelf> shelves, List<String> needles) {
 bool isLeftoverShelf(String title, {required bool showingPersonalPicks}) {
   final t = title.toLowerCase();
   if (t == 'quick picks') return !showingPersonalPicks;
+
   return !(t.contains('listen again') ||
       t.contains('forgotten') ||
       t.contains('recap') ||
@@ -1467,6 +1461,7 @@ class _ShelfSection extends StatelessWidget {
           final item = shelf.items[i];
           if (item is SongItem) {
             final t = item.track;
+
             return BrowseCard(
               item: BrowseItem(
                 title: t.title,
@@ -1479,6 +1474,7 @@ class _ShelfSection extends StatelessWidget {
               onTap: () {
                 if (AppState.isMixSeed(t)) {
                   unawaited(state.playMixSeed(t));
+
                   return;
                 }
                 var idx = songs.indexWhere((s) => s.videoId == t.videoId);
@@ -1488,6 +1484,7 @@ class _ShelfSection extends StatelessWidget {
             );
           }
           final b = item as BrowseItem;
+
           return BrowseCard(
             item: b,
             width: width,
@@ -1502,6 +1499,7 @@ class _ShelfSection extends StatelessWidget {
         },
       );
     }
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1512,7 +1510,7 @@ class _ShelfSection extends StatelessWidget {
             mainAxisAlignment: MainAxisAlignment.end,
             children: [
               if (loadingMore)
-                SizedBox(
+                const SizedBox(
                   width: 20,
                   height: 20,
                   child: CircularProgressIndicator(strokeWidth: 2),

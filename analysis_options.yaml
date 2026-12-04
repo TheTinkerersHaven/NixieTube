@@ -1,13 +1,24 @@
-# This file configures the analyzer, which statically analyzes Dart code to
-# check for errors, warnings, and lints.
+# Static analysis for the app: strict type checks, the solid_lints rule set
+# with its diagnostics, and the flutter_lints rules solid_lints leaves out.
+# Dart Code Linter (DCL) and dependency_validator are configured below and in
+# dart_dependency_validator.yaml.
 #
-# The issues identified by the analyzer are surfaced in the UI of Dart-enabled
-# IDEs (https://dart.dev/tools#ides-and-editors). The analyzer can also be
-# invoked from the command line by running `flutter analyze`.
+# Run all three from the project root:
+#
+#   dart analyze
+#   dart run dart_code_linter:metrics analyze lib test integration_test tool
+#   dart run dependency_validator
+#
+# An info is fatal to `dart analyze`, and CI runs it before every build, so
+# every rule left on here has to stay at zero findings.
+#
+# Every rule of the three tools has been tried on this codebase. A rule is
+# on when the code either already satisfies it or has been brought to; the
+# rest are off, each with the number of findings it had when it was tried
+# and the reason it is left out. To take one up, turn it on, clear what it
+# reports, and move it to the on side.
 
-# The following line activates a set of recommended lints for Flutter apps,
-# packages, and plugins designed to encourage good coding practices.
-include: package:flutter_lints/flutter.yaml
+include: package:solid_lints/analysis_options.yaml
 
 analyzer:
   exclude:
@@ -19,24 +30,268 @@ analyzer:
     - windows/**
     - macos/**
 
-linter:
-  # The lint rules applied to this project can be customized in the
-  # section below to disable rules from the `package:flutter_lints/flutter.yaml`
-  # included above or to enable additional rules. A list of all available lints
-  # and their documentation is published at https://dart.dev/lints.
-  #
-  # Instead of disabling a lint rule for the entire project in the
-  # section below, it can also be suppressed for a single line of code
-  # or a specific dart file by using the `// ignore: name_of_lint` and
-  # `// ignore_for_file: name_of_lint` syntax on the line or in the file
-  # producing the lint.
-  rules:
-    # Futures kept explicit: fire-and-forget must opt in via `unawaited()`
-    # (the codebase already does this across lib/), so dropped network and
-    # IPC failures cannot slip through silently.
-    unawaited_futures: true
-    discarded_futures: true
-    cancel_subscriptions: true
+# solid_lints' own diagnostics need an analyzer plugin. It has to be named
+# by version: written as a map the analyzer skips it without a word, and
+# every diagnostic goes silent. Which of them run is set under
+# `solid_lints.diagnostics` below.
+#
+# DCL is deliberately absent. Its analysis-server plugin does not start
+# under this SDK — the published package declares no plugin class in its
+# pubspec, which is how the analyzer finds one — so its rules run through
+# its command-line tool only.
+plugins:
+  solid_lints: ^2.0.0
 
-# Additional information about this file can be found at
-# https://dart.dev/guides/language/analysis-options
+# Per-diagnostic switches for the plugin above; they override the defaults
+# that come with the included solid_lints file.
+solid_lints:
+  diagnostics:
+    # On.
+    avoid_debug_print_in_release: true
+    avoid_similar_names: true
+    avoid_unnecessary_return_variable: true
+    avoid_unnecessary_setstate: true
+    avoid_unnecessary_type_assertions: true
+    avoid_unrelated_type_assertions: true
+    double_literal_format: true
+    no_equal_then_else: true
+    prefer_last: true
+    proper_super_calls: true
+    use_descriptive_names_for_type_parameters: true
+    use_nearest_context: true
+    # On: every `!` in the tree is a value the code has already proved, not
+    # an assertion over a nullable it hopes is set.
+    avoid_non_null_assertion: true
+    # Off (195): unused parameters are mostly callback signatures.
+    avoid_unused_parameters: false
+    # Off (166): an empty catch is the best-effort shape of every
+    # integration.
+    no_empty_block: false
+    # Off (119): `late` is how the widgets hold their controllers.
+    avoid_late_keyword: false
+    # Off (5): mutable top-level variables are the seams the solver and the
+    # media session hook through (see `webviewSolveHook`).
+    avoid_global_state: false
+    # Off (85): a method that builds a widget is how Flutter is written.
+    avoid_returning_widgets: false
+    # On, with the rule's own two settings, because both of them name what
+    # this interface is made of rather than excusing it. `allowed_in_widget_params`
+    # lets a layout write `SizedBox(width: 12)` without christening every
+    # dimension; the `allowed` list is the numbers that are units rather than
+    # magic — a half for midpoints, a third for the icon's triangle, 60 for
+    # seconds in a minute, 100 for percent, 1000 for milliseconds in a second
+    # and 1024 for a kibibyte (on top of the rule's own -1, 0 and 1 for indices
+    # and increments). Everything else — HTTP statuses, byte caps, cache sizes,
+    # timeouts, string offsets, fixture measurements — is named.
+    no_magic_number:
+      allowed_in_widget_params: true
+      allowed: [-1, 0, 1, 2, 3, 60, 100, 1000, 1024]
+    # Off (85): `[0]` is read where the offset is the point — byte
+    # signatures such as `bytes[0] == 0xFF && bytes[1] == 0xD8`.
+    prefer_first: false
+    # Off (3): two of the three sites hold a long widget builder in each
+    # arm, where the statement form reads better than a ternary.
+    prefer_conditional_expressions: false
+    # The shape of a whole file, class or function — each a project of its
+    # own: cyclomatic_complexity (166), avoid_duplicate_code (112),
+    # prefer_match_file_name (107), function_lines_of_code (51),
+    # prefer_mirror_test_structure (50), named_parameters_ordering (65),
+    # prefer_early_return (16), feature_envy (11), avoid_final_with_getter
+    # (9: a read-only accessor over a private field is how AppState exposes
+    # its collaborators), number_of_parameters (7),
+    # avoid_multiple_declarations_per_file (249).
+    #
+    # member_ordering is on, with the order this project writes classes in:
+    # the constructors first, then the fields, the accessors and the methods.
+    # solid_lints' own default is the other way round — fields above the
+    # constructors — and every other tool here reads constructors first, so
+    # the order is stated rather than inherited. A widget's State keeps the
+    # lifecycle shape it already had: fields, then initState, then its own
+    # helpers, then the overrides, build and dispose.
+    member_ordering:
+      order:
+        - constructors
+        - public_fields
+        - private_fields
+        - public_getters
+        - private_getters
+        - public_setters
+        - private_setters
+        - public_methods
+        - private_methods
+      widgets_order:
+        - constructor
+        - named_constructor
+        - const_fields
+        - static_methods
+        - final_fields
+        - init_state_method
+        - var_fields
+        - private_methods
+        - overridden_public_methods
+        - build_method
+        - dispose_method
+    newline_before_return: true
+    cyclomatic_complexity: false
+    avoid_duplicate_code: false
+    prefer_match_file_name: false
+    function_lines_of_code: false
+    prefer_mirror_test_structure: false
+    named_parameters_ordering: false
+    prefer_early_return: false
+    feature_envy: false
+    avoid_final_with_getter: false
+    number_of_parameters: false
+    avoid_multiple_declarations_per_file: false
+
+# Dart Code Linter, for its command-line tool (see the note under `plugins`).
+# This is an explicit list, rule by rule: the tool drops a rule name it does
+# not recognise with only a warning, and 16 of the names in its own
+# `flutter_all` preset are among them, so `extends` silently ran fewer rules
+# than it promises. A rule that is off is left out rather than silenced,
+# because one the tool reports with no severity still prints.
+dart_code_linter:
+  rules:
+    # Widgets.
+    - always-remove-listener
+    - avoid-border-all
+    - avoid-expanded-as-spacer
+    - avoid-unnecessary-setstate
+    - avoid-wrapping-in-padding
+    - check-for-equals-in-render-object-setters
+    - consistent-update-render-object
+    - prefer-const-border-radius
+    - prefer-correct-edge-insets-constructor
+    - prefer-define-hero-tag
+    - use-setstate-synchronously
+    # Dart.
+    - avoid-cascade-after-if-null
+    - avoid-collection-methods-with-unrelated-types
+    - avoid-double-slash-imports
+    - avoid-duplicate-exports
+    - avoid-non-configurable-callbacks-in-init-state
+    - avoid-non-exhaustive-switch-on-sealed-classes
+    - avoid-unnecessary-type-assertions
+    - avoid-unnecessary-type-casts
+    - avoid-unnecessary-conditionals
+    - double-literal-format
+    - no-blank-line-before-single-return
+    - no-boolean-literal-compare
+    - no-equal-then-else
+    - prefer-commenting-analyzer-ignores
+    - prefer-correct-test-file-name
+    - prefer-correct-type-name
+    - prefer-enums-by-name
+    - prefer-immediate-return
+    - prefer-last
+    - prefer-media-query-direct-access
+    - prefer-trailing-comma
+    # Not followed (the number of findings when the rule was tried):
+    # - format-comment (3879): a comment paragraph is wrapped across lines,
+    #   and the rule judges each line on its own.
+    # - newline-before-return (1442) and member-ordering (1309): the shape
+    #   of a function or a class; solid_lints wants fields before
+    #   constructors and DCL the other way round, so one order has to be
+    #   chosen first.
+    # - no-magic-number (1877): every dimension in an interface is a number.
+    # - prefer-dot-shorthands (1499): Dart 3.10's `.value` form; a rewrite
+    #   of every typed construction in the app.
+    # - prefer-static-class (977): wants top-level functions and constants
+    #   moved into a class, which is not how Dart is written.
+    # - prefer-correct-identifier-length (735): `m`, `w`, `h` beside a
+    #   regular expression or a width and height are the readable names.
+    # - arguments-ordering (526): named arguments in declaration order.
+    # - avoid-ignoring-return-values (472): a `remove` whose answer is not
+    #   needed, and a subscription handed to the framework.
+    # - prefer-moving-to-variable (380)
+    # - prefer-named-record-fields (337): a positional `(width, height)` is
+    #   the clearer record.
+    # - avoid-non-null-assertion (374) and avoid-late-keyword (127): the
+    #   `!` and `late` follow the widget and controller patterns.
+    # - avoid-non-ascii-symbols (193): the interface and the comments use
+    #   typographic dashes, arrows and quotes on purpose.
+    # - prefer-first-or-null (170) and prefer-first (85): the offset is the
+    #   point in a byte signature.
+    # - avoid-redundant-async (94): taking `async` off a function body
+    #   changes when its errors surface.
+    # - avoid-returning-widgets (91): a method that builds a widget is how
+    #   Flutter is written.
+    # - no-equal-arguments (84): `toImage(size, size)` is the square case.
+    # - avoid-nested-conditional-expressions (67)
+    # - prefer-single-widget-per-file (110): small private widgets are
+    #   grouped with the screen that uses them.
+    # - prefer-extracting-callbacks (74)
+    # - avoid-substring (64): offsets into ASCII and byte strings.
+    # - prefer-single-quotes (60): a string that quotes an apostrophe reads
+    #   better in double quotes.
+    # - avoid-missing-enum-constant-in-map (47): a map keyed by platform
+    #   is complete without every platform.
+    # - binary-expression-operand-order (28): `8 + body.length` reads as
+    #   the header and then the body.
+    # - avoid-passing-async-when-sync-expected (25): an async closure on
+    #   `onPressed` is how a button starts work.
+    # - prefer-async-await (24): a `.then` chain is how the solver and the
+    #   save queue serialise their steps.
+    # - avoid-unused-parameters (20): mostly callback signatures.
+    # - avoid-top-level-members-in-tests (13): a helper beside the tests
+    #   that use it.
+    # - missing-test-assertion (9): assertions made through a helper are
+    #   not recognised, and a smoke test's assertion is the framework's
+    #   own exception check.
+    # - prefer-conditional-expressions (3): see the solid_lints note.
+    # - no-object-declaration (3): `Object?` is the right type for whatever
+    #   a decode or a failed call hands back.
+    # - prefer-using-list-view (1) and avoid-shrink-wrap-in-lists (2): the
+    #   two dialog lists shrink-wrap so the dialog hugs its content, and
+    #   the Now Playing column is a hand-tuned scroll layout that a
+    #   ListView would lay out differently.
+  anti-patterns:
+    - long-method
+    - long-parameter-list
+
+linter:
+  rules:
+    # flutter_lints rules that solid_lints does not carry, kept so nothing
+    # the project enforced before is lost by switching the include.
+    avoid_web_libraries_in_flutter: true
+    dangling_library_doc_comments: true
+    implicit_call_tearoffs: true
+    invalid_runtime_check_with_js_interop_types: true
+    library_annotations: true
+    library_private_types_in_public_api: true
+    null_closures: true
+    strict_top_level_inference: true
+    type_literal_in_constant_pattern: true
+    unintended_html_in_doc_comment: true
+    unnecessary_constructor_name: true
+    unnecessary_library_name: true
+    use_key_in_widget_constructors: true
+    use_null_aware_elements: true
+    use_string_in_part_of_directives: true
+    # Kept after trying it: the pubspec lists every dependency in string
+    # order, the `sdk:` ones included, with each comment beside its package.
+    sort_pub_dependencies: true
+
+    # solid_lints rules switched off, with the number of findings each had.
+    # Off (370): a catch that swallows is the documented best-effort shape of
+    # every integration, and `on X catch` would turn an unexpected error into
+    # a crash instead of a log line.
+    avoid_catches_without_on_clauses: true
+    # Off (144): the codebase chains where it reads as one object and calls
+    # separately where it does not.
+    cascade_invocations: false
+    # Off (68): 59 are tests reading decoded JSON; the rest are the isolate
+    # messages and JSON reads of the artwork store. Typing that layer is a
+    # project of its own.
+    avoid_dynamic_calls: false
+    # Off (44): URL and template strings the formatter cannot break, and
+    # prose and comments, which this project never hard-wraps.
+    lines_longer_than_80_chars: false
+    # Off (673): the codebase documents what needs explaining, not every
+    # public member.
+    public_member_api_docs: true
+    # Off (3 + 2): the two rules want opposite things for write-only state —
+    # one a setter, the other no setter without a getter — so neither can
+    # run while `set auth` and `setArtworkStore` keep their present shape.
+    avoid_setters_without_getters: false
+    use_setters_to_change_properties: false

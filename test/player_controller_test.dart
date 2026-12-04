@@ -3,15 +3,152 @@
 // metadata merges. No network, no audio.
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:nixietube/core/player/player_engine.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/innertube/stream_resolver.dart';
 import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/core/player/player_controller.dart';
+import 'package:nixietube/core/player/player_engine.dart';
 import 'package:nixietube/core/player/player_state.dart';
+
+// Fixture numbers, named: each test reads as intent rather than raw
+// milliseconds and decibels.
+
+/// Bitrate the fake resolver reports for an ordinary stream.
+const _streamBitrateBps = 128000;
+
+/// Bitrate of the opus stream the output-gain tests resolve.
+const _opusBitrateBps = 160000;
+
+/// Gap the fake settings leave between tracks when seamless is off.
+const _trackGapMs = 80;
+
+/// Length of the fake engine's track, in milliseconds.
+const _trackDurationMs = 200000;
+
+/// A position partway through a track: seeked, saved and resumed.
+const _resumePositionMs = 30000;
+
+/// A position past the 3s restart threshold, so `previous` goes back a track.
+const _pastRestartPositionMs = 5000;
+
+/// A seek past the end of the track, which clamps to its duration.
+const _pastEndPositionMs = 999999;
+
+/// A seek before the start of the track, which clamps to zero.
+const _beforeStartPositionMs = -5;
+
+/// A volume above the maximum, which clamps to 100.
+const _overMaxVolume = 150;
+
+/// The seek the retry and restart tests resume from, in milliseconds.
+const _seekTargetMs = 42000;
+
+/// The year stamped on the queue file to prove it is never rewritten.
+const _queueFileYear = 2001;
+
+/// The volume stored in a session file, restored on the next run.
+const _sessionVolume = 55;
+
+/// The volume a pre-split legacy session file carries.
+const _legacySessionVolume = 70;
+
+/// A saved position, restored onto the row that was playing.
+const _savedPositionMs = 15000;
+
+/// Length reported for the first row by a bulk `updateTrackDurations` call.
+const _firstTrackLengthSec = 145;
+
+/// Length reported for the second row by the same bulk update.
+const _secondTrackLengthSec = 222;
+
+/// Length the player response reports for a row that had none.
+const _resolvedStreamLengthSec = 187;
+
+/// Length the metadata panel reports, which never beats a catalog one.
+const _panelDurationSec = 178;
+
+/// Length a track already carries in the catalog.
+const _catalogDurationSec = 200;
+
+/// A dislike count the stats update has to keep when it sees -1.
+const _dislikeCount = 5;
+
+/// The old track's ghost position, near the end of its duration.
+const _ghostPositionMs = 180000;
+
+/// The ghost keepings advancing past the first reading.
+const _advancingGhostPositionMs = 181500;
+
+/// What the held bar publishes once the fresh-start hold expires.
+const _postHoldPositionMs = 2500;
+
+/// The first position the engine reports for a freshly opened track.
+const _firstPollPositionMs = 900;
+
+/// Where the user skipped to, two seconds in.
+const _skippedToPositionMs = 2000;
+
+/// A reading far ahead of the old track's floor, so never hidden as a tail.
+const _farAheadPositionMs = 210000;
+
+/// A reading in the old floor's neighbourhood, reached minutes later.
+const _nearOldFloorPositionMs = 208000;
+
+/// Where the outgoing track stopped: the tail the backend keeps reporting.
+const _oldTailPositionMs = 120000;
+
+/// The new track's own position once the tail has let go.
+const _afterTailPositionMs = 3000;
+
+/// A row index past the end of the queue.
+const _rowIndexOutOfRange = 5;
+
+/// A move target past the end of the queue.
+const _targetIndexOutOfRange = 9;
+
+/// An index `removeAt` reports as absent.
+const _removedIndexOutOfRange = 7;
+
+/// A 6 dB cut, as the Settings page stores it.
+const _attenuationDb = 6.0;
+
+/// A 20 dB cut: a tenth of the amplitude.
+const _heavyAttenuationDb = 20;
+
+/// How far a loud master sits above the reference, in dB.
+const _loudLoudnessDb = 6.0;
+
+/// How far a quiet master sits below the reference, in dB.
+const _quietLoudnessDb = -6.0;
+
+/// A master far enough above the reference to ask for more than the cap.
+const _veryLoudLoudnessDb = 30.0;
+
+/// A master far enough below the reference to ask for more than the cap.
+const _veryQuietLoudnessDb = -30.0;
+
+/// The correction the cap allows, in dB, either way.
+const _cappedGainDb = 12.0;
+
+/// Slack for comparing the decibel corrections, which go through a `pow`.
+const _exactTolerance = 1e-9;
+
+/// The volume a 6 dB boost from [_defaultVolume] reaches before the
+/// engine's own ceiling truncates it.
+const _boostedVolume = 100;
+
+/// The unattenuated volume the slider sits at.
+const _defaultVolume = 80;
+
+/// The volume left after a 6 dB cut from [_defaultVolume].
+const _attenuatedVolume = 40;
+
+/// The volume left after a 20 dB cut from [_defaultVolume].
+const _heavyAttenuationVolume = 8;
 
 class FakeEngine implements PlayerEngine {
   final List<PlayerEngineListener> listeners = [];
@@ -69,15 +206,18 @@ class FakeEngine implements PlayerEngine {
 
   @override
   Future<String?> play(String url, {String? nextUrl}) async {
-    if (playHook != null) return playHook!(url);
+    final hook = playHook;
+    if (hook != null) return hook(url);
     lastUrl = url;
     playedUrls.add(url);
     queued = nextUrl;
     final ok = playScript.isNotEmpty ? playScript.removeAt(0) : playResult;
     if (ok) {
       playing = true;
+
       return null;
     }
+
     return playFailure;
   }
 
@@ -103,6 +243,7 @@ class FakeEngine implements PlayerEngine {
     // Backends that are still opening the stream drop the seek outright.
     if (dropSeeks > 0) {
       dropSeeks--;
+
       return;
     }
     pos = ms;
@@ -183,8 +324,9 @@ PlayerController _controller(
     tube: tube,
     resolveStream: (id) async {
       onResolve?.call(id);
+
       return streams == null
-          ? ResolvedStream(url: 'https://x/$id', bitrate: 128000)
+          ? ResolvedStream(url: 'https://x/$id', bitrate: _streamBitrateBps)
           : streams[id];
     },
     refreshStream: onRefresh == null
@@ -196,6 +338,7 @@ PlayerController _controller(
         configDir ?? Directory.systemTemp.createTempSync('nt-player-test').path,
   );
   addTearDown(c.dispose);
+
   return c;
 }
 
@@ -244,9 +387,9 @@ void main() {
         engine: engine,
         tube: FakeTube(),
         resolveStream: (id) async =>
-            ResolvedStream(url: 'https://x/$id', bitrate: 128000),
+            ResolvedStream(url: 'https://x/$id', bitrate: _streamBitrateBps),
         seamlessPlayback: () => false,
-        trackGapMs: () => 80,
+        trackGapMs: () => _trackGapMs,
         configDirPath: Directory.systemTemp
             .createTempSync('nt-player-gap')
             .path,
@@ -262,9 +405,13 @@ void main() {
 
       engine.finish();
       await Future<void>.delayed(const Duration(milliseconds: 30));
-      expect(engine.playedUrls, [
-        'https://x/v1',
-      ], reason: 'the gap is still running');
+      expect(
+        engine.playedUrls,
+        [
+          'https://x/v1',
+        ],
+        reason: 'the gap is still running',
+      );
       expect(c.state.playing, isFalse);
 
       await Future<void>.delayed(const Duration(milliseconds: 300));
@@ -337,7 +484,7 @@ void main() {
       await _settle();
       expect(c.state.playing, isTrue);
       expect(engine.playedUrls, hasLength(1));
-      c.seekTo(30000);
+      c.seekTo(_resumePositionMs);
       await _settle();
 
       engine.emitError('the stream was refused');
@@ -361,9 +508,10 @@ void main() {
         tube: tube,
         resolveStream: (id) async {
           resolves++;
+
           return ResolvedStream(
             url: 'https://x/$id#$resolves',
-            bitrate: 128000,
+            bitrate: _streamBitrateBps,
           );
         },
         refreshStream: () async {
@@ -391,7 +539,7 @@ void main() {
         engine: engine,
         tube: tube,
         resolveStream: (id) async =>
-            ResolvedStream(url: 'https://x/$id', bitrate: 128000),
+            ResolvedStream(url: 'https://x/$id', bitrate: _streamBitrateBps),
         refreshStream: () async {
           refreshes++;
         },
@@ -440,7 +588,7 @@ void main() {
       await _settle();
       c.next();
       await _settle();
-      c.seekTo(5000);
+      c.seekTo(_pastRestartPositionMs);
       c.previous();
       expect(c.state.current?.videoId, 'v2');
       expect(engine.pos, 0);
@@ -530,12 +678,14 @@ void main() {
       c.playTracks([_track('v1')]);
       await _settle();
       expect(File('$dir/playback-session.json').existsSync(), isTrue);
+      expect(File('$dir/playback-queue.json').existsSync(), isTrue);
       c.stop();
       expect(c.state.stopped, isTrue);
       // The delete goes through the save chain, so a write queued a moment
       // earlier cannot recreate the file behind it.
       await c.flushSession();
       expect(File('$dir/playback-session.json').existsSync(), isFalse);
+      expect(File('$dir/playback-queue.json').existsSync(), isFalse);
     });
 
     test('engine error retries once then surfaces', () async {
@@ -560,20 +710,20 @@ void main() {
     test('seek clamps to duration and bumps the epoch', () async {
       final engine = FakeEngine();
       final c = _controller(engine);
-      c.playTracks([_track('v1', secs: 200)]);
+      c.playTracks([_track('v1')]);
       await _settle();
       final epoch = c.state.seekEpoch;
-      c.seekTo(999999);
-      expect(c.state.positionMs, 200000);
+      c.seekTo(_pastEndPositionMs);
+      expect(c.state.positionMs, _trackDurationMs);
       expect(c.state.seekEpoch, epoch + 1);
-      c.seekTo(-5);
+      c.seekTo(_beforeStartPositionMs);
       expect(c.state.positionMs, 0);
     });
 
     test('volume clamps to 0..100', () {
       final engine = FakeEngine();
       final c = _controller(engine);
-      c.setVolume(150);
+      c.setVolume(_overMaxVolume);
       expect(c.state.volume, 100);
       c.setVolume(-3);
       expect(c.state.volume, 0);
@@ -585,30 +735,30 @@ void main() {
       // tapped position while the audio kept playing from where it was.
       final engine = FakeEngine();
       final c = _controller(engine);
-      c.playTracks([_track('v1', secs: 200)]);
+      c.playTracks([_track('v1')]);
       await _settle();
       engine.dropSeeks = 1;
-      c.seekTo(42000);
+      c.seekTo(_seekTargetMs);
       expect(engine.seekCalls, 1);
-      expect(c.state.positionMs, 42000);
+      expect(c.state.positionMs, _seekTargetMs);
 
       // Rather than giving up on the target, it is asked for again once the
       // first attempt has had its window.
       await Future<void>.delayed(seekRetryAfter * 2);
       expect(engine.seekCalls, 2);
-      expect(engine.pos, 42000);
-      expect(c.state.positionMs, 42000);
+      expect(engine.pos, _seekTargetMs);
+      expect(c.state.positionMs, _seekTargetMs);
     });
 
     test('a seek that lands is only asked for once', () async {
       final engine = FakeEngine();
       final c = _controller(engine);
-      c.playTracks([_track('v1', secs: 200)]);
+      c.playTracks([_track('v1')]);
       await _settle();
-      c.seekTo(42000);
+      c.seekTo(_seekTargetMs);
       await Future<void>.delayed(seekRetryAfter + tickerInterval);
       expect(engine.seekCalls, 1);
-      expect(c.state.positionMs, 42000);
+      expect(c.state.positionMs, _seekTargetMs);
     });
   });
 
@@ -664,11 +814,11 @@ void main() {
       final dir = Directory.systemTemp.createTempSync('nt-sess').path;
       final engine = FakeEngine();
       final c = _controller(engine, configDir: dir);
-      c.playTracks([_track('v1', secs: 200), _track('v2')]);
+      c.playTracks([_track('v1'), _track('v2')]);
       await _settle();
       c.next();
       await _settle();
-      c.seekTo(30000);
+      c.seekTo(_resumePositionMs);
       c.togglePlayPause();
       await c.flushSession();
       final engine2 = FakeEngine();
@@ -676,7 +826,7 @@ void main() {
       expect(await c2.restoreSession(), isTrue);
       expect(c2.state.current?.videoId, 'v2');
       expect(c2.state.index, 1);
-      expect(c2.state.positionMs, 30000);
+      expect(c2.state.positionMs, _resumePositionMs);
       expect(c2.state.playing, isFalse);
       expect(engine2.lastUrl, isNull);
     });
@@ -689,7 +839,7 @@ void main() {
       await _settle();
       c.next();
       await _settle();
-      c.seekTo(30000);
+      c.seekTo(_resumePositionMs);
       c.togglePlayPause();
       await c.flushSession();
       final engine2 = FakeEngine();
@@ -698,7 +848,7 @@ void main() {
       // Playing the restored row starts where it was left, not at 0:00.
       c2.togglePlayPause();
       await _settle();
-      expect(engine2.pos, 30000);
+      expect(engine2.pos, _resumePositionMs);
       expect(c2.state.playing, isTrue);
     });
 
@@ -706,6 +856,128 @@ void main() {
       final engine = FakeEngine();
       final c = _controller(engine);
       expect(await c.restoreSession(), isFalse);
+    });
+
+    test('the queue is written once, the position on its own', () async {
+      final dir = Directory.systemTemp.createTempSync('nt-sess-split').path;
+      final c = _controller(FakeEngine(), configDir: dir);
+      c.playTracks([_track('v1'), _track('v2')]);
+      await _settle();
+      await c.flushSession();
+      final queueFile = File('$dir/playback-queue.json');
+      final cursorFile = File('$dir/playback-session.json');
+      expect(queueFile.existsSync(), isTrue);
+      expect(cursorFile.existsSync(), isTrue);
+      final queueJson = queueFile.readAsStringSync();
+      final cursorJson = cursorFile.readAsStringSync();
+
+      // Moving on replaces the state around the queue, never the queue: only
+      // the cursor is rewritten, and the queue file is not even touched.
+      queueFile.setLastModifiedSync(DateTime(2001));
+      c.next();
+      await _settle();
+      c.seekTo(_resumePositionMs);
+      await _settle();
+      c.togglePlayPause();
+      await c.flushSession();
+      expect(queueFile.readAsStringSync(), queueJson);
+      expect(queueFile.lastModifiedSync().year, _queueFileYear);
+      final cursor =
+          jsonDecode(cursorFile.readAsStringSync()) as Map<String, dynamic>;
+      expect(cursor['videoId'], 'v2');
+      expect(cursor['positionMs'], _resumePositionMs);
+      // The cursor carries no queue of its own any more.
+      expect(cursor.containsKey('queue'), isFalse);
+      expect(cursorJson, isNot(cursorFile.readAsStringSync()));
+    });
+
+    test('a cursor the queue no longer holds starts at the top', () async {
+      final dir = Directory.systemTemp.createTempSync('nt-sess-stale').path;
+      File('$dir/playback-queue.json').writeAsStringSync(
+        jsonEncode({
+          'version': 1,
+          'queue': [_track('v1').toJson(), _track('v2').toJson()],
+        }),
+      );
+      // The queue was rewritten after this was written: the row it names is
+      // now a different track, so the id is the only trustworthy part.
+      File('$dir/playback-session.json').writeAsStringSync(
+        jsonEncode({
+          'version': 2,
+          'videoId': 'gone',
+          'index': 1,
+          'positionMs': 42000,
+          'volume': 55,
+        }),
+      );
+      final c = _controller(FakeEngine(), configDir: dir);
+      expect(await c.restoreSession(), isTrue);
+      expect(c.state.current?.videoId, 'v1');
+      expect(c.state.index, 0);
+      // A position that belonged to another track is not inherited.
+      expect(c.state.positionMs, 0);
+      expect(c.state.volume, _sessionVolume);
+    });
+
+    test('the same track twice restores the row that was playing', () async {
+      final dir = Directory.systemTemp.createTempSync('nt-sess-dupe').path;
+      File('$dir/playback-queue.json').writeAsStringSync(
+        jsonEncode({
+          'version': 1,
+          'queue': [
+            _track('v1').toJson(),
+            _track('v2').toJson(),
+            _track('v1').toJson(),
+          ],
+        }),
+      );
+      File('$dir/playback-session.json').writeAsStringSync(
+        jsonEncode({
+          'version': 2,
+          'videoId': 'v1',
+          'index': 2,
+          'positionMs': 15000,
+          'volume': 80,
+        }),
+      );
+      final c = _controller(FakeEngine(), configDir: dir);
+      expect(await c.restoreSession(), isTrue);
+      // The last row, not the first one carrying the same id.
+      expect(c.state.index, 2);
+      expect(c.state.positionMs, _savedPositionMs);
+    });
+
+    test('a pre-split session file is read as both halves', () async {
+      final dir = Directory.systemTemp.createTempSync('nt-sess-legacy').path;
+      // One file holding the queue and the position, as 0.5 shipped it.
+      File('$dir/playback-session.json').writeAsStringSync(
+        jsonEncode({
+          'version': 1,
+          'queue': [_track('v1').toJson(), _track('v2').toJson()],
+          'index': 1,
+          'positionMs': 30000,
+          'volume': 70,
+        }),
+      );
+      final c = _controller(FakeEngine(), configDir: dir);
+      expect(await c.restoreSession(), isTrue);
+      expect(c.state.current?.videoId, 'v2');
+      expect(c.state.positionMs, _resumePositionMs);
+      expect(c.state.volume, _legacySessionVolume);
+
+      // Saving again splits it: the queue gets its own file and the cursor
+      // stops carrying one.
+      c.next();
+      await _settle();
+      c.togglePlayPause();
+      await _settle();
+      await c.flushSession();
+      expect(File('$dir/playback-queue.json').existsSync(), isTrue);
+      final cursor = jsonDecode(
+        File('$dir/playback-session.json').readAsStringSync(),
+      ) as Map<String, dynamic>;
+      expect(cursor.containsKey('queue'), isFalse);
+      expect(cursor['videoId'], 'v2');
     });
   });
 
@@ -746,12 +1018,12 @@ void main() {
       // count bulk ratings report.
       final changed = c.updateTrackDurations({'v1': 145, 'v2': 222});
       expect(changed, 3);
-      expect(c.state.current?.durationSec, 145);
-      expect(c.state.queue[0].durationSec, 145);
-      expect(c.state.queue[1].durationSec, 222);
+      expect(c.state.current?.durationSec, _firstTrackLengthSec);
+      expect(c.state.queue[0].durationSec, _firstTrackLengthSec);
+      expect(c.state.queue[1].durationSec, _secondTrackLengthSec);
       // Known lengths are never overwritten; junk and empties are no-ops.
       expect(c.updateTrackDurations({'v1': 55}), 0);
-      expect(c.state.queue[0].durationSec, 145);
+      expect(c.state.queue[0].durationSec, _firstTrackLengthSec);
       expect(c.updateTrackDurations({'v1': 0, 'v2': -3, 'v9': 30}), 0);
       expect(c.updateTrackDurations(<String, int>{}), 0);
     });
@@ -772,8 +1044,8 @@ void main() {
       await _settle();
       // Sources like home shelves ship no length, so the player response
       // is the only place this row's duration can come from.
-      expect(c.state.current?.durationSec, 187);
-      expect(c.state.queue[0].durationSec, 187);
+      expect(c.state.current?.durationSec, _resolvedStreamLengthSec);
+      expect(c.state.queue[0].durationSec, _resolvedStreamLengthSec);
       // A row that never resolved yet keeps its unknown length.
       expect(c.state.queue[1].durationSec, 0);
     });
@@ -783,11 +1055,11 @@ void main() {
       final c = _controller(engine);
       c.playTracks([_track('v1')]);
       await _settle();
-      c.updateTrackStats('v1', 100, 5);
+      c.updateTrackStats('v1', 100, _dislikeCount);
       expect(c.state.current?.likeCount, 100);
       c.updateTrackStats('v1', -1, -1);
       expect(c.state.current?.likeCount, 100);
-      expect(c.state.current?.dislikeCount, 5);
+      expect(c.state.current?.dislikeCount, _dislikeCount);
     });
 
     test('metadata replaces generic artists and merges thumbs', () async {
@@ -804,7 +1076,8 @@ void main() {
         thumbnails: const [Thumbnail('https://x/a.jpg')],
         title: ' T ',
       );
-      final t = c.state.current!;
+      final t = c.state.current;
+      if (t == null) fail('the played track is not current');
       expect(t.artistNames(), 'Real');
       expect(t.album?.kind, ReleaseKind.single);
       expect(t.thumbnails.map((e) => e.url), ['https://x/a.jpg']);
@@ -814,19 +1087,23 @@ void main() {
       final engine = FakeEngine();
       final c = _controller(engine);
       c.playTracks([
-        const Track(videoId: 'v1', title: 'T', durationSec: 0),
+        const Track(videoId: 'v1', title: 'T'),
         const Track(videoId: 'v2', title: 'U', durationSec: 200),
       ]);
       await _settle();
       // Search rows carry no length: the panel duration fills it in.
-      c.updateTrackMetadata('v1', durationSec: 178, explicit: true);
-      expect(c.state.queue[0].durationSec, 178);
+      c.updateTrackMetadata(
+        'v1',
+        durationSec: _panelDurationSec,
+        explicit: true,
+      );
+      expect(c.state.queue[0].durationSec, _panelDurationSec);
       expect(c.state.queue[0].explicit, isTrue);
       // Catalog durations win over later panel values.
-      c.updateTrackMetadata('v2', durationSec: 178);
-      expect(c.state.queue[1].durationSec, 200);
+      c.updateTrackMetadata('v2', durationSec: _panelDurationSec);
+      expect(c.state.queue[1].durationSec, _catalogDurationSec);
       // Explicit never unmarks.
-      c.updateTrackMetadata('v1', durationSec: 178);
+      c.updateTrackMetadata('v1', durationSec: _panelDurationSec);
       expect(c.state.queue[0].explicit, isTrue);
     });
 
@@ -841,7 +1118,8 @@ void main() {
         'v1',
         album: const AlbumRef('Other', kind: ReleaseKind.ep, year: '2024'),
       );
-      final t = c.state.current!;
+      final t = c.state.current;
+      if (t == null) fail('the played track is not current');
       expect(t.album?.name, 'Other');
       expect(t.album?.kind, ReleaseKind.ep);
       expect(t.album?.year, '2024');
@@ -915,9 +1193,10 @@ void main() {
           calls['resolve'] = (calls['resolve'] ?? 0) + 1;
           resolves++;
           if (resolve != null) return resolve(id);
+
           return ResolvedStream(
             url: 'https://x/$id#$resolves',
-            bitrate: 128000,
+            bitrate: _streamBitrateBps,
           );
         },
         resetStream: () async {
@@ -926,6 +1205,7 @@ void main() {
         createEngine: () {
           final e = FakeEngine()..playResult = !failFresh;
           made.add(e);
+
           return e;
         },
         configDirPath: Directory.systemTemp
@@ -933,6 +1213,7 @@ void main() {
             .path,
       );
       addTearDown(c.dispose);
+
       return (c, first, made, calls);
     }
 
@@ -945,7 +1226,11 @@ void main() {
           n++;
           // First family is dead (edge rejects it); post-reset mint works.
           if (n == 1) return null;
-          return ResolvedStream(url: 'https://x/$id#fresh', bitrate: 128000);
+
+          return ResolvedStream(
+            url: 'https://x/$id#fresh',
+            bitrate: _streamBitrateBps,
+          );
         },
       );
       c.playTracks([_track('v1')]);
@@ -997,7 +1282,7 @@ void main() {
       final (c, _, made, _) = build(first: first);
       c.playTracks([_track('v1')]);
       await _settle();
-      c.seekTo(42000);
+      c.seekTo(_seekTargetMs);
       await _settle();
       first.playScript.add(false);
       first.fail('boom');
@@ -1008,7 +1293,7 @@ void main() {
       expect(made, hasLength(1));
       expect(first.released, isTrue);
       // Resumed where the old handle died, not from zero.
-      expect(made.single.pos, 42000);
+      expect(made.single.pos, _seekTargetMs);
     });
 
     test('hung engine open times out instead of wedging the track', () async {
@@ -1017,7 +1302,7 @@ void main() {
         engine: first,
         tube: FakeTube(),
         resolveStream: (id) async =>
-            ResolvedStream(url: 'https://x/$id', bitrate: 128000),
+            ResolvedStream(url: 'https://x/$id', bitrate: _streamBitrateBps),
         playTimeout: const Duration(milliseconds: 200),
         configDirPath: Directory.systemTemp.createTempSync('nt-hang-test').path,
       );
@@ -1040,11 +1325,36 @@ void main() {
       final c = _controller(engine);
       c.playTracks(ids.map(_track).toList());
       await _settle();
+
       return c;
     }
 
     List<String> queueIds(PlayerController c) =>
         c.state.queue.map((t) => t.videoId).toList();
+
+    test('enqueueTracks appends behind the queue and keeps playing', () async {
+      final engine = FakeEngine();
+      final c = await playingQueue(engine, ['v1', 'v2']);
+
+      expect(c.enqueueTracks([_track('x1'), _track('x2')]), 2);
+      expect(queueIds(c), ['v1', 'v2', 'x1', 'x2']);
+      // The current song keeps its slot, its stream and its position.
+      expect(c.state.index, 0);
+      expect(c.state.current?.videoId, 'v1');
+      expect(engine.playedUrls, ['https://x/v1']);
+      expect(c.state.playing, isTrue);
+      // Nothing to add is not an edit.
+      expect(c.enqueueTracks(const []), 0);
+      expect(queueIds(c), ['v1', 'v2', 'x1', 'x2']);
+    });
+
+    test('a repeat of a song already queued is kept', () async {
+      final engine = FakeEngine();
+      final c = await playingQueue(engine, ['v1', 'v2']);
+      c.enqueueTracks([_track('v2')]);
+      // Queueing a record twice is a request, not a slip to correct.
+      expect(queueIds(c), ['v1', 'v2', 'v2']);
+    });
 
     test('moveQueue reorders and tracks the current song', () async {
       final engine = FakeEngine();
@@ -1067,8 +1377,8 @@ void main() {
       final c = await playingQueue(engine, ['v1', 'v2']);
       final before = queueIds(c);
       c.moveQueue(0, 0);
-      c.moveQueue(5, 0);
-      c.moveQueue(0, 9);
+      c.moveQueue(_rowIndexOutOfRange, 0);
+      c.moveQueue(0, _targetIndexOutOfRange);
       expect(queueIds(c), before);
       expect(c.state.index, 0);
     });
@@ -1081,7 +1391,7 @@ void main() {
       expect(c.state.index, 0);
       expect(c.state.current?.videoId, 'v1');
       expect(c.state.playing, isTrue);
-      expect(c.removeAt(7), isFalse);
+      expect(c.removeAt(_removedIndexOutOfRange), isFalse);
     });
 
     test('removeAt before the current song shifts the index', () async {
@@ -1117,7 +1427,7 @@ void main() {
     });
 
     test('fresh-start hold masks the old track ghost position', () async {
-      final engine = FakeEngine()..dur = 200000;
+      final engine = FakeEngine()..dur = _trackDurationMs;
       final c = await playingQueue(engine, ['v1', 'v2']);
       c.next();
       await _settle();
@@ -1125,19 +1435,19 @@ void main() {
       expect(c.state.positionMs, 0);
       // The engine still reports the old track's position on the
       // first polls: held at 0 instead of teleporting the slider.
-      engine.pos = 180000;
+      engine.pos = _ghostPositionMs;
       await Future<void>.delayed(const Duration(milliseconds: 600));
       expect(c.state.positionMs, 0);
       // The engine restarts at 0: the hold releases and progress flows.
       engine.pos = 0;
       await Future<void>.delayed(const Duration(milliseconds: 600));
-      engine.pos = 2500;
+      engine.pos = _postHoldPositionMs;
       await Future<void>.delayed(const Duration(milliseconds: 600));
-      expect(c.state.positionMs, 2500);
+      expect(c.state.positionMs, _postHoldPositionMs);
     });
 
     test('a ghost that keeps advancing is still held at the start', () async {
-      final engine = FakeEngine()..dur = 200000;
+      final engine = FakeEngine()..dur = _trackDurationMs;
       final c = await playingQueue(engine, ['v1', 'v2']);
       c.next();
       await _settle();
@@ -1147,17 +1457,17 @@ void main() {
       // after the next one opens. Moving is not proof of a restart: the
       // bar has to stay at the start instead of jumping forward and
       // sweeping back.
-      engine.pos = 180000;
+      engine.pos = _ghostPositionMs;
       await Future<void>.delayed(const Duration(milliseconds: 600));
-      engine.pos = 181500;
+      engine.pos = _advancingGhostPositionMs;
       await Future<void>.delayed(const Duration(milliseconds: 600));
       expect(c.state.positionMs, 0);
       // Back near zero is the restart: progress flows from there.
       engine.pos = 0;
       await Future<void>.delayed(const Duration(milliseconds: 600));
-      engine.pos = 900;
+      engine.pos = _firstPollPositionMs;
       await Future<void>.delayed(const Duration(milliseconds: 600));
-      expect(c.state.positionMs, 900);
+      expect(c.state.positionMs, _firstPollPositionMs);
     });
 
     test('insertAt restores a removed song for undo', () async {
@@ -1196,6 +1506,7 @@ void main() {
       c.playTracks(ids.map(_track).toList());
       await _settle();
       expect(c.state.playing, isTrue);
+
       return c;
     }
 
@@ -1285,7 +1596,7 @@ void main() {
     });
   });
 
-  group('the outgoing track\'s tail', () {
+  group("the outgoing track's tail", () {
     /// One poll of the player's own ticker.
     Future<void> poll() =>
         Future<void>.delayed(const Duration(milliseconds: 600));
@@ -1299,11 +1610,11 @@ void main() {
       // The engine starts the track and its first reports arrive, then the
       // user skips two seconds in — a floor low enough that the outgoing
       // tail's guard used to cover every position the new track could reach.
-      engine.pos = 900;
+      engine.pos = _firstPollPositionMs;
       await poll();
-      engine.pos = 2000;
+      engine.pos = _skippedToPositionMs;
       await poll();
-      expect(c.state.positionMs, 2000);
+      expect(c.state.positionMs, _skippedToPositionMs);
 
       c.next();
       await _settle();
@@ -1330,11 +1641,11 @@ void main() {
       final c = _controller(engine);
       c.playTracks([_track('v1'), _track('v2')]);
       await _settle();
-      engine.pos = 900;
+      engine.pos = _firstPollPositionMs;
       await poll();
-      engine.pos = 210000;
+      engine.pos = _farAheadPositionMs;
       await poll();
-      expect(c.state.positionMs, 210000);
+      expect(c.state.positionMs, _farAheadPositionMs);
 
       // Skipped at the very end, so the new track reaches the old floor's
       // neighbourhood minutes later: that read is progress, not a tail.
@@ -1342,9 +1653,9 @@ void main() {
       await _settle();
       engine.pos = 0;
       await poll();
-      engine.pos = 208000;
+      engine.pos = _nearOldFloorPositionMs;
       await poll();
-      expect(c.state.positionMs, 208000);
+      expect(c.state.positionMs, _nearOldFloorPositionMs);
     });
 
     test('the old tail is still hidden when it arrives late', () async {
@@ -1352,23 +1663,23 @@ void main() {
       final c = _controller(engine);
       c.playTracks([_track('v1'), _track('v2')]);
       await _settle();
-      engine.pos = 900;
+      engine.pos = _firstPollPositionMs;
       await poll();
-      engine.pos = 120000;
+      engine.pos = _oldTailPositionMs;
       await poll();
-      expect(c.state.positionMs, 120000);
+      expect(c.state.positionMs, _oldTailPositionMs);
 
       // The backend keeps reporting where the last song stopped for a poll.
       c.next();
       await _settle();
-      engine.pos = 120000;
+      engine.pos = _oldTailPositionMs;
       await poll();
       expect(c.state.positionMs, 0);
       engine.pos = 0;
       await poll();
-      engine.pos = 3000;
+      engine.pos = _afterTailPositionMs;
       await poll();
-      expect(c.state.positionMs, 3000);
+      expect(c.state.positionMs, _afterTailPositionMs);
     });
   });
 
@@ -1386,7 +1697,7 @@ void main() {
         tube: FakeTube(),
         resolveStream: (id) async => ResolvedStream(
           url: 'https://x/$id',
-          bitrate: 160000,
+          bitrate: _opusBitrateBps,
           codec: 'opus',
           loudnessDb: loudnessDb,
         ),
@@ -1397,49 +1708,98 @@ void main() {
             .path,
       );
       addTearDown(c.dispose);
+
       return c;
     }
 
     test('attenuation comes off the engine volume, not the slider', () async {
       final engine = FakeEngine();
-      final c = gainController(engine, attenuation: () => 6);
+      final c = gainController(engine, attenuation: () => _attenuationDb);
       c.playTracks([_track('v1')]);
       await _settle();
 
       // 6 dB is a hair over half the amplitude: 80 * 10^(-6/20) = 40.1.
-      expect(engine.volume, 40);
-      expect(c.state.volume, 80);
+      expect(engine.volume, _attenuatedVolume);
+      expect(c.state.volume, _defaultVolume);
     });
 
-    test(
-      'a loud track is brought to the reference, a quiet one left',
-      () async {
-        final engine = FakeEngine();
-        final c = gainController(engine, normalize: () => true, loudnessDb: 6);
-        c.playTracks([_track('v1')]);
-        await _settle();
-        expect(engine.volume, 40);
+    test('a loud track comes down and a quiet one comes up', () async {
+      final engine = FakeEngine();
+      final c = gainController(
+        engine,
+        normalize: () => true,
+        loudnessDb: _loudLoudnessDb,
+      );
+      c.playTracks([_track('v1')]);
+      await _settle();
+      expect(engine.volume, _attenuatedVolume);
+      expect(c.normalizationGainDb, closeTo(-_loudLoudnessDb, _exactTolerance));
 
-        // The same correction is a no-op on a track already at or below the
-        // reference: normalisation never amplifies.
-        final quietEngine = FakeEngine();
-        final quietC = gainController(
-          quietEngine,
-          normalize: () => true,
-          loudnessDb: -6,
-        );
-        quietC.playTracks([_track('v2')]);
-        await _settle();
-        expect(quietEngine.volume, 80);
-        // The loudness the resolver reported is on the state too, which is
-        // where the pill reads it.
-        expect(quietC.state.quality?.loudnessDb, -6);
-      },
-    );
+      // The other direction: a master below the reference is lifted towards
+      // it, so the toggle no longer only ever takes level away.
+      final quietEngine = FakeEngine();
+      final quietC = gainController(
+        quietEngine,
+        normalize: () => true,
+        loudnessDb: _quietLoudnessDb,
+      );
+      quietC.playTracks([_track('v2')]);
+      await _settle();
+      expect(quietEngine.volume, _boostedVolume);
+      expect(
+        quietC.normalizationGainDb,
+        closeTo(-_quietLoudnessDb, _exactTolerance),
+      );
+      // The state keeps the slider's own value, so the bar still reads what
+      // the user set.
+      expect(quietC.state.volume, _defaultVolume);
+      // The loudness the resolver reported is on the state too, which is
+      // where the pill reads it.
+      expect(quietC.state.quality?.loudnessDb, _quietLoudnessDb);
+    });
+
+    test('the correction stops at the cap in both directions', () async {
+      final loud = gainController(
+        FakeEngine(),
+        normalize: () => true,
+        loudnessDb: _veryLoudLoudnessDb,
+      );
+      loud.playTracks([_track('v1')]);
+      await _settle();
+      expect(
+        loud.normalizationGainDb,
+        closeTo(-_cappedGainDb, _exactTolerance),
+      );
+
+      final quiet = gainController(
+        FakeEngine(),
+        normalize: () => true,
+        loudnessDb: _veryQuietLoudnessDb,
+      );
+      quiet.playTracks([_track('v2')]);
+      await _settle();
+      expect(
+        quiet.normalizationGainDb,
+        closeTo(_cappedGainDb, _exactTolerance),
+      );
+    });
+
+    test('nothing is corrected unless normalisation is on', () async {
+      final engine = FakeEngine();
+      final c = gainController(
+        engine,
+        normalize: () => false,
+        loudnessDb: _quietLoudnessDb,
+      );
+      c.playTracks([_track('v1')]);
+      await _settle();
+      expect(c.normalizationGainDb, isNull);
+      expect(engine.volume, _defaultVolume);
+    });
 
     test('the correction is off unless asked for', () async {
       final engine = FakeEngine();
-      final loudnessDb = 6.0;
+      const loudnessDb = 6.0;
       var normalize = false;
       final c = gainController(
         engine,
@@ -1448,14 +1808,14 @@ void main() {
       );
       c.playTracks([_track('v1')]);
       await _settle();
-      expect(engine.volume, 80);
+      expect(engine.volume, _defaultVolume);
 
       // Turning it on applies to the track already playing, rather than
       // waiting for the next one.
       normalize = true;
       c.refreshGain();
       await _settle();
-      expect(engine.volume, 40);
+      expect(engine.volume, _attenuatedVolume);
     });
 
     test('the trim applies with no track loaded', () async {
@@ -1465,26 +1825,28 @@ void main() {
         engine,
         attenuation: () => attenuation.toDouble(),
       );
-      expect(engine.volume, 80);
+      expect(engine.volume, _defaultVolume);
 
-      attenuation = 20;
+      attenuation = _heavyAttenuationDb;
       c.refreshGain();
       await _settle();
       // 20 dB is a tenth of the amplitude.
-      expect(engine.volume, 8);
+      expect(engine.volume, _heavyAttenuationVolume);
     });
 
-    test('a skip re-applies the new track\'s own loudness', () async {
+    test("a skip re-applies the new track's own loudness", () async {
       final engine = FakeEngine();
-      var loudness = -2.0;
+      // A master sitting exactly at the reference leaves the volume alone,
+      // so the skip below is what moves it.
+      var loudness = 0.0;
       final c = PlayerController(
         engine: engine,
         tube: FakeTube(),
         resolveStream: (id) async => ResolvedStream(
           url: 'https://x/$id',
-          bitrate: 160000,
+          bitrate: _opusBitrateBps,
           codec: 'opus',
-          loudnessDb: id == 'v2' ? 6.0 : loudness,
+          loudnessDb: id == 'v2' ? _loudLoudnessDb : loudness,
         ),
         normalizeLoudness: () => true,
         configDirPath: Directory.systemTemp
@@ -1494,17 +1856,21 @@ void main() {
       addTearDown(c.dispose);
       c.playTracks([_track('v1')]);
       await _settle();
-      expect(engine.volume, 80);
+      expect(engine.volume, _defaultVolume);
 
-      loudness = 6;
+      loudness = _loudLoudnessDb;
       c.playTracks([_track('v1'), _track('v2')], 1);
       await _settle();
-      expect(engine.volume, 40);
+      expect(engine.volume, _attenuatedVolume);
     });
 
     test('a stopped queue forgets the loudness', () async {
       final engine = FakeEngine();
-      final c = gainController(engine, normalize: () => true, loudnessDb: 6);
+      final c = gainController(
+        engine,
+        normalize: () => true,
+        loudnessDb: _loudLoudnessDb,
+      );
       c.playTracks([_track('v1')]);
       await _settle();
       expect(c.state.quality, isNotNull);
@@ -1513,7 +1879,7 @@ void main() {
       await _settle();
       expect(c.state.quality, isNull);
       // Back to the unnormalised slider.
-      expect(engine.volume, 80);
+      expect(engine.volume, _defaultVolume);
     });
   });
 

@@ -1,20 +1,25 @@
 // About card for artist bios: clipped text with a "Show more" dialog
 // that only appears when the text is actually clipped.
 
-import 'package:material_ui/material_ui.dart';
 import 'package:m3e_core/m3e_core.dart';
-
-import '../theme.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:nixietube/ui/theme.dart';
 
 /// About card used beside (or under) the top songs. Takes its natural
 /// height; "Show more" only appears when the text is actually clipped.
 class AboutCard extends StatelessWidget {
+  /// Creates the card showing [text], sized by [fillHeight].
   const AboutCard({required this.text, this.fillHeight = false, super.key});
 
-  final String text;
-  final bool fillHeight;
-
   static const _maxLines = 8;
+
+  /// The prose shown under the 'About' heading: an artist's or an album's
+  /// description.
+  final String text;
+
+  /// Whether the card takes the height its parent gives it, filling it with as
+  /// many lines as fit, instead of its natural height of at most eight lines.
+  final bool fillHeight;
 
   void _showMore(BuildContext context) {
     showDialog(
@@ -28,13 +33,16 @@ class AboutCard extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('About', style: Theme.of(context).textTheme.titleLarge),
+                Text(
+                  'About',
+                  style: Theme.of(dialogContext).textTheme.titleLarge,
+                ),
                 const SizedBox(height: spaceMd),
                 Flexible(
                   child: SingleChildScrollView(
                     child: Text(
                       text,
-                      style: Theme.of(context).textTheme.bodyMedium,
+                      style: Theme.of(dialogContext).textTheme.bodyMedium,
                     ),
                   ),
                 ),
@@ -58,6 +66,7 @@ class AboutCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final style = theme.textTheme.bodyMedium;
+
     return Card(
       color: theme.colorScheme.surfaceContainerLow,
       child: Padding(

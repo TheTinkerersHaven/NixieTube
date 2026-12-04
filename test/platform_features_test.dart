@@ -20,6 +20,17 @@ void main() {
     }
   });
 
+  test('only the media_kit hosts carry the cubic volume curve', () {
+    // Linux and Windows play through just_audio_media_kit (mpv, whose
+    // volume is the cube of the amplitude); macOS has no media_kit plugin
+    // and the phones take a linear fraction.
+    expect(engineVolumeIsCubic(AppPlatform.linux), isTrue);
+    expect(engineVolumeIsCubic(AppPlatform.windows), isTrue);
+    expect(engineVolumeIsCubic(AppPlatform.macOS), isFalse);
+    expect(engineVolumeIsCubic(AppPlatform.android), isFalse);
+    expect(engineVolumeIsCubic(AppPlatform.ios), isFalse);
+  });
+
   test('phones have no desktop session, tray or Discord socket', () {
     for (final p in [AppPlatform.android, AppPlatform.ios]) {
       expect(isDesktop(p), isFalse, reason: '$p');
@@ -27,6 +38,7 @@ void main() {
       expect(supportsDiscordRpc(p), isFalse, reason: '$p');
       // ...but they do need the OS media session to keep playing.
       expect(supportsBackgroundAudio(p), isTrue, reason: '$p');
+      expect(engineVolumeIsCubic(p), isFalse, reason: '$p');
     }
     // The Social SDK ships an AAR for Android; presence goes through the
     // installed Discord app's RPC service there.
@@ -57,6 +69,21 @@ void main() {
     expect(supportsEmbeddedLogin(AppPlatform.other), isFalse);
   });
 
+  test('only a desktop build replaces itself from a release page', () {
+    // The release page carries the AppImage: useful to a desktop, nothing a
+    // phone could install.
+    for (final p in [
+      AppPlatform.linux,
+      AppPlatform.windows,
+      AppPlatform.macOS,
+    ]) {
+      expect(supportsSelfUpdate(p), isTrue, reason: '$p');
+    }
+    for (final p in [AppPlatform.android, AppPlatform.ios, AppPlatform.other]) {
+      expect(supportsSelfUpdate(p), isFalse, reason: '$p');
+    }
+  });
+
   test('MPRIS is the Linux session bus and nothing else', () {
     expect(supportsMpris(AppPlatform.linux), isTrue);
     for (final p in [
@@ -68,5 +95,73 @@ void main() {
     ]) {
       expect(supportsMpris(p), isFalse, reason: '$p');
     }
+  });
+
+  test('only a Linux session has an accent of its own to read', () {
+    // A GTK stylesheet and the XDG portal are Linux session things: a
+    // phone's accent arrives through the wallpaper plugin instead, and the
+    // read is never started there.
+    expect(supportsSessionAccent(AppPlatform.linux), isTrue);
+    for (final p in [
+      AppPlatform.windows,
+      AppPlatform.macOS,
+      AppPlatform.android,
+      AppPlatform.ios,
+      AppPlatform.other,
+    ]) {
+      expect(supportsSessionAccent(p), isFalse, reason: '$p');
+    }
+  });
+
+  test('the launcher icon switch and the cookie jar are Android alone', () {
+    // Both go through a channel into MainActivity: anywhere else the call
+    // would only come back as a missing plugin.
+    for (final p in [
+      AppPlatform.linux,
+      AppPlatform.windows,
+      AppPlatform.macOS,
+      AppPlatform.ios,
+      AppPlatform.other,
+    ]) {
+      expect(supportsLauncherIconSwitch(p), isFalse, reason: '$p');
+      expect(ownsWebViewCookieJar(p), isFalse, reason: '$p');
+    }
+    expect(supportsLauncherIconSwitch(AppPlatform.android), isTrue);
+    expect(ownsWebViewCookieJar(AppPlatform.android), isTrue);
+  });
+
+  group('menusOpenOnHold', () {
+    test('a phone keeps the hold at every width', () {
+      // No hover reveals the ⋮ and there is no right-click, so a tablet or a
+      // sideways phone — which takes the wide layout — still needs the hold.
+      for (final p in [AppPlatform.android, AppPlatform.ios]) {
+        expect(menusOpenOnHold(p, compact: true), isTrue, reason: '$p');
+        expect(menusOpenOnHold(p, compact: false), isTrue, reason: '$p');
+      }
+    });
+
+    test('a desktop keeps the hold in a narrow window only', () {
+      for (final p in [
+        AppPlatform.linux,
+        AppPlatform.windows,
+        AppPlatform.macOS,
+        AppPlatform.other,
+      ]) {
+        expect(menusOpenOnHold(p, compact: true), isTrue, reason: '$p');
+        expect(menusOpenOnHold(p, compact: false), isFalse, reason: '$p');
+      }
+    });
+  });
+
+  test('a test can stand in as another host, and only until it clears it', () {
+    final real = currentPlatform();
+    expect(debugHostOverride, isNull);
+    debugHostOverride = AppPlatform.android;
+    addTearDown(() => debugHostOverride = null);
+    expect(currentPlatform(), AppPlatform.android);
+    expect(supportsVolumeSlider(currentPlatform()), isFalse);
+
+    debugHostOverride = null;
+    expect(currentPlatform(), real);
   });
 }

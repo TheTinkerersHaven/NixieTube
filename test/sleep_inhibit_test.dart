@@ -6,17 +6,16 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-
-import 'fakes.dart';
-
 import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/innertube/stream_resolver.dart';
 import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/core/player/player_controller.dart';
 import 'package:nixietube/sys/sleep_inhibit.dart';
 
+import 'fakes.dart';
+
 class _FakeLock implements SleepInhibitHandle {
-  var released = false;
+  bool released = false;
 
   @override
   Future<void> release() async {
@@ -37,10 +36,15 @@ Future<PlayerController> _player() async {
     configDirPath: dir.path,
   );
   addTearDown(player.dispose);
+
   return player;
 }
 
-Track _track(String id) => Track(videoId: id, title: 'T$id', durationSec: 200);
+/// Length of the fake tracks, in seconds.
+const _trackDurationSec = 200;
+
+Track _track(String id) =>
+    Track(videoId: id, title: 'T$id', durationSec: _trackDurationSec);
 
 void main() {
   test('lock held while playing, released on pause', () async {
@@ -51,6 +55,7 @@ void main() {
       runner: () async {
         final lock = _FakeLock();
         locks.add(lock);
+
         return lock;
       },
     );
@@ -81,6 +86,7 @@ void main() {
       runner: () async {
         final lock = _FakeLock();
         locks.add(lock);
+
         return lock;
       },
     );

@@ -11,8 +11,14 @@ Track _track(String id) => Track(
   videoId: id,
   title: 'Title $id',
   artists: [ArtistRef('Artist $id')],
-  durationSec: 200,
+  durationSec: _trackDurationSec,
 );
+
+/// The fixture track is 200 s long; [_progressTickMs] is a position inside
+/// it, the kind of update the menu must not react to.
+const _trackDurationSec = 200;
+const _trackDurationMs = 200000;
+const _progressTickMs = 120000;
 
 void main() {
   test('play/pause label follows playback', () {
@@ -37,9 +43,9 @@ void main() {
       playing: true,
       queue: [_track('v1')],
       index: 0,
-      durationMs: 200000,
+      durationMs: _trackDurationMs,
     );
-    final tick = base.copyWith(positionMs: 120000);
+    final tick = base.copyWith(positionMs: _progressTickMs);
     expect(TrayMenuKey.of(tick), TrayMenuKey.of(base));
 
     final paused = base.copyWith(playing: false);
@@ -53,7 +59,7 @@ void main() {
     expect(TrayMenuKey.of(next), isNot(TrayMenuKey.of(base)));
 
     final renamed = base.copyWith(
-      current: () => Track(
+      current: () => const Track(
         videoId: 'v1',
         title: 'Retitled',
         artists: [ArtistRef('Artist v1')],

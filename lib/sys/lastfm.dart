@@ -12,16 +12,16 @@ import 'package:crypto/crypto.dart' show md5;
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show ChangeNotifier;
 
-import '../core/models/models.dart' show Track;
-import '../core/player/player_state.dart' show PlayerState;
-import 'http_client.dart' show newResilientClient;
-import 'log.dart' show TaggedLog;
-import 'sys_config.dart' show SysConfig;
+import 'package:nixietube/core/models/models.dart' show Track;
+import 'package:nixietube/core/player/player_state.dart' show PlayerState;
+import 'package:nixietube/sys/http_client.dart' show newResilientClient;
+import 'package:nixietube/sys/log.dart' show TaggedLog;
+import 'package:nixietube/sys/sys_config.dart' show SysConfig;
 
 /// Last.fm API endpoint for all signed calls.
 const lastfmApiUrl = 'https://ws.audioscrobbler.com/2.0/';
 
-final _log = TaggedLog('lastfm');
+const _log = TaggedLog('lastfm');
 
 /// Browser URL where the user approves a request token.
 const lastfmAuthUrl = 'https://www.last.fm/api/auth/';
@@ -33,6 +33,9 @@ const lastfmAuthUrl = 'https://www.last.fm/api/auth/';
 /// acceptable for a free non-commercial app, and the override is there
 /// if this key is ever revoked or rate-limited.
 const defaultLastfmApiKey = '38d8a6ea0a40c47f428cbe7b887480f4';
+
+/// The secret that pairs with [defaultLastfmApiKey], bundled for the same
+/// reason and overridden by the Settings field.
 const defaultLastfmSecret = '0dc85259b68c9164d18b490b04812857';
 
 /// Minimum track length worth scrobbling, in seconds (Last.fm rule).
@@ -60,9 +63,18 @@ const _lastfmUserAgent = 'NixieTube/1.0';
 
 /// One play's scrobble bookkeeping, reset on every new track or restart.
 class ScrobbleProgress {
+  /// The track this bookkeeping belongs to, or null before anything played.
   String? videoId;
+
+  /// The play's start as Unix seconds, which is the timestamp the scrobble
+  /// reports.
   int startEpochSec = 0;
+
+  /// The position the engine last reported, in milliseconds, which is what a
+  /// backwards jump is measured against.
   int lastPositionMs = 0;
+
+  /// Whether the scrobble for this play has already been accepted.
   bool scrobbled = false;
 
   /// Submissions this play has already failed.
@@ -94,14 +106,19 @@ String lastfmArtistName(Track track) {
   for (final a in track.artists) {
     if (a.name.trim().isNotEmpty) return a.name;
   }
+
   return track.artistNames();
 }
 
 /// Matches a "feat. X" / "ft. X" / "featuring X" / "w/ X" credit clause,
 /// optionally wrapped in `()`/`[]`, anywhere in a title. Used for
 /// feature-credit stripping.
+///
+/// The marker has to start a word of its own: without the `\b` the `ft` in
+/// the middle of "You left me hanging." read as one, and the clause ate
+/// everything after it.
 final _featureCreditRe = RegExp(
-  r'''\s*[\(\[]?(?:feat\.?|ft\.?|featuring|w/)\s+[^)\]]+[\)\]]?''',
+  r'''\s*[\(\[]?\b(?:feat\.?|ft\.?|featuring|w/)\s+[^)\]]+[\)\]]?''',
   caseSensitive: false,
 );
 
@@ -125,9 +142,10 @@ String cleanInfoTitle(String title) {
   var t = title.trim();
   while (true) {
     final m = RegExp(r'[(\[]([^)\]]+)[)\]]$').firstMatch(t);
-    if (m == null || !_videoNoiseRe.hasMatch(m.group(1)!)) break;
+    if (m == null || !_videoNoiseRe.hasMatch(m.group(1) ?? '')) break;
     t = t.substring(0, m.start).trim();
   }
+
   return t;
 }
 
@@ -139,6 +157,9 @@ String cleanInfoTitle(String title) {
 /// approval. All network use is opt-in via `SysConfig.lastfmEnabled`.
 /// A [ChangeNotifier] so the Settings card can watch [status].
 class LastFmService extends ChangeNotifier {
+  /// Creates the client over the persisted settings, taking `dio` only as the
+  /// seam a test uses instead of the shared resilient client, and reads the
+  /// stored status straight away so the Settings card has one to show.
   LastFmService({required SysConfig config, Dio? dio}) {
     _config = config;
     _dio = dio ?? newResilientClient();
@@ -152,6 +173,18 @@ class LastFmService extends ChangeNotifier {
 
   String _status = 'disabled';
 
+  /// The newest emission waiting to be handled.
+  ///
+  /// Emissions arrive twice a second and each one may wait on an HTTP round
+  /// trip, so only the latest is kept: serialising them one by one let a
+  /// stalled request build a backlog of positions (and delayed the
+  /// scrobble behind it by the whole stall).
+  PlayerState? _pending;
+
+  /// Set while [_drain] is running; every emission that arrives meanwhile
+  /// shares it, so two emissions can never both send the same play.
+  Completer<void>? _drain;
+
   /// Human-readable state: "disabled", "signed in as …", "signed out",
   /// or "error: …".
   String get status => _status;
@@ -163,12 +196,14 @@ class LastFmService extends ChangeNotifier {
   /// credentials when the field is empty.
   String get _apiKey {
     final custom = _config.lastfmApiKey.trim();
+
     return custom.isEmpty ? defaultLastfmApiKey : custom;
   }
 
   /// Effective shared secret: same fallback rule as [_apiKey].
   String get _secret {
     final custom = _config.lastfmSecret.trim();
+
     return custom.isEmpty ? defaultLastfmSecret : custom;
   }
 
@@ -177,256 +212,29 @@ class LastFmService extends ChangeNotifier {
   bool ready() =>
       _config.lastfmEnabled && _config.lastfmSessionKey.trim().isNotEmpty;
 
-  /// Fetches Last.fm metadata (tags, playcount, listeners, album, wiki)
-  /// for a track. The direct auto-corrected `track.getInfo` lookup runs
-  /// first; when it misses, a `track.search` fallback picks the closest
-  /// entry (scored by artist/title likeness and [durationSec]) and looks
-  /// it up by MBID. Returns null on failure or when nothing close enough
-  /// is found — wrong-track data is worse than no data.
-  Future<Map<String, dynamic>?> trackInfo(
-    String artist,
-    String title, {
-    int durationSec = 0,
-  }) async {
-    if (_blank(artist) || _blank(title)) return null;
-    // Feature credits first (anywhere in the title), then trailing
-    // playback-noise tags — mirrors the scrobble-title cleaning.
-    final clean = cleanInfoTitle(cleanScrobbleTitle(title));
-    try {
-      final direct = await _callPublic('track.getInfo', {
-        'artist': artist,
-        'track': clean,
-        'autocorrect': '1',
-      }, root: 'track');
-      if (direct != null) return direct;
-      final best = await _searchBestTrack(
-        artist,
-        clean,
-        durationSec: durationSec,
-      );
-      if (best == null) return null;
-      final mbid = best['mbid'];
-      if (mbid is String && mbid.isNotEmpty) return await _byMbid(best);
-      return await _byCandidate(best);
-    } catch (_) {
-      return null;
-    }
-  }
-
-  /// Looks a search hit up by its MBID.
-  Future<Map<String, dynamic>?> _byMbid(Map best) => _callPublic(
-    'track.getInfo',
-    {'mbid': best['mbid'] as String, 'autocorrect': '1'},
-    root: 'track',
-  );
-
-  /// Looks a search hit up by its own artist and title, or null when
-  /// either is missing.
-  Future<Map<String, dynamic>?> _byCandidate(Map best) async {
-    final artist = best['artist'];
-    final title = best['name'];
-    if (artist is! String || _blank(artist)) return null;
-    if (title is! String || _blank(title)) return null;
-    return _callPublic('track.getInfo', {
-      'artist': artist,
-      'track': title,
-      'autocorrect': '1',
-    }, root: 'track');
-  }
-
-  /// The artist's most-voted tags (artist.getTopTags). Used as the genre
-  /// fallback when a track itself carries none in `track.getInfo`. Empty
-  /// list on failure or when the artist is unknown.
-  Future<List<String>> artistTags(String artist, {int limit = 10}) async {
-    if (_blank(artist)) return [];
-    try {
-      final root = await _callPublic('artist.getTopTags', {
-        'artist': artist,
-        'autocorrect': '1',
-        'limit': '$limit',
-      }, root: 'toptags');
-      final tags = <String>[];
-      if (root != null) {
-        final tag = root['tag'];
-        if (tag is List) {
-          for (final t in tag) {
-            if (t is Map && t['name'] is String) {
-              tags.add(t['name'] as String);
-            }
-          }
-        }
-      }
-      return tags;
-    } catch (_) {
-      return [];
-    }
-  }
-
-  /// Fetches Last.fm metadata for an album (album.getInfo): its wiki
-  /// summary, release year, and tag list. Returns null on failure or
-  /// when the album is unknown.
-  Future<Map<String, dynamic>?> albumInfo(
-    String artist,
-    String album, {
-    String? mbid,
-  }) async {
-    if (_blank(artist) || _blank(album)) return null;
-    try {
-      final params = <String, String>{
-        'artist': artist,
-        'album': album,
-        'autocorrect': '1',
-        if (mbid != null && mbid.isNotEmpty) 'mbid': mbid,
-      };
-      final root = await _callPublic('album.getInfo', params, root: 'album');
-      if (root == null) return null;
-      return root;
-    } catch (_) {
-      return null;
-    }
-  }
-
-  /// GETs [method] and returns [root]'s object from the decoded JSON body,
-  /// or null when Last.fm says "not found" (`error` field or empty [root]).
-  Future<Map<String, dynamic>?> _callPublic(
-    String method,
-    Map<String, String> params, {
-    required String root,
-  }) async {
-    final res = await _dio.get(
-      lastfmApiUrl,
-      queryParameters: {
-        'method': method,
-        'api_key': _apiKey,
-        ...params,
-        'format': 'json',
-      },
-    );
-    final data = _decodeBody(res.data);
-    if (data == null || data['error'] != null) return null;
-    final obj = data[root];
-    return obj is Map ? Map<String, dynamic>.from(obj) : null;
-  }
-
-  /// Picks the closest `track.search` hit: artist and title likeness plus
-  /// a duration check give the score; anything below [minScore] is
-  /// discarded so an unrelated song is never shown as crosstalk.
-  Future<Map<String, dynamic>?> _searchBestTrack(
-    String artist,
-    String title, {
-    int durationSec = 0,
-  }) async {
-    final res = await _dio.get(
-      lastfmApiUrl,
-      queryParameters: {
-        'method': 'track.search',
-        'api_key': _apiKey,
-        'track': title,
-        'limit': '30',
-        'format': 'json',
-      },
-    );
-    final data = _decodeBody(res.data);
-    if (data == null) return null;
-    final matches = data['results'];
-    final trackMatches = matches is Map ? matches['trackmatches'] : null;
-    var list = const [];
-    if (trackMatches is Map) {
-      final t = trackMatches['track'];
-      if (t is List) list = t;
-    }
-    Map<String, dynamic>? best;
-    var bestScore = 0.0;
-    var bestVerified = false;
-    for (final e in list) {
-      if (e is! Map) continue;
-      final score = _matchScore(e, artist, title, durationSec);
-      if (score > bestScore) {
-        bestScore = score;
-        best = Map<String, dynamic>.from(e);
-        bestVerified =
-            _artistMatch(e, artist) || _durationAgrees(e, durationSec);
-      }
-    }
-    // A title-only match without an artist or duration signal is exactly
-    // how the wrong song sneaks in — require one verifiable signal.
-    const minScore = 1.0;
-    return bestScore >= minScore && bestVerified ? best : null;
-  }
-
-  /// True when a search candidate names the queried artist (either
-  /// direction of a substring counts: "The Weeknd" vs "Weeknd").
-  bool _artistMatch(Map e, String artist) {
-    final a = ('${e['artist']}').toLowerCase().trim();
-    final q = artist.toLowerCase().trim();
-    return a.isNotEmpty &&
-        q.isNotEmpty &&
-        (a == q || a.contains(q) || q.contains(a));
-  }
-
-  /// True when a search candidate's duration is within tolerance of the
-  /// player's (accepts seconds or milliseconds encodings).
-  bool _durationAgrees(Map e, int durationSec) {
-    if (durationSec <= 0) return false;
-    final candSec = _durationSeconds(e['duration'] ?? 0);
-    if (candSec <= 0) return false;
-    return (candSec - durationSec).abs() <= 20;
-  }
-
-  /// Likeness score for one `track.search` candidate row.
-  double _matchScore(Map e, String artist, String title, int durationSec) {
-    final candTitle = ('${e['name']}').toLowerCase().trim();
-    final wantArtist = artist.toLowerCase().trim();
-    final wantTitle = title.toLowerCase().trim();
-    var score = 0.0;
-    if (_artistMatch(e, artist)) {
-      score += ('${e['artist']}').toLowerCase().trim() == wantArtist
-          ? 1.5
-          : 0.75;
-    }
-    if (candTitle == wantTitle) {
-      score += 1.0;
-    } else if (candTitle.contains(wantTitle) || wantTitle.contains(candTitle)) {
-      score += 0.5;
-    }
-    if (durationSec > 0) {
-      final candSec = _durationSeconds(e['duration'] ?? 0);
-      if (candSec > 0) {
-        final diff = (candSec - durationSec).abs();
-        if (diff <= 5) {
-          score += 1.5;
-        } else if (diff <= 20) {
-          score += 0.75;
-        }
-      }
-    }
-    return score;
-  }
-
-  void _setStatus(String value) {
-    if (_status != value) {
-      _status = value;
-      notifyListeners();
-    }
-  }
-
   /// Requests a fresh auth token for the browser approval step.
   ///
   /// Returns the token, or null when it is missing or rejected.
   Future<String?> requestToken() async {
     try {
-      final el = await _signedCall({
-        'method': 'auth.getToken',
-        'api_key': _apiKey,
-      }, _secret);
+      final el = await _signedCall(
+        {
+          'method': 'auth.getToken',
+          'api_key': _apiKey,
+        },
+        _secret,
+      );
       final token = el['token'] as String?;
       if (token == null || token.trim().isEmpty) {
         _setStatus('error: ${_lastfmError(el)}');
+
         return null;
       }
+
       return token;
-    } catch (e) {
+    } on Object catch (e) {
       _setStatus('error: ${_snippet('$e')}');
+
       return null;
     }
   }
@@ -441,14 +249,18 @@ class LastFmService extends ChangeNotifier {
   Future<bool> completeAuth(String token) async {
     if (token.trim().isEmpty) {
       _setStatus('error: approval token is missing — restart the login');
+
       return false;
     }
     try {
-      final el = await _signedCall({
-        'method': 'auth.getSession',
-        'api_key': _apiKey,
-        'token': token,
-      }, _secret);
+      final el = await _signedCall(
+        {
+          'method': 'auth.getSession',
+          'api_key': _apiKey,
+          'token': token,
+        },
+        _secret,
+      );
       final session = el['session'];
       final sessionKey = session is Map
           ? (session['key'] as String?)?.trim() ?? ''
@@ -458,14 +270,17 @@ class LastFmService extends ChangeNotifier {
           : '';
       if (sessionKey.isEmpty || name.isEmpty) {
         _setStatus('error: ${_lastfmError(el)}');
+
         return false;
       }
       _config.lastfmSessionKey = sessionKey;
       _config.lastfmUsername = name;
       refreshStatus();
+
       return true;
-    } catch (e) {
+    } on Object catch (e) {
       _setStatus('error: ${_snippet('$e')}');
+
       return false;
     }
   }
@@ -524,7 +339,35 @@ class LastFmService extends ChangeNotifier {
       durationSec: durationSec,
     );
     if (ok) _setStatus('signed in as ${_config.lastfmUsername}');
+
     return ok;
+  }
+
+  /// Watches one player emission: now-playing on each new track, one scrobble
+  /// per play once the standard threshold passes. Awaitable for tests; the
+  /// playback watcher drives it fire-and-forget per emission.
+  Future<void> update(PlayerState s) {
+    _pending = s;
+    final running = _drain;
+    if (running != null) return running.future;
+    final completer = Completer<void>();
+    _drain = completer;
+    unawaited(_drainStates(completer));
+
+    return completer.future;
+  }
+
+  @override
+  void dispose() {
+    _dio.close();
+    super.dispose();
+  }
+
+  void _setStatus(String value) {
+    if (_status != value) {
+      _status = value;
+      notifyListeners();
+    }
   }
 
   /// Runs one signed track call (now-playing or scrobble), reporting a
@@ -551,11 +394,14 @@ class LastFmService extends ChangeNotifier {
       );
       if (el['error'] != null) {
         _setStatus('error: ${_lastfmError(el)}');
+
         return false;
       }
+
       return true;
-    } catch (e) {
+    } on Object catch (e) {
       _setStatus('error: ${_snippet('$e')}');
+
       return false;
     }
   }
@@ -594,6 +440,7 @@ class LastFmService extends ChangeNotifier {
   String _lastfmError(Map<String, dynamic> el) {
     final message = el['message'] as String?;
     if (message != null && message.trim().isNotEmpty) return message;
+
     return 'request rejected';
   }
 
@@ -605,24 +452,14 @@ class LastFmService extends ChangeNotifier {
   /// map nor decodable.
   static Map<String, dynamic>? _decodeBody(Object? data) {
     final decoded = data is String ? jsonDecode(data) : data;
+
     return decoded is Map ? Map<String, dynamic>.from(decoded) : null;
   }
-
-  /// Interprets a Last.fm duration that may be encoded in seconds or in
-  /// milliseconds: values above [_maxDurationSec] are milliseconds.
-  static int _durationSeconds(Object raw) {
-    final ms = int.tryParse('$raw') ?? 0;
-    if (ms <= 0) return 0;
-    return ms > _maxDurationSec ? ms ~/ 1000 : ms;
-  }
-
-  /// Largest value still read as a whole number of seconds; anything
-  /// above it must be milliseconds (a 3-hour track is ~10.8k seconds).
-  static const _maxDurationSec = 10000;
 
   /// Truncates an error string to [_errorSnippetLen] chars, with a fallback.
   String _snippet(String raw, [String fallback = 'request failed']) {
     if (raw.isEmpty) return fallback;
+
     return raw.length > _errorSnippetLen
         ? raw.substring(0, _errorSnippetLen)
         : raw;
@@ -652,32 +489,8 @@ class LastFmService extends ChangeNotifier {
       ),
     );
     final decoded = _decodeBody(res.data);
+
     return decoded ?? const {};
-  }
-
-  /// The newest emission waiting to be handled.
-  ///
-  /// Emissions arrive twice a second and each one may wait on an HTTP round
-  /// trip, so only the latest is kept: serialising them one by one let a
-  /// stalled request build a backlog of positions (and delayed the
-  /// scrobble behind it by the whole stall).
-  PlayerState? _pending;
-
-  /// Set while [_drain] is running; every emission that arrives meanwhile
-  /// shares it, so two emissions can never both send the same play.
-  Completer<void>? _drain;
-
-  /// Watches one player emission: now-playing on each new track, one scrobble
-  /// per play once the standard threshold passes. Awaitable for tests; the
-  /// playback watcher drives it fire-and-forget per emission.
-  Future<void> update(PlayerState s) {
-    _pending = s;
-    final running = _drain;
-    if (running != null) return running.future;
-    final completer = Completer<void>();
-    _drain = completer;
-    unawaited(_drainStates(completer));
-    return completer.future;
   }
 
   Future<void> _drainStates(Completer<void> completer) async {
@@ -688,7 +501,7 @@ class LastFmService extends ChangeNotifier {
         _pending = null;
         try {
           await _handleState(next, _progress);
-        } catch (_) {
+        } on Object catch (_) {
           // One failed emission must not stall the ones behind it.
         }
       }
@@ -712,10 +525,12 @@ class LastFmService extends ChangeNotifier {
         progress.announced = true;
         await _pushNowPlaying(track);
       }
+
       return;
     }
     if (track == null) {
       progress.lastPositionMs = s.positionMs;
+
       return;
     }
     // The same track can start over (repeat-one, a seek to the top, the
@@ -728,6 +543,7 @@ class LastFmService extends ChangeNotifier {
         await _pushNowPlaying(track);
       }
       progress.lastPositionMs = s.positionMs;
+
       return;
     }
     // The first audible emission of a restored session announces the
@@ -772,6 +588,7 @@ class LastFmService extends ChangeNotifier {
     );
     if (ok) {
       progress.scrobbled = true;
+
       return;
     }
     progress.failures++;
@@ -781,11 +598,5 @@ class LastFmService extends ChangeNotifier {
       '${track.videoId}; retrying after '
       '${scrobbleRetryDelayMs ~/ 1000}s of playback',
     );
-  }
-
-  @override
-  void dispose() {
-    _dio.close();
-    super.dispose();
   }
 }

@@ -6,13 +6,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-
-import 'fakes.dart';
-import 'mock_dio.dart';
-
 import 'package:material_ui/material_ui.dart';
-import 'package:provider/provider.dart';
-
 import 'package:nixietube/core/artwork/artwork_store.dart';
 import 'package:nixietube/core/innertube/auth_session.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
@@ -25,6 +19,10 @@ import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/screens/settings_screen.dart';
 import 'package:nixietube/ui/theme.dart';
+import 'package:provider/provider.dart';
+
+import 'fakes.dart';
+import 'mock_dio.dart';
 
 Future<({AppState state, List<String> opened})> _pumpSettings(
   WidgetTester tester, {
@@ -83,6 +81,7 @@ Future<({AppState state, List<String> opened})> _pumpSettings(
   );
   await tester.pump();
   await openSettingsCategory(tester, 'Account');
+
   return (state: state, opened: opened);
 }
 
@@ -207,6 +206,7 @@ void main() {
           }),
         );
       }
+
       return (200, '{}');
     });
     final tube = InnerTube(dio: dio);
@@ -216,7 +216,7 @@ void main() {
     expect(field, findsOneWidget);
     await tester.enterText(field, cookie);
     await tester.pump();
-    expect(tester.widget<TextField>(field).controller!.text, cookie);
+    expect(tester.widget<TextField>(field).controller?.text, cookie);
 
     final signIn = find.text('Sign in');
     await tester.ensureVisible(signIn);

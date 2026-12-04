@@ -14,12 +14,23 @@ import 'package:nixietube/core/player/player_engine.dart';
 
 import 'fakes.dart';
 
+/// The length of every fixture track, in seconds and in the milliseconds the
+/// engine reports.
+const _trackDurationSec = 200;
+const _trackDurationMs = 200000;
+
+/// The bitrate the resolver reports for a fixture stream.
+const _streamBitrate = 128000;
+
+/// How many 20 ms poll steps [_until] waits: about a second.
+const _pollAttempts = 50;
+
 Track _track(String id) => Track(
   videoId: id,
   title: 'Song $id',
   artists: const [ArtistRef('Artist')],
   album: const AlbumRef('Album'),
-  durationSec: 200,
+  durationSec: _trackDurationSec,
 );
 
 /// Records what the controller asked the player to do with its playlist.
@@ -47,6 +58,7 @@ class _Engine implements PlayerEngine {
     final gate = playGate;
     if (gate != null) await gate.future;
     playing = true;
+
     return null;
   }
 
@@ -84,7 +96,7 @@ class _Engine implements PlayerEngine {
   int positionMs() => 0;
 
   @override
-  int durationMs() => 200000;
+  int durationMs() => _trackDurationMs;
 
   @override
   bool isPlaying() => playing;
@@ -102,7 +114,7 @@ class _Engine implements PlayerEngine {
 
 /// Waits until [check] holds, up to about a second.
 Future<void> _until(bool Function() check) async {
-  for (var i = 0; i < 50 && !check(); i++) {
+  for (var i = 0; i < _pollAttempts && !check(); i++) {
     await Future<void>.delayed(const Duration(milliseconds: 20));
   }
 }
@@ -119,7 +131,7 @@ void main() {
       engine: engine,
       tube: FakeTube(),
       resolveStream: (id) async =>
-          ResolvedStream(url: 'https://x/$id', bitrate: 128000),
+          ResolvedStream(url: 'https://x/$id', bitrate: _streamBitrate),
       configDirPath: dir.path,
     );
     addTearDown(controller.dispose);
@@ -159,14 +171,14 @@ void main() {
 
   test('a queue cleared during the open leaves nothing queued', () async {
     build();
-    engine.playGate = Completer<void>();
+    final gate = engine.playGate = Completer<void>();
     controller.playTracks([_track('v1'), _track('v2'), _track('v3')]);
     await _until(() => engine.played.length == 1);
     // v2 rides along behind the open; the user clears the queue while the
     // stream is still opening, so that entry names a row that is gone.
     controller.clearQueue();
-    engine.playGate!.complete();
-    await _until(() => controller.state.loading == false);
+    gate.complete();
+    await _until(() => !controller.state.loading);
     await _until(() => engine.queued == null);
 
     expect(engine.queued, isNull);

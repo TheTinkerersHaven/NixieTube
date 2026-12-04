@@ -11,6 +11,9 @@ import 'package:nixietube/core/innertube/inner_tube.dart';
 
 import 'mock_dio.dart';
 
+/// Two asks that both fail, each spending its full three-attempt budget.
+const _nextCallsForTwoAsks = 6;
+
 /// Transport-level failure, the only kind cover fetches retry.
 DioException _blip() => DioException(
   requestOptions: RequestOptions(path: 'https://x/'),
@@ -110,6 +113,7 @@ Future<InnerTube> _tube(
       return (200, jsonEncode(watch));
     }
     if (album != null) return (200, jsonEncode(album));
+
     return (404, '{}');
   });
   final tube = InnerTube(
@@ -117,6 +121,7 @@ Future<InnerTube> _tube(
     squareCoversPath: '${dir.path}/square-covers.json',
   );
   addTearDown(tube.close);
+
   return tube;
 }
 
@@ -247,7 +252,7 @@ void main() {
   });
 
   Future<InnerTube> tubeWith(
-    Future<(int, Object)> Function(dynamic options) onRequest,
+    Future<(int, Object)> Function(RequestOptions options) onRequest,
   ) async {
     final dir = Directory.systemTemp.createTempSync('nt-square-test');
     addTearDown(() => dir.deleteSync(recursive: true));
@@ -257,6 +262,7 @@ void main() {
       squareCoversPath: '${dir.path}/square-covers.json',
     );
     addTearDown(tube.close);
+
     return tube;
   }
 
@@ -268,6 +274,7 @@ void main() {
       if (options.uri.path.endsWith('/next')) {
         nextCalls++;
         if (nextCalls == 1) throw _blip();
+
         return (
           200,
           jsonEncode(
@@ -277,6 +284,7 @@ void main() {
           ),
         );
       }
+
       return (404, '{}');
     });
     expect(await tube.squareCoverOf('v1'), 'https://x/s2.jpg');
@@ -298,7 +306,7 @@ void main() {
       // A blip is not proof of absence: the track is deliberately not
       // remembered as coverless, so a later ask spends a fresh budget.
       expect(await tube.squareCoverOf('v1'), isNull);
-      expect(nextCalls, 6);
+      expect(nextCalls, _nextCallsForTwoAsks);
     },
   );
 
@@ -306,6 +314,7 @@ void main() {
     var nextCalls = 0;
     final tube = await tubeWith((options) async {
       nextCalls++;
+
       // YouTube answers throttling with an error body, not a panel.
       return (
         429,
@@ -330,8 +339,10 @@ void main() {
       if (options.uri.path.endsWith('/browse')) {
         browseCalls++;
         if (browseCalls == 1) throw _blip();
+
         return (200, jsonEncode(_albumResponse()));
       }
+
       return (200, jsonEncode(_watchResponse([_panelRow('v1', _frame)])));
     });
     expect(

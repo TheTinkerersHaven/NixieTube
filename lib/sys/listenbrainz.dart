@@ -10,10 +10,10 @@ import 'dart:convert' show jsonEncode;
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show ChangeNotifier;
 
-import '../core/models/models.dart' show Track;
-import '../core/player/player_state.dart' show PlayerState;
-import 'http_client.dart' show newResilientClient;
-import 'lastfm.dart'
+import 'package:nixietube/core/models/models.dart' show Track;
+import 'package:nixietube/core/player/player_state.dart' show PlayerState;
+import 'package:nixietube/sys/http_client.dart' show newResilientClient;
+import 'package:nixietube/sys/lastfm.dart'
     show
         ScrobbleProgress,
         cleanScrobbleTitle,
@@ -23,11 +23,15 @@ import 'lastfm.dart'
         scrobbleCapSec,
         scrobbleRetryDelayMs,
         seekBackToleranceMs;
-import 'sys_config.dart' show SysConfig;
-import 'version.dart' show appVersion;
+import 'package:nixietube/sys/sys_config.dart' show SysConfig;
+import 'package:nixietube/sys/version.dart' show appVersion;
 
 /// ListenBrainz listens endpoint.
 const listenBrainzSubmitUrl = 'https://api.listenbrainz.org/1/submit-listens';
+
+/// The 2xx window: ListenBrainz answers 200 when it accepted the listen.
+const _httpOkFirst = 200;
+const _httpOkLimit = 300;
 
 /// User-Agent sent with ListenBrainz calls.
 const _listenBrainzUserAgent =
@@ -39,16 +43,30 @@ const _listenBrainzUserAgent =
 /// network use is opt-in via `SysConfig.listenbrainzEnabled`. A
 /// [ChangeNotifier] so the Settings card can watch [status].
 class ListenBrainzService extends ChangeNotifier {
+  /// Creates the client over [config] and reads its status from it at
+  /// once; `dio` is the seam a test hands its own client to.
   ListenBrainzService({required this.config, Dio? dio})
     : _dio = dio ?? newResilientClient() {
     refreshStatus();
   }
 
+  /// The settings the token and the opt-in toggle are read from; written
+  /// only to clear the token on sign-out.
   final SysConfig config;
   final Dio _dio;
   final ScrobbleProgress _progress = ScrobbleProgress();
 
   String _status = 'disabled';
+
+  /// Watches one player emission: now-playing on each new track, one
+  /// scrobble per play once the standard threshold passes.
+  /// The newest emission waiting to be handled; see the Last.fm service for
+  /// why only the latest is kept.
+  PlayerState? _pending;
+
+  /// Set while [_drain] runs: every emission arriving meanwhile shares it, so
+  /// two emissions can never both send the same play.
+  Completer<void>? _drain;
 
   /// Short status for the Settings card: `disabled`, `token needed` or
   /// `token set`.
@@ -76,16 +94,12 @@ class ListenBrainzService extends ChangeNotifier {
     refreshStatus();
   }
 
-  /// Watches one player emission: now-playing on each new track, one
-  /// scrobble per play once the standard threshold passes.
-  /// The newest emission waiting to be handled; see the Last.fm service for
-  /// why only the latest is kept.
-  PlayerState? _pending;
-
-  /// Set while [_drain] runs: every emission arriving meanwhile shares it, so
-  /// two emissions can never both send the same play.
-  Completer<void>? _drain;
-
+  /// Hands one player emission over to be handled: a now-playing update
+  /// on a new track, one scrobble per play once the threshold is passed.
+  ///
+  /// Only the newest emission is kept while an earlier one is still being
+  /// handled, and the returned future completes once that queue has
+  /// drained, so two emissions can never send the same play twice.
   Future<void> update(PlayerState s) {
     _pending = s;
     final running = _drain;
@@ -93,7 +107,14 @@ class ListenBrainzService extends ChangeNotifier {
     final completer = Completer<void>();
     _drain = completer;
     unawaited(_drainStates(completer));
+
     return completer.future;
+  }
+
+  @override
+  void dispose() {
+    _dio.close();
+    super.dispose();
   }
 
   Future<void> _drainStates(Completer<void> completer) async {
@@ -104,7 +125,7 @@ class ListenBrainzService extends ChangeNotifier {
         _pending = null;
         try {
           await _handleState(next, _progress);
-        } catch (_) {
+        } on Object catch (_) {
           // One failed emission must not stall the ones behind it.
         }
       }
@@ -126,10 +147,12 @@ class ListenBrainzService extends ChangeNotifier {
         progress.announced = true;
         await _submit('playing_now', [_metadata(track)]);
       }
+
       return;
     }
     if (track == null) {
       progress.lastPositionMs = s.positionMs;
+
       return;
     }
     // A restarted track is a new play even after the previous one was
@@ -141,6 +164,7 @@ class ListenBrainzService extends ChangeNotifier {
         await _submit('playing_now', [_metadata(track)]);
       }
       progress.lastPositionMs = s.positionMs;
+
       return;
     }
     // The restored session came in paused, so its announcement waits for
@@ -179,6 +203,7 @@ class ListenBrainzService extends ChangeNotifier {
     ]);
     if (ok) {
       progress.scrobbled = true;
+
       return;
     }
     progress.failures++;
@@ -203,10 +228,11 @@ class ListenBrainzService extends ChangeNotifier {
           },
         ),
       );
-      return res.statusCode != null &&
-          res.statusCode! >= 200 &&
-          res.statusCode! < 300;
-    } catch (_) {
+
+      final status = res.statusCode;
+
+      return status != null && status >= _httpOkFirst && status < _httpOkLimit;
+    } on Object catch (_) {
       return false;
     }
   }
@@ -231,12 +257,7 @@ class ListenBrainzService extends ChangeNotifier {
       },
     };
     if (listenedAtSec != null) payload['listened_at'] = listenedAtSec;
-    return payload;
-  }
 
-  @override
-  void dispose() {
-    _dio.close();
-    super.dispose();
+    return payload;
   }
 }

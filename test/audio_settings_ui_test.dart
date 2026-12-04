@@ -6,13 +6,8 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-
-import 'fakes.dart';
-
-import 'package:material_ui/material_ui.dart';
 import 'package:m3e_core/m3e_core.dart';
-import 'package:provider/provider.dart';
-
+import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/artwork/artwork_store.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/player/player_controller.dart';
@@ -22,6 +17,23 @@ import 'package:nixietube/sys/mpris.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/screens/settings_screen.dart';
+import 'package:provider/provider.dart';
+
+import 'fakes.dart';
+
+/// Pixels the playback page scrolls per step while revealing a row.
+const double _scrollStepPx = 200;
+
+/// How far inside the slider's right edge a tap lands, so it catches the
+/// slider and not the page behind it.
+const double _edgeInsetPx = 4;
+
+/// What the player hands the engine at its default volume with no trim.
+const _untrimmedEngineVolume = 80;
+
+/// The same volume with the trim fully down: 24 dB is a sixteenth of the
+/// amplitude, so 80/16.
+const _fullyTrimmedEngineVolume = 5;
 
 void main() {
   late Directory dir;
@@ -65,10 +77,11 @@ void main() {
           ChangeNotifierProvider.value(value: discord),
           ChangeNotifierProvider.value(value: lastfm),
         ],
-        child: MaterialApp(home: Scaffold(body: SettingsScreen())),
+        child: const MaterialApp(home: Scaffold(body: SettingsScreen())),
       ),
     );
     await openSettingsCategory(tester, 'Playback');
+
     return state;
   }
 
@@ -91,7 +104,7 @@ void main() {
   Future<void> show(WidgetTester tester, String title) async {
     await tester.scrollUntilVisible(
       find.text(title),
-      200,
+      _scrollStepPx,
       scrollable: find.byType(Scrollable).first,
     );
     await tester.pumpAndSettle();
@@ -120,7 +133,7 @@ void main() {
 
     // The top of the cache slider is the largest step.
     final rect = tester.getRect(cacheSlider);
-    await tester.tapAt(Offset(rect.right - 4, rect.center.dy));
+    await tester.tapAt(Offset(rect.right - _edgeInsetPx, rect.center.dy));
     await tester.pumpAndSettle();
 
     expect(state.config.audioCacheMb, audioCacheMbSteps.last);
@@ -134,10 +147,10 @@ void main() {
     await show(tester, 'Output attenuation');
 
     expect(find.text('off'), findsOneWidget);
-    expect(state.player.engineVolume, 80);
+    expect(state.player.engineVolume, _untrimmedEngineVolume);
 
     final rect = tester.getRect(sliderOf('Output attenuation'));
-    await tester.tapAt(Offset(rect.right - 4, rect.center.dy));
+    await tester.tapAt(Offset(rect.right - _edgeInsetPx, rect.center.dy));
     await tester.pumpAndSettle();
 
     // The bottom of the trim is the most it will take off, and the engine
@@ -145,7 +158,7 @@ void main() {
     expect(state.config.audioAttenuationDb, attenuationDbSteps.last);
     expect(find.text('-${attenuationDbSteps.last} dB'), findsOneWidget);
     // 24 dB is a sixteenth of the amplitude: 80/16 = 5.
-    expect(state.player.engineVolume, 5);
+    expect(state.player.engineVolume, _fullyTrimmedEngineVolume);
   });
 
   testWidgets('normalization is a toggle that survives a reload', (

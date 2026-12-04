@@ -5,6 +5,9 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nixietube/sys/sys_config.dart';
 
+/// A remembered system colour (Material blue 500) as ARGB.
+const _systemPrimaryArgb = 0xff2196f3;
+
 void main() {
   group('SysConfig', () {
     test('round-trips values with defaults', () async {
@@ -32,10 +35,10 @@ void main() {
       expect(config.underlineLinks, isFalse);
       expect(config.themeSystemPrimary, isNull);
       config.underlineLinks = true;
-      config.themeSystemPrimary = 0xff2196f3;
+      config.themeSystemPrimary = _systemPrimaryArgb;
       final again = SysConfig(configPath: '${dir.path}/config.properties');
       expect(again.underlineLinks, isTrue);
-      expect(again.themeSystemPrimary, 0xff2196f3);
+      expect(again.themeSystemPrimary, _systemPrimaryArgb);
       again.themeSystemPrimary = null;
       expect(
         SysConfig(configPath: '${dir.path}/config.properties')
@@ -44,7 +47,7 @@ void main() {
       );
     });
 
-    test('readProperties decodes \\uXXXX Java escapes', () async {
+    test(r'readProperties decodes \uXXXX Java escapes', () async {
       final dir = await Directory.systemTemp.createTemp('nt-props-unicode');
       addTearDown(() => dir.delete(recursive: true));
       final file = File('${dir.path}/auth.properties');
@@ -60,7 +63,7 @@ void main() {
       expect(props['sessionToken'], 'QUZZT1=token=more');
     });
 
-    test('readProperties repairs double-escaped \\uXXXX corruption', () async {
+    test(r'readProperties repairs double-escaped \uXXXX corruption', () async {
       final dir = await Directory.systemTemp.createTemp('nt-props-corrupt');
       addTearDown(() => dir.delete(recursive: true));
       final file = File('${dir.path}/auth.properties');
@@ -78,7 +81,7 @@ void main() {
       final dir = await Directory.systemTemp.createTemp('nt-props-esc');
       addTearDown(() => dir.delete(recursive: true));
       final file = File('${dir.path}/test.properties');
-      await file.writeAsString('a=hello\\nworld\\t!\\\\done\\u003dend');
+      await file.writeAsString(r'a=hello\nworld\t!\\done\u003dend');
       final props = readProperties(file);
       expect(props['a'], 'hello\nworld\t!\\done=end');
     });

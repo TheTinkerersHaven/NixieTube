@@ -1,23 +1,22 @@
 // Library screen: tabbed playlists,
 // artists and liked songs, plus the open-playlist view.
 
-import 'package:material_ui/material_ui.dart';
 import 'package:m3e_core/m3e_core.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/theme.dart';
+import 'package:nixietube/ui/widgets/album_panel.dart';
+import 'package:nixietube/ui/widgets/artwork_image.dart';
+import 'package:nixietube/ui/widgets/cards.dart';
+import 'package:nixietube/ui/widgets/detail_header.dart';
+import 'package:nixietube/ui/widgets/page_swap.dart';
+import 'package:nixietube/ui/widgets/palette_backdrop.dart';
+import 'package:nixietube/ui/widgets/player_dock.dart' show playerBarHeight;
+import 'package:nixietube/ui/widgets/rails.dart';
+import 'package:nixietube/ui/widgets/screen_list.dart';
 import 'package:provider/provider.dart';
 import 'package:silky_scroll/silky_scroll.dart';
-
-import '../../core/models/models.dart';
-import '../app_state.dart';
-import '../theme.dart';
-import '../widgets/page_swap.dart';
-import '../widgets/screen_list.dart';
-import '../widgets/album_panel.dart';
-import '../widgets/artwork_image.dart';
-import '../widgets/cards.dart';
-import '../widgets/detail_header.dart';
-import '../widgets/rails.dart';
-
-import '../widgets/palette_backdrop.dart';
 
 enum _PlaylistMenuAction { rename, delete }
 
@@ -31,85 +30,9 @@ List<String> playlistViewArts(AccountPlaylist playlist) =>
 
 /// Account library (playlists, artists, liked songs).
 class LibraryScreen extends StatelessWidget {
+  /// Builds the library tab; everything it shows is read from the app state
+  /// above it.
   const LibraryScreen({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    // Narrow selects, not a full watch: the screen now rebuilds only for
-    // playlist and sign-in changes, and the async backdrop palette
-    // (ensurePalette → cached bands) arrives through state.paletteTick
-    // instead of an app-wide notification. state.read() below covers
-    // all imperative calls (callbacks), which never need reactivity.
-    final state = context.read<AppState>();
-    final opened = context.select<AppState, OpenPlaylist?>(
-      (s) => s.openedPlaylist,
-    );
-    final account = context.select<AppState, String?>((s) => s.account);
-    // Backdrop fills the whole screen, header row included: the
-    // title and settings icon sit on the wash, like Now Playing.
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        if (opened != null)
-          RepaintBoundary(
-            child: ArtworkBackdrop(
-              artUrl: _artUrlFor(opened),
-              paletteFor: state.paletteFor,
-              ensurePalette: state.ensurePalette,
-              tick: state.paletteTick,
-            ),
-          ),
-        // The wash behind stays full-bleed (it is the Stack's own
-        // backdrop); only the header + content clear the status bar.
-        SafeArea(
-          bottom: false,
-          child: PageSwap(
-            // Opening and closing the playlist view animate exactly like
-            // a pushed screen (and like Settings), instead of popping in.
-            forward: opened != null,
-            child: KeyedSubtree(
-              key: ValueKey(opened?.playlist.id ?? '__library_root'),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  DetailHeader(
-                    title: opened?.playlist.title ?? 'Library',
-                    onBack: opened == null ? null : state.closePlaylist,
-                    trailing: _headerTrailing(context, state, opened),
-                  ),
-                  if (opened != null)
-                    Expanded(child: _openPlaylist(context, state, opened))
-                  else if (account == null)
-                    _signInPrompt(context, state)
-                  else
-                    Expanded(child: _tabs(context, state)),
-                ],
-              ),
-            ),
-          ),
-        ),
-        if (account != null && opened == null)
-          Positioned(
-            // The body fills the full screen, so measure from the real
-            // bottom edge: clear the navigation bar and the mini player
-            // bar stacked above it, then leave a small gap so the FAB
-            // floats above the player rather than over it.
-            right: screenPadding,
-            bottom:
-                MediaQuery.viewPaddingOf(context).bottom +
-                mobileNavHeight +
-                mobilePlayerBarHeight +
-                screenPadding,
-            child: M3EFloatingActionButton(
-              shape: M3EButtonShape.square,
-              onPressed: () => _createPlaylist(context, state),
-              tooltip: 'New playlist',
-              child: const Icon(Icons.playlist_add_rounded),
-            ),
-          ),
-      ],
-    );
-  }
 
   /// Prompts for a playlist name, creates it, and reports
   /// the outcome in a SnackBar.
@@ -150,6 +73,7 @@ class LibraryScreen extends StatelessWidget {
       );
     }
     if (!opened.editable) return null;
+
     return M3EPopupMenuButton<_PlaylistMenuAction>(
       tooltip: 'More actions',
       icon: const Icon(Icons.more_vert_rounded),
@@ -193,6 +117,7 @@ class LibraryScreen extends StatelessWidget {
         .where((u) => u.isNotEmpty)
         .toSet()
         .toList();
+
     return opened.playlist.art ?? (covers.isNotEmpty ? covers.first : null);
   }
 
@@ -226,6 +151,7 @@ class LibraryScreen extends StatelessWidget {
     final accountAvatar = context.select<AppState, String?>(
       (s) => s.accountAvatar,
     );
+
     return AlbumPlaylistView(
       title: pl.title,
       subtitle: pl.id == '__liked'
@@ -297,6 +223,7 @@ class LibraryScreen extends StatelessWidget {
           newName.isEmpty ||
           newName == opened.playlist.title) {
         controller.dispose();
+
         return;
       }
       final ok = await state.renamePlaylist(opened.playlist.id, newName);
@@ -309,6 +236,7 @@ class LibraryScreen extends StatelessWidget {
           ),
         ),
       );
+
       return;
     }
     if (action == 'delete') {
@@ -358,6 +286,7 @@ class LibraryScreen extends StatelessWidget {
       return const Center(child: M3ELoadingIndicator());
     }
     final tabs = ['Playlists (${counts.$1})', 'Artists (${counts.$2})'];
+
     return DefaultTabController(
       length: 2,
       child: Column(
@@ -385,16 +314,17 @@ class LibraryScreen extends StatelessWidget {
     if (playlists.isEmpty) {
       return const Center(child: Text('No playlists yet.'));
     }
+
     return LayoutBuilder(
       builder: (context, constraints) {
         final cols = (constraints.maxWidth / 150).floor().clamp(2, 8);
+
         return SilkyGridView.builder(
           scrollSpeed: 1.5,
           silkyScrollDuration: const Duration(milliseconds: 700),
           animationCurve: Curves.easeOutQuart,
           gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
             crossAxisCount: cols,
-            childAspectRatio: 1.0,
           ),
           padding: const EdgeInsets.fromLTRB(
             screenPadding,
@@ -405,6 +335,7 @@ class LibraryScreen extends StatelessWidget {
           itemCount: playlists.length,
           itemBuilder: (context, index) {
             final pl = playlists[index];
+
             return QuickPickCard(
               title: pl.title,
               subtitle: '${pl.itemCount} songs',
@@ -426,6 +357,7 @@ class LibraryScreen extends StatelessWidget {
     final recent = context.select<AppState, List<BrowseItem>>(
       (s) => s.recentArtists,
     );
+
     return screenList(
       children: [
         BrowseRail(
@@ -466,6 +398,92 @@ class LibraryScreen extends StatelessWidget {
       ],
     );
   }
+
+  @override
+  Widget build(BuildContext context) {
+    // Narrow selects, not a full watch: the screen now rebuilds only for
+    // playlist and sign-in changes, and the async backdrop palette
+    // (ensurePalette → cached bands) arrives through state.paletteTick
+    // instead of an app-wide notification. state.read() below covers
+    // all imperative calls (callbacks), which never need reactivity.
+    final state = context.read<AppState>();
+    final opened = context.select<AppState, OpenPlaylist?>(
+      (s) => s.openedPlaylist,
+    );
+    final account = context.select<AppState, String?>((s) => s.account);
+
+    // Backdrop fills the whole screen, header row included: the
+    // title and settings icon sit on the wash, like Now Playing.
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        if (opened != null)
+          RepaintBoundary(
+            child: ArtworkBackdrop(
+              artUrl: _artUrlFor(opened),
+              paletteFor: state.paletteFor,
+              ensurePalette: state.ensurePalette,
+              tick: state.paletteTick,
+            ),
+          ),
+        // The wash behind stays full-bleed (it is the Stack's own
+        // backdrop); only the header + content clear the status bar.
+        SafeArea(
+          bottom: false,
+          child: PageSwap(
+            // Opening the playlist is one level down the hierarchy, so it
+            // comes in from the end of the axis and goes back out the same
+            // way — the app's version of the forward-and-backward move a
+            // pushed screen makes (and the one Settings uses), instead of
+            // popping in.
+            forward: opened != null,
+            child: KeyedSubtree(
+              key: ValueKey(opened?.playlist.id ?? '__library_root'),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  DetailHeader(
+                    title: opened?.playlist.title ?? 'Library',
+                    onBack: opened == null ? null : state.closePlaylist,
+                    trailing: _headerTrailing(context, state, opened),
+                  ),
+                  if (opened != null)
+                    Expanded(child: _openPlaylist(context, state, opened))
+                  else if (account == null)
+                    _signInPrompt(context, state)
+                  else
+                    Expanded(child: _tabs(context, state)),
+                ],
+              ),
+            ),
+          ),
+        ),
+        if (account != null && opened == null)
+          Positioned(
+            // The body fills the full screen, so measure from the real
+            // bottom edge: clear whatever the shell stacks there — the
+            // navigation bar and the mini player on a phone, the single
+            // player bar on a desktop — then leave a small gap so the FAB
+            // floats above the player rather than over it. The phone's two
+            // rows used to be added on every layout, which floated the button
+            // a navigation bar's height above a desktop's player bar.
+            right: screenPadding,
+            bottom:
+                MediaQuery.viewPaddingOf(context).bottom +
+                (isCompactLayout(context)
+                    ? mobileNavHeight + mobilePlayerBarHeight
+                    : playerBarHeight) +
+                screenPadding,
+            child: M3EFloatingActionButton(
+              shape: M3EButtonShape.square,
+              onPressed: () => _createPlaylist(context, state),
+              tooltip: 'New playlist',
+              child: const Icon(Icons.playlist_add_rounded),
+            ),
+          ),
+      ],
+    );
+  }
 }
 
 /// Dialog prompting for a new playlist name.
@@ -482,12 +500,6 @@ class _NewPlaylistDialog extends StatefulWidget {
 
 class _NewPlaylistDialogState extends State<_NewPlaylistDialog> {
   final controller = TextEditingController();
-
-  @override
-  void dispose() {
-    controller.dispose();
-    super.dispose();
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -510,5 +522,11 @@ class _NewPlaylistDialogState extends State<_NewPlaylistDialog> {
         ),
       ],
     );
+  }
+
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
   }
 }

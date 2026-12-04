@@ -5,7 +5,7 @@
 // Usage:
 //   import 'fakes.dart';
 //   final tube = FakeTube();
-//   final state = await bootAppState(tester, tube: tube);
+//   final state = await bootAppState(tube: tube);
 //   ...
 //   addTearDowns are registered inside [bootAppState].
 
@@ -23,6 +23,9 @@ import 'package:nixietube/core/player/player_engine.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/sys/updater.dart';
 import 'package:nixietube/ui/app_state.dart';
+
+/// What the fake engine reports for the length of whatever is playing.
+const _fakeDurationMs = 200000;
 
 /// A no-op [PlayerEngine] suitable for widget tests that drive the
 /// player through [PlayerController.playTracks] rather than real audio.
@@ -46,7 +49,7 @@ class FakeEngine implements PlayerEngine {
   @override
   int positionMs() => 0;
   @override
-  int durationMs() => 200000;
+  int durationMs() => _fakeDurationMs;
   @override
   bool isPlaying() => false;
   @override
@@ -72,6 +75,7 @@ class FakeTube extends InnerTube {
     viewCountCalls++;
     final n = nextViewCount;
     if (n == null) throw Exception('viewCount failed');
+
     return n;
   }
 
@@ -79,6 +83,7 @@ class FakeTube extends InnerTube {
   Future<bool> rate(String videoId, RatingStatus rating) async {
     lastRatedVideoId = videoId;
     lastRatedRating = rating;
+
     return rateResult;
   }
 
@@ -101,8 +106,7 @@ final Map<LyricsSource, LyricsFetch> _silentProviders = {
 /// Builds an [AppState] wired to a temp directory, registering the
 /// usual teardowns, and returns it. The caller is responsible for
 /// pumping whatever widget tree it needs.
-Future<AppState> bootAppState(
-  WidgetTester tester, {
+Future<AppState> bootAppState({
   required InnerTube tube,
   PlayerEngine? engine,
   String? configDirPath,
@@ -142,6 +146,7 @@ Future<AppState> bootAppState(
     lyricFetchers: {..._silentProviders, ...?lyricFetchers},
   );
   addTearDown(state.dispose);
+
   return state;
 }
 

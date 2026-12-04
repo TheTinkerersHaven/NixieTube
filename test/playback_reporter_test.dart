@@ -20,6 +20,7 @@ class _RecordingTube extends InnerTube {
   @override
   Future<bool> reportWatchtime(WatchtimeBeacon beacon) async {
     beacons.add((beacon.videoId, beacon.state.wireName));
+
     return true;
   }
 }
@@ -75,14 +76,14 @@ void main() {
 
     test('pausing the same track emits one paused beacon', () async {
       await reporter.report(_state(videoId: 'a', playing: true));
-      await reporter.report(_state(videoId: 'a', playing: false));
+      await reporter.report(_state(videoId: 'a'));
 
       expect(tube.beacons, [('a', 'playing'), ('a', 'paused')]);
     });
 
     test('resuming the same track emits one playing beacon', () async {
       await reporter.report(_state(videoId: 'a', playing: true));
-      await reporter.report(_state(videoId: 'a', playing: false));
+      await reporter.report(_state(videoId: 'a'));
       await reporter.report(_state(videoId: 'a', playing: true));
 
       expect(tube.beacons, [

@@ -5,12 +5,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-
-import 'fakes.dart';
-
 import 'package:material_ui/material_ui.dart';
-import 'package:provider/provider.dart';
-
 import 'package:nixietube/core/artwork/artwork_store.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/models/models.dart';
@@ -22,6 +17,28 @@ import 'package:nixietube/ui/widgets/album_panel_mobile.dart';
 import 'package:nixietube/ui/widgets/artwork_image.dart';
 import 'package:nixietube/ui/widgets/detail_header.dart';
 import 'package:nixietube/ui/widgets/track_row.dart';
+import 'package:provider/provider.dart';
+
+import 'fakes.dart';
+
+/// Width of the track row's fixed index column on phones: the number that
+/// replaces the repeated artwork.
+const _indexColumnWidth = 28;
+
+/// Inset the trailing icon buttons carry, which the row matches on its left
+/// side so the content sits evenly.
+const _rowEdgeInset = 12.0;
+
+/// Height of the detail top bar on phones.
+const _topBarHeight = 56;
+
+/// Scroll offset at which the top bar's title is half faded in, and the
+/// opacity it shows there.
+const double _halfFadeScrollPx = 50.0;
+const _halfFadeOpacity = 0.5;
+
+/// Scroll offset at which the title is fully visible.
+const double _fullFadeScrollPx = 150.0;
 
 class _QuietTube extends InnerTube {
   @override
@@ -63,6 +80,7 @@ Future<AppState> _boot() async {
     openUrl: (_) async {},
   );
   addTearDown(state.dispose);
+
   return state;
 }
 
@@ -127,7 +145,8 @@ void main() {
       find.descendant(
         of: find.byType(TrackRow),
         matching: find.byWidgetPredicate(
-          (w) => w is SizedBox && w.width == 28 && w.child is Text,
+          (w) =>
+              w is SizedBox && w.width == _indexColumnWidth && w.child is Text,
         ),
       ),
       findsOneWidget,
@@ -188,13 +207,13 @@ void main() {
     );
     final art = find.descendant(of: row, matching: find.byType(ArtworkImage));
     final artRect = tester.getRect(art);
-    expect(artRect.left - rowRect.left, 12.0);
+    expect(artRect.left - rowRect.left, _rowEdgeInset);
     final dislikeIcon = find.descendant(
       of: row,
       matching: find.byIcon(Icons.thumb_down_outlined),
     );
     final iconRect = tester.getRect(dislikeIcon);
-    expect(rowRect.right - iconRect.right, 12.0);
+    expect(rowRect.right - iconRect.right, _rowEdgeInset);
     expect(tester.takeException(), isNull);
   });
 
@@ -252,7 +271,7 @@ void main() {
 
     // Fixed 56dp app bar on phones.
     expect(
-      find.byWidgetPredicate((w) => w is SizedBox && w.height == 56),
+      find.byWidgetPredicate((w) => w is SizedBox && w.height == _topBarHeight),
       findsOneWidget,
     );
     Finder opacityOfTitle() => find.descendant(
@@ -263,11 +282,11 @@ void main() {
     expect(tester.widget<Opacity>(opacityOfTitle()).opacity, 0.0);
     expect(find.text('Album X'), findsOneWidget);
 
-    pixels.value = 50;
+    pixels.value = _halfFadeScrollPx;
     await tester.pump();
-    expect(tester.widget<Opacity>(opacityOfTitle()).opacity, 0.5);
+    expect(tester.widget<Opacity>(opacityOfTitle()).opacity, _halfFadeOpacity);
 
-    pixels.value = 150;
+    pixels.value = _fullFadeScrollPx;
     await tester.pump();
     expect(tester.widget<Opacity>(opacityOfTitle()).opacity, 1.0);
     expect(tester.takeException(), isNull);

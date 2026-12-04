@@ -12,15 +12,17 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
-
-import 'version.dart';
-import 'http_client.dart';
-import 'log.dart';
+import 'package:nixietube/sys/http_client.dart';
+import 'package:nixietube/sys/log.dart';
+import 'package:nixietube/sys/version.dart';
 
 const _log = TaggedLog('updater');
 
 const _githubOwner = 'TheTinkerersHaven';
 const _githubRepo = 'NixieTube';
+
+/// The status a successful GitHub API reply carries.
+const _httpOk = 200;
 
 /// The release page every build links to when it cannot install an
 /// update itself (a phone build, a plain `flutter run`).
@@ -30,8 +32,17 @@ const githubReleasesPageUrl =
 /// The four magic bytes every ELF binary starts with (`0x7f E L F`).
 const _elfMagic = [0x7f, 0x45, 0x4c, 0x46];
 
+/// How long that header is, which is also how much of it is read.
+const _elfMagicLength = 4;
+
+/// Progress is reported every tenth of the payload when its length is
+/// known, and every five mebibytes when it is not.
+const _progressPercentStep = 10;
+const _progressMiBStep = 5;
+
 /// A newer release is available at [downloadUrl].
 class UpdateInfo {
+  /// Describes a release, given the version it carries and where to fetch it.
   const UpdateInfo({required this.version, required this.downloadUrl});
 
   /// Release version without the leading `v`.
@@ -43,6 +54,8 @@ class UpdateInfo {
 
 /// Checks GitHub releases and applies AppImage updates.
 class Updater {
+  /// Creates an updater, taking `dio`, `appImagePath` and `download` only
+  /// as the seams a test uses to run without a network or a running AppImage.
   Updater({
     Dio? dio,
     String? appImagePath,
@@ -50,19 +63,6 @@ class Updater {
   }) : _dio = dio ?? newHttpClient(),
        _appImagePathOverride = appImagePath,
        _downloadOverride = download;
-
-  /// The release page every build links to when it cannot install an
-  /// update itself (a phone build, a plain `flutter run`).
-  String get releasesPageUrl => githubReleasesPageUrl;
-
-  /// Whether this build can replace its own binary in place.
-  ///
-  /// Only the Linux AppImage can: the running app is an AppImage file on
-  /// disk that the download can be renamed over. A phone install (or any
-  /// build launched from the SDK) has nothing to swap, so updates for it
-  /// are installed from the release page instead.
-  bool get canInstallInPlace =>
-      _appImagePathOverride != null || _appImagePath() != null;
 
   final Dio _dio;
 
@@ -81,6 +81,19 @@ class Updater {
 
   /// Test seam: replaces the network download.
   final Future<void> Function(String url, String path)? _downloadOverride;
+
+  /// The release page every build links to when it cannot install an
+  /// update itself (a phone build, a plain `flutter run`).
+  String get releasesPageUrl => githubReleasesPageUrl;
+
+  /// Whether this build can replace its own binary in place.
+  ///
+  /// Only the Linux AppImage can: the running app is an AppImage file on
+  /// disk that the download can be renamed over. A phone install (or any
+  /// build launched from the SDK) has nothing to swap, so updates for it
+  /// are installed from the release page instead.
+  bool get canInstallInPlace =>
+      _appImagePathOverride != null || _appImagePath() != null;
 
   /// Queries the GitHub releases API for the latest release and compares
   /// its version against [appVersion]. Returns [UpdateInfo] when a newer
@@ -102,8 +115,9 @@ class Updater {
           )
           .timeout(const Duration(seconds: 15));
 
-      if (res.statusCode != 200) {
+      if (res.statusCode != _httpOk) {
         _log.w('Update check HTTP ${res.statusCode}: ${res.statusMessage}');
+
         return null;
       }
 
@@ -117,48 +131,13 @@ class Updater {
       }
       final assetUrl = _appImageAssetUrl(release);
       if (assetUrl == null) return null;
+
       return UpdateInfo(version: version, downloadUrl: assetUrl);
-    } catch (e) {
+    } on Object catch (e) {
       _log.w('Update check failed: $e');
+
       return null;
     }
-  }
-
-  /// The release's version without the leading `v`, or null when the
-  /// tag is missing.
-  static String? _releaseVersion(Map release) {
-    final tagName = release['tag_name'] as String? ?? '';
-    final version = tagName.startsWith('v') ? tagName.substring(1) : tagName;
-    return version.isEmpty ? null : version;
-  }
-
-  /// The x86_64 AppImage asset of [release], or null when it has none.
-  static String? _appImageAssetUrl(Map release) {
-    final assets = release['assets'];
-    if (assets is! List) return null;
-    for (final a in assets) {
-      if (a is! Map) continue;
-      final name = a['name'] as String? ?? '';
-      if (!name.endsWith('-x86_64.AppImage')) continue;
-      final url = a['browser_download_url'] as String?;
-      if (url != null && url.isNotEmpty) return url;
-    }
-    return null;
-  }
-
-  /// Returns true when [remote] is a higher version than [local]. Both
-  /// are dot-separated numeric components; missing components count as
-  /// zero.
-  bool _isNewer(String remote, String local) {
-    final r = remote.split('.');
-    final l = local.split('.');
-    final len = r.length > l.length ? r.length : l.length;
-    for (var i = 0; i < len; i++) {
-      final rv = i < r.length ? int.tryParse(r[i]) ?? 0 : 0;
-      final lv = i < l.length ? int.tryParse(l[i]) ?? 0 : 0;
-      if (rv != lv) return rv > lv;
-    }
-    return false;
   }
 
   /// Downloads the [UpdateInfo] asset and atomically replaces the
@@ -179,9 +158,50 @@ class Updater {
     if (running != null) return running;
     final future = _install(info);
     _installing = future;
+
     return future.whenComplete(() {
       if (identical(_installing, future)) _installing = null;
     });
+  }
+
+  /// The release's version without the leading `v`, or null when the
+  /// tag is missing.
+  static String? _releaseVersion(Map<dynamic, dynamic> release) {
+    final tagName = release['tag_name'] as String? ?? '';
+    final version = tagName.startsWith('v') ? tagName.substring(1) : tagName;
+
+    return version.isEmpty ? null : version;
+  }
+
+  /// The x86_64 AppImage asset of [release], or null when it has none.
+  static String? _appImageAssetUrl(Map<dynamic, dynamic> release) {
+    final assets = release['assets'];
+    if (assets is! List) return null;
+    for (final a in assets) {
+      if (a is! Map) continue;
+      final name = a['name'] as String? ?? '';
+      if (!name.endsWith('-x86_64.AppImage')) continue;
+      final url = a['browser_download_url'] as String?;
+      if (url != null && url.isNotEmpty) return url;
+    }
+
+    return null;
+  }
+
+  /// Returns true when [remote] is a higher version than [local]. Both
+  /// are dot-separated numeric components; missing components count as
+  /// zero.
+  bool _isNewer(String remote, String local) {
+    final r = remote.split('.');
+    final l = local.split('.');
+    final len = r.length > l.length ? r.length : l.length;
+    for (var i = 0; i < len; i++) {
+      final rv = i < r.length ? int.tryParse(r[i]) ?? 0 : 0;
+      final lv = i < l.length ? int.tryParse(l[i]) ?? 0 : 0;
+      if (rv != lv) return rv > lv;
+    }
+
+    return false;
   }
 
   Future<String?> _install(UpdateInfo info) async {
@@ -191,11 +211,13 @@ class Updater {
         'Not running from an AppImage: ${Platform.executable} '
         '(APPIMAGE unset)',
       );
+
       return null;
     }
     final appImage = File(appImagePath);
     if (!appImage.existsSync()) {
       _log.w('AppImage not found: $appImagePath');
+
       return null;
     }
     final newFile = File('$appImagePath.new.$pid');
@@ -212,22 +234,25 @@ class Updater {
           if (entry.path == newFile.path) continue;
           try {
             await entry.delete();
-          } catch (_) {}
+          } on Object catch (_) {}
         }
-      } catch (_) {}
+      } on Object catch (_) {}
       if (await newFile.exists()) await newFile.delete();
       await _download(info.downloadUrl, newFile.path);
 
       // A failed request can still hand back an error page; verify the
       // payload is an ELF binary before replacing a working AppImage.
       final downloaded = await newFile.length();
-      final magic = downloaded >= 4 ? await _readMagic(newFile) : const <int>[];
+      final magic = downloaded >= _elfMagicLength
+          ? await _readMagic(newFile)
+          : const <int>[];
       if (downloaded < 1024 * 1024 || !_isElf(magic)) {
         _log.w(
           'Downloaded update is not an AppImage binary '
           '($downloaded bytes); discarding',
         );
         await newFile.delete();
+
         return null;
       }
 
@@ -239,6 +264,7 @@ class Updater {
         if (chmod.exitCode != 0) {
           _log.w('chmod 755 failed (${chmod.exitCode}); not replacing');
           await newFile.delete();
+
           return null;
         }
       }
@@ -247,12 +273,14 @@ class Updater {
       // keeps the old inode; the next launch uses the new one.
       await newFile.rename(appImagePath);
       _log.i('Update applied: $appImagePath');
+
       return appImagePath;
-    } catch (e) {
+    } on Object catch (e) {
       _log.w('Apply update failed: $e');
       try {
         if (await newFile.exists()) await newFile.delete();
-      } catch (_) {}
+      } on Object catch (_) {}
+
       return null;
     }
   }
@@ -265,6 +293,7 @@ class Updater {
     final override = _downloadOverride;
     if (override != null) {
       await override(url, path);
+
       return;
     }
     _log.i('Downloading update');
@@ -275,8 +304,8 @@ class Updater {
           path,
           onReceiveProgress: (received, total) {
             final step = total > 0
-                ? (received * 10) ~/ total
-                : received ~/ (5 * 1024 * 1024);
+                ? (received * _progressPercentStep) ~/ total
+                : received ~/ (_progressMiBStep * 1024 * 1024);
             if (step <= lastStep) return;
             lastStep = step;
             _log.i(
@@ -295,6 +324,7 @@ class Updater {
     for (var i = 0; i < _elfMagic.length; i++) {
       if (magic[i] != _elfMagic[i]) return false;
     }
+
     return true;
   }
 
@@ -302,7 +332,7 @@ class Updater {
   static Future<List<int>> _readMagic(File file) async {
     final raf = await file.open();
     try {
-      return await raf.read(4);
+      return await raf.read(_elfMagicLength);
     } finally {
       await raf.close();
     }
@@ -316,6 +346,7 @@ class Updater {
     // Running the AppImage file directly (no runtime mount) still
     // reports an executable that ends in `.AppImage`.
     final exe = Platform.executable;
+
     return exe.endsWith('.AppImage') ? exe : null;
   }
 }

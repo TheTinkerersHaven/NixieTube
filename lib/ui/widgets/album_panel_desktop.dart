@@ -1,21 +1,22 @@
 // Desktop album and playlist panel: 320px fixed left art and metadata column,
 // and right sortable track list.
 
-import 'package:material_ui/material_ui.dart';
 import 'package:m3e_core/m3e_core.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/format.dart';
+import 'package:nixietube/ui/theme.dart';
+import 'package:nixietube/ui/widgets/album_panel.dart';
+import 'package:nixietube/ui/widgets/loading_placeholders.dart';
+import 'package:nixietube/ui/widgets/track_row.dart';
 import 'package:provider/provider.dart';
 import 'package:skeletonizer/skeletonizer.dart';
 
-import '../../core/models/models.dart';
-import '../app_state.dart';
-import '../format.dart';
-import '../theme.dart';
-import 'album_panel.dart';
-import 'loading_placeholders.dart';
-import 'track_row.dart';
-
 /// Desktop 2-column layout for albums and playlists.
 class AlbumPlaylistViewDesktop extends StatelessWidget {
+  /// Takes the header's parts and the already-sorted list, and keeps nothing
+  /// of its own: the sort it is given is the sort it draws.
   const AlbumPlaylistViewDesktop({
     super.key,
     required this.title,
@@ -37,22 +38,67 @@ class AlbumPlaylistViewDesktop extends StatelessWidget {
     required this.showViews,
   });
 
+  /// The album's or playlist's name, in the header's largest text and as the
+  /// queue's source name.
   final String title;
+
+  /// The line under the title — kind, artist and year for an album, a song
+  /// count for a playlist; an empty string leaves it out.
   final String subtitle;
+
+  /// The prose under the counts, usually the album's or the playlist's own
+  /// description; blank leaves it out and a long one is cut at 280 characters.
   final String description;
+
+  /// The cover's URL; null falls back to the first track's artwork.
   final String? effectiveArt;
+
+  /// Collage sources for the art: more than one paints a grid, an empty list
+  /// leaves the single cover to `effectiveArt`.
   final List<String> effectiveArts;
+
+  /// The creator credit under the title; null, or a nameless owner, hides the
+  /// row.
   final ArtistRef? owner;
+
+  /// Avatar shown for an owner with no channel picture, such as the user's own
+  /// account.
   final String? ownerAvatarUrl;
+
+  /// Every track of the album or playlist, as the backend sent it; the counts
+  /// under the title and the collage come from it.
   final List<Track> tracks;
+
+  /// The same tracks in the order the sort buttons asked for, which is what
+  /// the list shows and what Play and Shuffle queue.
   final List<Track> sortedTracks;
+
+  /// Which of the four sort buttons reads as selected.
   final int sort;
+
+  /// Called with the index of the sort button the user picked.
   final ValueChanged<int> onSortChanged;
+
+  /// Whether each row shows its place in the list.
   final bool numbered;
+
+  /// The gap the list leaves above itself, so its sort bar clears a header
+  /// floating over the page.
   final double topPadding;
+
+  /// Whether to draw placeholder rows while [tracks] is still empty and
+  /// loading.
   final bool listLoading;
+
+  /// Whether each row offers a remove action, which only an editable playlist
+  /// does.
   final bool removable;
+
+  /// Called with the track whose remove action was pressed; only used when
+  /// `removable` is true.
   final void Function(Track track)? onRemoveTrack;
+
+  /// Whether each row shows its play count, where the backend provided one.
   final bool showViews;
 
   @override
@@ -65,7 +111,6 @@ class AlbumPlaylistViewDesktop extends StatelessWidget {
     final totalSec = tracks.fold(0, (n, t) => n + t.durationSec);
 
     return Row(
-      crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         SizedBox(
           width: 320,
@@ -85,7 +130,6 @@ class AlbumPlaylistViewDesktop extends StatelessWidget {
                   ),
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
-                    crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
                       PlaylistArt(
                         art: effectiveArt,
@@ -99,7 +143,7 @@ class AlbumPlaylistViewDesktop extends StatelessWidget {
                         style: Theme.of(context).textTheme.headlineSmall,
                         textAlign: TextAlign.center,
                       ),
-                      if (owner != null && owner!.name.trim().isNotEmpty) ...[
+                      if (owner?.name.trim().isNotEmpty ?? false) ...[
                         const SizedBox(height: 8),
                         OwnerRow(
                           owner: owner,
@@ -169,6 +213,22 @@ class AlbumPlaylistViewDesktop extends StatelessWidget {
                                     sourceName: title,
                                   ),
                           ),
+                          // Queue the record behind whatever is playing
+                          // instead of taking the queue over: the same
+                          // quiet weight as Shuffle, since Play is the
+                          // one decision this column asks for.
+                          IconButton(
+                            icon: const Icon(Icons.queue_music_rounded),
+                            tooltip: 'Add to queue',
+                            onPressed: sortedTracks.isEmpty
+                                ? null
+                                : () => enqueuePanelTracks(
+                                    context,
+                                    state,
+                                    sortedTracks,
+                                    title,
+                                  ),
+                          ),
                         ],
                       ),
                     ],
@@ -193,9 +253,9 @@ class AlbumPlaylistViewDesktop extends StatelessWidget {
                   child: Builder(
                     builder: (context) {
                       final scheme = Theme.of(context).colorScheme;
+
                       return M3EToggleButtonGroup(
                         type: M3EButtonGroupType.connected,
-                        size: M3EButtonSize.sm,
                         semanticLabel: 'Sort order',
                         selectedIndex: sort,
                         onSelectedIndexChanged: (i) {
@@ -241,10 +301,9 @@ class AlbumPlaylistViewDesktop extends StatelessWidget {
               Expanded(
                 child: listLoading && sortedTracks.isEmpty
                     ? Skeletonizer(
-                        enabled: true,
                         enableSwitchAnimation: true,
                         child: ListView.builder(
-                          padding: EdgeInsets.fromLTRB(
+                          padding: const EdgeInsets.fromLTRB(
                             screenPadding,
                             0,
                             screenPadding,
@@ -253,6 +312,7 @@ class AlbumPlaylistViewDesktop extends StatelessWidget {
                           itemCount: placeholderTracks.length,
                           itemBuilder: (context, i) {
                             final t = placeholderTracks[i];
+
                             return TrackRow(
                               track: t,
                               index: numbered ? i + 1 : null,
@@ -265,7 +325,7 @@ class AlbumPlaylistViewDesktop extends StatelessWidget {
                         ),
                       )
                     : ListView.builder(
-                        padding: EdgeInsets.fromLTRB(
+                        padding: const EdgeInsets.fromLTRB(
                           screenPadding,
                           0,
                           screenPadding,
@@ -278,6 +338,8 @@ class AlbumPlaylistViewDesktop extends StatelessWidget {
                             (e) => e.videoId == t.videoId,
                           );
                           if (idx < 0) idx = 0;
+                          final remove = onRemoveTrack;
+
                           return TrackRow(
                             track: t,
                             index: numbered ? i + 1 : null,
@@ -287,9 +349,7 @@ class AlbumPlaylistViewDesktop extends StatelessWidget {
                             showPlaylists: true,
                             showViews: showViews,
                             removable: removable,
-                            onRemove: onRemoveTrack == null
-                                ? null
-                                : () => onRemoveTrack!(t),
+                            onRemove: remove == null ? null : () => remove(t),
                           );
                         },
                       ),

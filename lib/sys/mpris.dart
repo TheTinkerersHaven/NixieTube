@@ -6,20 +6,20 @@ import 'dart:async';
 import 'dart:io' show File;
 
 import 'package:dbus/dbus.dart';
-
-import 'log.dart';
-
 import 'package:flutter/foundation.dart';
-
-import '../core/artwork/artwork_store.dart';
-import '../core/models/models.dart';
-import '../core/player/player_controller.dart';
-import '../core/player/player_state.dart';
-import 'platform_features.dart';
+import 'package:nixietube/core/artwork/artwork_store.dart';
+import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/core/player/player_controller.dart';
+import 'package:nixietube/core/player/player_state.dart';
+import 'package:nixietube/sys/log.dart';
+import 'package:nixietube/sys/platform_features.dart';
 
 const _log = TaggedLog('mpris');
 
+/// The bus name the player claims on the session bus, one per running app.
 const mprisBusName = 'org.mpris.MediaPlayer2.nixietube';
+
+/// The object path every MPRIS property and method is published under.
 const mprisObjectPath = '/org/mpris/MediaPlayer2';
 
 /// MPRIS loop status for a repeat mode.
@@ -37,11 +37,15 @@ RepeatMode repeatOfLoopStatus(String status) => switch (status) {
   _ => RepeatMode.off,
 };
 
+/// Radix a video id is written in when it becomes a D-Bus object path.
+const _hexRadix = 16;
+
 /// Object path identifying a track (`/nixietube/track/<hex video id>`).
 String trackObjectPath(String videoId) {
   final hex = videoId.codeUnits
-      .map((c) => c.toRadixString(16).padLeft(2, '0'))
+      .map((c) => c.toRadixString(_hexRadix).padLeft(2, '0'))
       .join();
+
   return '/nixietube/track/$hex';
 }
 
@@ -71,6 +75,7 @@ Map<String, DBusValue> mprisMetadata(
 /// stop reads Stopped, otherwise Playing/Paused.
 String playbackStatusOf(PlayerState s) {
   if (s.current == null || s.stopped) return 'Stopped';
+
   return s.playing ? 'Playing' : 'Paused';
 }
 
@@ -94,84 +99,14 @@ class _MprisObject extends DBusObject {
   final Map<String, ({String? url, DateTime checked})> _artUrlCache = {};
 
   static const _artUrlTtl = Duration(seconds: 1);
+
+  /// Ceiling for a seek target: `1 << 62` milliseconds is past any track
+  /// and still inside an int64 once the player turns it into microseconds.
+  static const _maxSeekTargetShift = 62;
+
   late final void Function() _onQuit;
 
   PlayerState get _s => _controller.state;
-
-  /// Local file:// art when already rendered, else the remote URL.
-  String? _artUrl(Track track) {
-    final remote = track.bestArtwork;
-    if (remote == null || remote.isEmpty) return null;
-    // Tile existence is re-checked at most once a second per URL: the
-    // sync stat/length calls used to run on every 500 ms state
-    // emission, which is pure overhead for an artwork file that only
-    // appears once its download finishes (and never disappears).
-    final cached = _artUrlCache[remote];
-    final now = DateTime.now();
-    if (cached != null && now.difference(cached.checked) < _artUrlTtl) {
-      return cached.url;
-    }
-    String? url;
-    try {
-      final path = _art.tileFilePath(remote);
-      final file = File(path);
-      if (file.existsSync() && file.lengthSync() > 0) {
-        url = 'file://$path';
-      } else {
-        url = remote;
-      }
-    } catch (_) {
-      url = remote;
-    }
-    _artUrlCache[remote] = (url: url, checked: now);
-    return url;
-  }
-
-  Map<String, DBusValue> _rootProps() => {
-    'Identity': const DBusString('NixieTube'),
-    'DesktopEntry': const DBusString('nixietube'),
-    'SupportedUriSchemes': DBusArray(DBusSignature('s'), [
-      const DBusString('https'),
-    ]),
-    'SupportedMimeTypes': DBusArray(DBusSignature('s'), [
-      const DBusString('audio/webm'),
-      const DBusString('audio/mpeg'),
-      const DBusString('audio/mp4'),
-    ]),
-    'CanQuit': const DBusBoolean(true),
-    'CanRaise': const DBusBoolean(false),
-    'HasTrackList': const DBusBoolean(false),
-    'CanSetFullscreen': const DBusBoolean(false),
-  };
-
-  Map<String, DBusValue> _playerProps() {
-    final s = _s;
-    final track = s.current;
-    return {
-      'PlaybackStatus': DBusString(playbackStatusOf(s)),
-      'LoopStatus': DBusString(loopStatusOf(s.repeat)),
-      'Rate': const DBusDouble(1.0),
-      'Shuffle': DBusBoolean(s.shuffle),
-      'Metadata': DBusDict.stringVariant(
-        track == null
-            ? <String, DBusValue>{}
-            : mprisMetadata(track, s.durationMs * 1000, _artUrl(track)),
-      ),
-      'Volume': DBusDouble(s.volume / 100.0),
-      'Position': DBusInt64(s.positionMs * 1000),
-      'MinimumRate': const DBusDouble(1.0),
-      'MaximumRate': const DBusDouble(1.0),
-      'CanGoNext': DBusBoolean(
-        track != null &&
-            ((s.index + 1 >= 0 && s.index + 1 < s.queue.length) || s.autoplay),
-      ),
-      'CanGoPrevious': DBusBoolean(track != null),
-      'CanPlay': const DBusBoolean(true),
-      'CanPause': const DBusBoolean(true),
-      'CanSeek': const DBusBoolean(true),
-      'CanControl': const DBusBoolean(true),
-    };
-  }
 
   @override
   Future<DBusMethodResponse> handleMethodCall(DBusMethodCall call) async {
@@ -214,7 +149,9 @@ class _MprisObject extends DBusObject {
             if (s.durationMs > 0 && targetMs >= s.durationMs) {
               _controller.next();
             } else {
-              _controller.seekTo(targetMs.clamp(0, 1 << 62));
+              _controller.seekTo(
+                targetMs.clamp(0, 1 << _maxSeekTargetShift),
+              );
             }
             return DBusMethodSuccessResponse();
           case 'SetPosition':
@@ -234,8 +171,9 @@ class _MprisObject extends DBusObject {
             return DBusMethodSuccessResponse();
         }
       }
+
       return await super.handleMethodCall(call);
-    } catch (_) {
+    } on Object catch (_) {
       return DBusMethodErrorResponse.failed();
     }
   }
@@ -249,6 +187,7 @@ class _MprisObject extends DBusObject {
         : null;
     final value = props?[name];
     if (value == null) return DBusMethodErrorResponse.unknownProperty();
+
     return DBusMethodSuccessResponse([DBusVariant(value)]);
   }
 
@@ -272,8 +211,9 @@ class _MprisObject extends DBusObject {
             return DBusMethodSuccessResponse();
         }
       }
+
       return DBusMethodErrorResponse.unknownProperty();
-    } catch (_) {
+    } on Object catch (_) {
       return DBusMethodErrorResponse.failed();
     }
   }
@@ -288,6 +228,7 @@ class _MprisObject extends DBusObject {
         DBusDict.stringVariant(_playerProps()),
       ]);
     }
+
     return super.getAllProperties(interface);
   }
 
@@ -305,18 +246,17 @@ class _MprisObject extends DBusObject {
         for (final s in outSig)
           DBusIntrospectArgument(DBusSignature(s), DBusArgumentDirection.out),
       ],
-      annotations: const [],
     );
     DBusIntrospectProperty prop(
       String name,
       String type, [
       DBusPropertyAccess access = DBusPropertyAccess.read,
     ]) => DBusIntrospectProperty(name, DBusSignature(type), access: access);
+
     return [
       DBusIntrospectInterface(
         'org.mpris.MediaPlayer2',
         methods: [method('Raise'), method('Quit')],
-        signals: const [],
         properties: [
           prop('Identity', 's'),
           prop('DesktopEntry', 's'),
@@ -350,7 +290,6 @@ class _MprisObject extends DBusObject {
                 DBusArgumentDirection.out,
               ),
             ],
-            annotations: const [],
           ),
         ],
         properties: [
@@ -373,6 +312,83 @@ class _MprisObject extends DBusObject {
       ),
     ];
   }
+
+  /// Local file:// art when already rendered, else the remote URL.
+  String? _artUrl(Track track) {
+    final remote = track.bestArtwork;
+    if (remote == null || remote.isEmpty) return null;
+    // Tile existence is re-checked at most once a second per URL: the
+    // sync stat/length calls used to run on every 500 ms state
+    // emission, which is pure overhead for an artwork file that only
+    // appears once its download finishes (and never disappears).
+    final cached = _artUrlCache[remote];
+    final now = DateTime.now();
+    if (cached != null && now.difference(cached.checked) < _artUrlTtl) {
+      return cached.url;
+    }
+    String? url;
+    try {
+      final path = _art.tileFilePath(remote);
+      final file = File(path);
+      if (file.existsSync() && file.lengthSync() > 0) {
+        url = 'file://$path';
+      } else {
+        url = remote;
+      }
+    } on Object catch (_) {
+      url = remote;
+    }
+    _artUrlCache[remote] = (url: url, checked: now);
+
+    return url;
+  }
+
+  Map<String, DBusValue> _rootProps() => {
+    'Identity': const DBusString('NixieTube'),
+    'DesktopEntry': const DBusString('nixietube'),
+    'SupportedUriSchemes': DBusArray(DBusSignature('s'), [
+      const DBusString('https'),
+    ]),
+    'SupportedMimeTypes': DBusArray(DBusSignature('s'), [
+      const DBusString('audio/webm'),
+      const DBusString('audio/mpeg'),
+      const DBusString('audio/mp4'),
+    ]),
+    'CanQuit': const DBusBoolean(true),
+    'CanRaise': const DBusBoolean(false),
+    'HasTrackList': const DBusBoolean(false),
+    'CanSetFullscreen': const DBusBoolean(false),
+  };
+
+  Map<String, DBusValue> _playerProps() {
+    final s = _s;
+    final track = s.current;
+
+    return {
+      'PlaybackStatus': DBusString(playbackStatusOf(s)),
+      'LoopStatus': DBusString(loopStatusOf(s.repeat)),
+      'Rate': const DBusDouble(1.0),
+      'Shuffle': DBusBoolean(s.shuffle),
+      'Metadata': DBusDict.stringVariant(
+        track == null
+            ? <String, DBusValue>{}
+            : mprisMetadata(track, s.durationMs * 1000, _artUrl(track)),
+      ),
+      'Volume': DBusDouble(s.volume / 100.0),
+      'Position': DBusInt64(s.positionMs * 1000),
+      'MinimumRate': const DBusDouble(1.0),
+      'MaximumRate': const DBusDouble(1.0),
+      'CanGoNext': DBusBoolean(
+        track != null &&
+            ((s.index + 1 >= 0 && s.index + 1 < s.queue.length) || s.autoplay),
+      ),
+      'CanGoPrevious': DBusBoolean(track != null),
+      'CanPlay': const DBusBoolean(true),
+      'CanPause': const DBusBoolean(true),
+      'CanSeek': const DBusBoolean(true),
+      'CanControl': const DBusBoolean(true),
+    };
+  }
 }
 
 /// Builds the session-bus client for one connect attempt. Injectable so
@@ -389,9 +405,16 @@ const mprisRetryInterval = Duration(seconds: 10);
 /// counts as a lost connection.
 const _mprisPingTimeout = Duration(seconds: 5);
 
+/// How often a playing position is re-emitted. MPRIS clients interpolate it
+/// themselves, so a per-tick update is noise.
+const _positionEmitIntervalMs = 2000;
+
 /// MPRIS D-Bus service: exports the player, diffs property updates and
 /// emits Seeked signals. Linux only.
 class MprisService extends ChangeNotifier {
+  /// Creates the service for a player, taking the artwork store and the
+  /// D-Bus client factory only as the seams a test replaces, and `supported`
+  /// to stand in for the platform check.
   MprisService({
     required PlayerController controller,
     ArtworkStore? artworkStore,
@@ -405,6 +428,10 @@ class MprisService extends ChangeNotifier {
     _sub = _controller.states.listen(_onState);
   }
 
+  /// How often a failed connect is re-attempted and an owned connection
+  /// is pinged, while the service is enabled.
+  final Duration retryInterval;
+
   late final PlayerController _controller;
   ArtworkStore? _artworkStore;
   late final MprisClientFactory _newClient;
@@ -414,11 +441,6 @@ class MprisService extends ChangeNotifier {
   /// False elsewhere: the service stays off rather than retrying a bus
   /// that will never exist, and the settings row is dropped.
   final bool _supported;
-  bool get supported => _supported;
-
-  /// How often a failed connect is re-attempted and an owned connection
-  /// is pinged, while the service is enabled.
-  final Duration retryInterval;
 
   DBusClient? _client;
   _MprisObject? _object;
@@ -437,9 +459,26 @@ class MprisService extends ChangeNotifier {
   Map<String, String> _lastProps = {};
   int _connectGen = 0;
 
+  void Function()? _quitController;
+
+  /// Whether the platform can export the player over MPRIS at all; false
+  /// hides the settings row and keeps every connect attempt from running.
+  bool get supported => _supported;
+
+  /// Whether the user has the service switched on; a service switched off
+  /// releases the bus name and stops retrying.
   bool get enabled => _enabled;
+
+  /// Whether the service owns the bus name right now, which is what makes the
+  /// player visible to desktop media keys and panels.
   bool get active => _active;
+
+  /// Why the last connect failed or the connection dropped, or null once a
+  /// connect has succeeded.
   String? get lastError => _lastError;
+
+  /// Sets the Quit handler (window close).
+  set onQuit(void Function() value) => _quitController = value;
 
   /// Toggles the service, stopping first when switched off.
   void setEnabled(bool value) {
@@ -466,6 +505,7 @@ class MprisService extends ChangeNotifier {
     final gen = ++_connectGen;
     final active = await _connect(gen);
     if (_enabled && gen == _connectGen) _armRetry();
+
     return active;
   }
 
@@ -477,13 +517,20 @@ class MprisService extends ChangeNotifier {
     notifyListeners();
     try {
       await _client?.close();
-    } catch (_) {}
+    } on Object catch (_) {}
     _client = null;
     _object = null;
     try {
       _inlineArt?.close();
-    } catch (_) {}
+    } on Object catch (_) {}
     _inlineArt = null;
+  }
+
+  @override
+  void dispose() {
+    unawaited(stop());
+    unawaited(_sub.cancel());
+    super.dispose();
   }
 
   /// Keeps the service reachable while enabled.
@@ -502,19 +549,21 @@ class MprisService extends ChangeNotifier {
   Future<void> _retryTick() async {
     if (!_enabled) {
       _cancelRetry();
+
       return;
     }
     if (_busy) return;
     final client = _client;
     if (client == null) {
       await _connect(_connectGen);
+
       return;
     }
     _busy = true;
     var alive = true;
     try {
       await client.ping().timeout(_mprisPingTimeout);
-    } catch (e) {
+    } on Object catch (e) {
       alive = false;
       _log.w('liveness ping failed: $e');
     } finally {
@@ -554,6 +603,7 @@ class MprisService extends ChangeNotifier {
           reply == DBusRequestNameReply.alreadyOwner) {
         if (gen != _connectGen || !_enabled) {
           await client.close();
+
           return false;
         }
         _client = client;
@@ -563,6 +613,7 @@ class MprisService extends ChangeNotifier {
         _lastProps = {};
         notifyListeners();
         unawaited(_pushFullState());
+
         return true;
       }
       await client.close();
@@ -573,15 +624,17 @@ class MprisService extends ChangeNotifier {
       if (reply == DBusRequestNameReply.exists ||
           reply == DBusRequestNameReply.inQueue) {
         _fail('another NixieTube instance owns the MPRIS name');
+
         return false;
       }
       throw StateError('name not acquired: $reply');
-    } catch (e) {
+    } on Object catch (e) {
       try {
         await client?.close();
-      } catch (_) {}
+      } on Object catch (_) {}
       _log.w('connect failed: $e');
       _fail('$e');
+
       return false;
     } finally {
       _busy = false;
@@ -609,25 +662,13 @@ class MprisService extends ChangeNotifier {
     notifyListeners();
     try {
       await client?.close();
-    } catch (_) {}
-  }
-
-  @override
-  void dispose() {
-    unawaited(stop());
-    unawaited(_sub.cancel());
-    super.dispose();
+    } on Object catch (_) {}
   }
 
   void _quitRequested() {
     // Closed by the app shell via onQuit callback wiring.
     _quitController?.call();
   }
-
-  void Function()? _quitController;
-
-  /// Sets the Quit handler (window close).
-  set onQuit(void Function() value) => _quitController = value;
 
   void _onState(PlayerState s) {
     if (!_active) return;
@@ -656,7 +697,7 @@ class MprisService extends ChangeNotifier {
         'org.mpris.MediaPlayer2.Player',
         changedProperties: _decodeProps(props),
       );
-    } catch (e) {
+    } on Object catch (e) {
       _log.w('full push failed: $e');
     }
   }
@@ -673,7 +714,7 @@ class MprisService extends ChangeNotifier {
       // clients interpolate it themselves, so a per-tick update is noise.
       if (entry.key == 'Position' &&
           playing &&
-          now - _lastPositionEmitMs < 2000) {
+          now - _lastPositionEmitMs < _positionEmitIntervalMs) {
         continue;
       }
       if (_lastProps[entry.key] != _encode(entry.value)) {
@@ -690,7 +731,7 @@ class MprisService extends ChangeNotifier {
         'org.mpris.MediaPlayer2.Player',
         changedProperties: changed,
       );
-    } catch (e) {
+    } on Object catch (e) {
       _log.w('diff push failed: $e');
     }
   }
@@ -698,6 +739,7 @@ class MprisService extends ChangeNotifier {
   Map<String, String> _snapshot() {
     final s = _controller.state;
     final track = s.current;
+
     return {
       'PlaybackStatus': playbackStatusOf(s),
       'LoopStatus': loopStatusOf(s.repeat),
@@ -713,15 +755,21 @@ class MprisService extends ChangeNotifier {
     };
   }
 
+  /// Reads a key [_snapshot] always writes; a missing one is a bug here,
+  /// not a value to paper over with a default.
+  String _snap(Map<String, String> snapshot, String key) =>
+      snapshot[key] ?? (throw StateError('missing snapshot key $key'));
+
   Map<String, DBusValue> _decodeProps(Map<String, String> snapshot) {
     final s = _controller.state;
     final track = s.current;
+
     return {
-      'PlaybackStatus': DBusString(snapshot['PlaybackStatus']!),
-      'LoopStatus': DBusString(snapshot['LoopStatus']!),
+      'PlaybackStatus': DBusString(_snap(snapshot, 'PlaybackStatus')),
+      'LoopStatus': DBusString(_snap(snapshot, 'LoopStatus')),
       'Shuffle': DBusBoolean(snapshot['Shuffle'] == 'true'),
-      'Volume': DBusDouble(double.tryParse(snapshot['Volume']!) ?? 1.0),
-      'Position': DBusInt64(int.tryParse(snapshot['Position']!) ?? 0),
+      'Volume': DBusDouble(double.tryParse(_snap(snapshot, 'Volume')) ?? 1.0),
+      'Position': DBusInt64(int.tryParse(_snap(snapshot, 'Position')) ?? 0),
       'Metadata': DBusDict.stringVariant(
         track == null
             ? <String, DBusValue>{}
@@ -746,8 +794,10 @@ class MprisService extends ChangeNotifier {
       value.children.forEach((k, v) {
         parts.add('${(k as DBusString).value}=${_encode(v)}');
       });
+
       return 'm:${parts.join(',')}';
     }
+
     return value.toString();
   }
 }

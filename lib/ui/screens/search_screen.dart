@@ -4,23 +4,26 @@
 import 'dart:async' show Timer, unawaited;
 
 import 'package:flutter/services.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:m3e_core/m3e_core.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/sys/platform_features.dart'
+    show currentPlatform, isMobilePlatform;
+import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/format.dart';
+import 'package:nixietube/ui/theme.dart';
+import 'package:nixietube/ui/widgets/artwork_image.dart';
+import 'package:nixietube/ui/widgets/browse_menu.dart';
+import 'package:nixietube/ui/widgets/rails.dart';
+import 'package:nixietube/ui/widgets/screen_list.dart';
+import 'package:nixietube/ui/widgets/track_menu_scope.dart';
+import 'package:nixietube/ui/widgets/track_row.dart';
 import 'package:provider/provider.dart';
-
-import '../../core/models/models.dart';
-import '../app_state.dart';
-import '../format.dart';
-import '../theme.dart';
-import '../widgets/artwork_image.dart';
-import '../widgets/browse_menu.dart';
-import '../widgets/rails.dart';
-import '../widgets/screen_list.dart';
-import '../widgets/track_menu_scope.dart';
-import '../widgets/track_row.dart';
 
 /// Search songs, releases and artists.
 class SearchScreen extends StatefulWidget {
+  /// Creates the search screen, which reads its results and history from the
+  /// app state rather than taking them in.
   const SearchScreen({super.key});
 
   @override
@@ -28,6 +31,8 @@ class SearchScreen extends StatefulWidget {
 }
 
 class _SearchScreenState extends State<SearchScreen> {
+  /// Height of one suggestion row; the dropdown highlights and scrolls by it.
+  static const double _suggestionExtent = 48.0;
   final TextEditingController _controller = TextEditingController();
   final FocusNode _focus = FocusNode();
 
@@ -35,8 +40,13 @@ class _SearchScreenState extends State<SearchScreen> {
   final LayerLink _fieldLink = LayerLink();
   final ScrollController _suggestionsScroll = ScrollController();
 
-  /// Height of one suggestion row; the dropdown highlights and scrolls by it.
-  static const double _suggestionExtent = 48.0;
+  @override
+  void initState() {
+    super.initState();
+    // The arrows belong to the dropdown while it is open: the field would
+    // otherwise just read them as caret movement.
+    _focus.onKeyEvent = _onFieldKey;
+  }
 
   String _filter = 'All';
   String _lastQuery = '';
@@ -51,24 +61,6 @@ class _SearchScreenState extends State<SearchScreen> {
   (String, Brightness)? _bestMatchColorSchemeKey;
   Future<ColorScheme?>? _bestMatchColorSchemeFuture;
 
-  @override
-  void initState() {
-    super.initState();
-    // The arrows belong to the dropdown while it is open: the field would
-    // otherwise just read them as caret movement.
-    _focus.onKeyEvent = _onFieldKey;
-  }
-
-  @override
-  void dispose() {
-    _suggestTimer?.cancel();
-    _focus.onKeyEvent = null;
-    _suggestionsScroll.dispose();
-    _controller.dispose();
-    _focus.dispose();
-    super.dispose();
-  }
-
   /// The suggestions currently offered, latest answer from the backend.
   List<String> _liveSuggestions() => context.read<AppState>().searchSuggestions;
 
@@ -81,6 +73,7 @@ class _SearchScreenState extends State<SearchScreen> {
     if (q.isEmpty) {
       state.clearSearchSuggestions();
       _setSuggestOpen(false);
+
       return;
     }
     // Typing reopens the dropdown even with results on screen: the two are
@@ -143,23 +136,28 @@ class _SearchScreenState extends State<SearchScreen> {
     final key = event.logicalKey;
     if (key == LogicalKeyboardKey.arrowDown) {
       _moveHighlight(1, suggestions.length);
+
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.arrowUp) {
       _moveHighlight(-1, suggestions.length);
+
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.escape) {
       _setSuggestOpen(false);
+
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.enter ||
         key == LogicalKeyboardKey.numpadEnter) {
       if (_highlight >= 0 && _highlight < suggestions.length) {
         _applySuggestion(context.read<AppState>(), suggestions[_highlight]);
+
         return KeyEventResult.handled;
       }
     }
+
     return KeyEventResult.ignored;
   }
 
@@ -173,141 +171,10 @@ class _SearchScreenState extends State<SearchScreen> {
       0.0,
       _suggestionsScroll.position.maxScrollExtent,
     );
-    unawaited(
-      _suggestionsScroll.animateTo(
-        target,
-        duration: const Duration(milliseconds: 120),
-        curve: Curves.easeOut,
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final search = context.select<AppState, SearchUiState>((s) => s.search);
-    // Rebuild when the history changes (add/remove/clear) so the
-    // recent-searches list and its per-row delete buttons stay live.
-    context.select<AppState, int>((s) => s.searchHistory.length);
-    final state = context.read<AppState>();
-    // The controller is local to this screen, but the query lives in
-    // AppState: navigating away and back recreates the screen with an
-    // empty controller while the results are still there. Keep them in
-    // sync only when the AppState query actually changes, so typing in
-    // the field is never clobbered by a rebuild.
-    if (search.query != _lastQuery) {
-      _lastQuery = search.query;
-      _filter = 'All';
-      if (_controller.text != search.query) {
-        _controller.value = TextEditingValue(
-          text: search.query,
-          selection: TextSelection.collapsed(offset: search.query.length),
-        );
-      }
-    }
-    final suggestions = context.select<AppState, List<String>>(
-      (s) => s.searchSuggestions,
-    );
-    final field = TextField(
-      controller: _controller,
-      focusNode: _focus,
-      decoration: InputDecoration(
-        labelText: 'Search songs, releases, artists',
-        prefixIcon: const Icon(Icons.search_rounded),
-        suffixIcon: ValueListenableBuilder<TextEditingValue>(
-          valueListenable: _controller,
-          builder: (context, value, _) {
-            // Results outlive the text: the field can be emptied while a
-            // search is still on screen, and the way to drop them has to
-            // stay within reach for both.
-            final hasResults = search.query.isNotEmpty;
-            if (value.text.isEmpty && !hasResults) {
-              return const SizedBox.shrink();
-            }
-            return IconButton(
-              icon: const Icon(Icons.close_rounded),
-              tooltip: 'Clear search',
-              onPressed: () {
-                _clearAll(state);
-                // Desktop keeps the caret where it was; on a phone asking
-                // for focus would bring the keyboard straight back.
-                if (!isCompactLayout(context)) _focus.requestFocus();
-              },
-            );
-          },
-        ),
-        border: const OutlineInputBorder(),
-      ),
-      textInputAction: TextInputAction.search,
-      onChanged: (v) => _onQueryChanged(state, v),
-      onSubmitted: (_) => _submit(state),
-    );
-
-    final showSuggestions = _suggestOpen && suggestions.isNotEmpty;
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final dropdownWidth = constraints.maxWidth - screenPadding * 2;
-        return TapRegion(
-          // Tapping the results (or anywhere else) puts the dropdown away
-          // without swallowing the tap it was aimed at.
-          onTapOutside: (_) => _setSuggestOpen(false),
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              Column(
-                children: [
-                  Padding(
-                    // The top inset keeps the field below the transparent
-                    // status bar; the scaffold colour fills the area behind.
-                    padding: EdgeInsets.only(
-                      left: screenPadding,
-                      top:
-                          screenPadding + MediaQuery.viewPaddingOf(context).top,
-                      right: screenPadding,
-                      bottom: screenPadding,
-                    ),
-                    child: CompositedTransformTarget(
-                      link: _fieldLink,
-                      child: field,
-                    ),
-                  ),
-                  if (search.query.isNotEmpty) _filters(context, state),
-                  if (search.loading)
-                    const Padding(
-                      padding: EdgeInsets.all(screenPadding),
-                      child: M3ELoadingIndicator(),
-                    ),
-                  if (search.error != null)
-                    ErrorBox(
-                      message: search.error!,
-                      onRetry: () => state.searchFor(search.query),
-                    ),
-                  Expanded(child: _body(context, state)),
-                ],
-              ),
-              // The dropdown hangs off the field, over whatever the page is
-              // showing: the results stay where they are and the suggestions
-              // are still one keystroke away while refining the query.
-              if (showSuggestions)
-                Positioned.fill(
-                  child: CompositedTransformFollower(
-                    link: _fieldLink,
-                    showWhenUnlinked: false,
-                    targetAnchor: Alignment.bottomLeft,
-                    followerAnchor: Alignment.topLeft,
-                    offset: const Offset(0, 6),
-                    child: Align(
-                      alignment: Alignment.topLeft,
-                      child: SizedBox(
-                        width: dropdownWidth,
-                        child: _suggestionDropdown(context, state, suggestions),
-                      ),
-                    ),
-                  ),
-                ),
-            ],
-          ),
-        );
-      },
+    _suggestionsScroll.animateTo(
+      target,
+      duration: const Duration(milliseconds: 120),
+      curve: Curves.easeOut,
     );
   }
 
@@ -319,13 +186,14 @@ class _SearchScreenState extends State<SearchScreen> {
     List<String> suggestions,
   ) {
     final scheme = Theme.of(context).colorScheme;
+
     return Material(
       key: const ValueKey('search-suggestions'),
       elevation: 8,
       color: scheme.surfaceContainerHigh,
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: const BorderRadius.all(Radius.circular(12)),
         side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.4)),
       ),
       child: ConstrainedBox(
@@ -337,6 +205,7 @@ class _SearchScreenState extends State<SearchScreen> {
           itemCount: suggestions.length,
           itemBuilder: (context, i) {
             final suggestion = suggestions[i];
+
             return ListTile(
               dense: true,
               selected: i == _highlight,
@@ -370,6 +239,7 @@ class _SearchScreenState extends State<SearchScreen> {
       'Albums/EP/Singles': 'albums',
       'Artists': 'artists',
     };
+
     return SizedBox(
       height: 48,
       child: ListView.separated(
@@ -379,6 +249,7 @@ class _SearchScreenState extends State<SearchScreen> {
         itemCount: chips.length,
         itemBuilder: (context, i) {
           final key = chips.keys.elementAt(i);
+
           return FilterChip(
             label: Text(key),
             selected: _filter == key,
@@ -402,13 +273,16 @@ class _SearchScreenState extends State<SearchScreen> {
       return _emptyBody(context, state);
     }
     final sections = search.sections;
-    final keys = sections.keys
-        .where((k) => _filter == 'All' || _filter == k)
-        .toList();
+    // The section name and its rows travel together: the rows are non-null
+    // by construction, so no later lookup has to re-prove it.
+    final shown = [
+      for (final MapEntry(:key, :value) in sections.entries)
+        if (_filter == 'All' || _filter == key) (key: key, items: value),
+    ];
     if (_filter == 'All') {
       final q = search.query.toLowerCase();
-      keys.sort((a, b) {
-        bool exact(String k) {
+      shown.sort((a, b) {
+        bool exact(String k, List<ShelfItem> items) {
           final lower = k.toLowerCase();
           if (lower == 'exact match' ||
               lower == 'top result' ||
@@ -418,58 +292,49 @@ class _SearchScreenState extends State<SearchScreen> {
           }
           // An artist section whose name matches the query is an exact hit.
           if (k == 'Artists') {
-            return sections[k]!.any((it) {
+            return items.any((it) {
               if (it is BrowseItem) return it.title.toLowerCase() == q;
+
               return false;
             });
           }
+
           return false;
         }
 
-        final ae = exact(a);
-        final be = exact(b);
+        final ae = exact(a.key, a.items);
+        final be = exact(b.key, b.items);
         if (ae != be) return ae ? -1 : 1;
+
         return 0;
       });
     }
-    if (keys.isEmpty && !search.loading) {
+    if (shown.isEmpty && !search.loading) {
       return _noResults(context, state);
     }
     final playingId = state.playerState.current?.videoId;
-    // Flatten the sections into a lazy list so off-screen rows (and
-    // their artwork decodes) are only built when scrolled into view.
-    final rows =
-        <({int kind, String? key, List<ShelfItem>? items, ShelfItem? item})>[];
     // The top-result card shelf is the best match: pin its entity as a
     // prominent card above every category on the unfiltered "All" tab.
     final best = _filter == 'All' ? search.bestMatch : null;
-    if (best != null) {
-      rows.add((kind: 3, key: null, items: null, item: best));
-      rows.add((kind: 2, key: null, items: null, item: null));
-    }
-    for (final key in keys) {
-      rows.add((kind: 0, key: key, items: sections[key]!, item: null));
-      for (final item in sections[key]!) {
-        rows.add((kind: 1, key: null, items: null, item: item));
-      }
-      rows.add((kind: 2, key: null, items: null, item: null));
-    }
+    // Flatten the sections into a lazy list so off-screen rows (and
+    // their artwork decodes) are only built when scrolled into view.
+    final rows = <Widget Function(BuildContext)>[
+      if (best != null) ...[
+        (context) => _bestMatchCard(context, state, best, playingId),
+        (context) => const SizedBox(height: 16),
+      ],
+      for (final section in shown) ...[
+        (context) => _sectionHeader(context, state, section.key, section.items),
+        for (final item in section.items)
+          (context) => _sectionItem(context, state, item, playingId),
+        (context) => const SizedBox(height: 16),
+      ],
+    ];
+
     return screenListBuilder(
       topPadding: 0,
       itemCount: rows.length,
-      itemBuilder: (context, i) {
-        final r = rows[i];
-        switch (r.kind) {
-          case 0:
-            return _sectionHeader(context, state, r.key!, r.items!);
-          case 1:
-            return _sectionItem(context, state, r.item!, playingId);
-          case 3:
-            return _bestMatchCard(context, state, r.item!, playingId);
-          default:
-            return const SizedBox(height: 16);
-        }
-      },
+      itemBuilder: (context, i) => rows[i](context),
     );
   }
 
@@ -567,8 +432,9 @@ class _SearchScreenState extends State<SearchScreen> {
             song,
             onTap,
           );
+
     return Padding(
-      padding: const EdgeInsets.fromLTRB(4, 24, 4, 0),
+      padding: const EdgeInsets.only(left: 4, top: 24, right: 4),
       child: wrapped,
     );
   }
@@ -580,6 +446,7 @@ class _SearchScreenState extends State<SearchScreen> {
   ) async {
     final file = await state.art.file(url);
     if (file == null) return null;
+
     return ColorScheme.fromImageProvider(
       provider: FileImage(file),
       brightness: brightness,
@@ -602,10 +469,13 @@ class _SearchScreenState extends State<SearchScreen> {
       future: colorSchemeFuture,
       builder: (context, snapshot) {
         final scheme = snapshot.data ?? fallbackScheme;
+
         return Material(
           color: scheme.primaryContainer,
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(cardRadius),
+            borderRadius: const BorderRadius.all(
+              Radius.circular(cardRadius),
+            ),
             side: BorderSide(color: scheme.primary.withValues(alpha: 0.4)),
           ),
           clipBehavior: Clip.antiAlias,
@@ -698,6 +568,7 @@ class _SearchScreenState extends State<SearchScreen> {
     List<ShelfItem> items,
   ) {
     final songs = items.whereType<SongItem>().map((e) => e.track).toList();
+
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 4),
       child: Row(
@@ -733,6 +604,7 @@ class _SearchScreenState extends State<SearchScreen> {
       );
     }
     final b = item as BrowseItem;
+
     return ListTile(
       contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
       onTap: () {
@@ -767,6 +639,7 @@ class _SearchScreenState extends State<SearchScreen> {
   /// suggestions live in the dropdown, not here.
   Widget _emptyBody(BuildContext context, AppState state) {
     final typing = _controller.text.trim().isNotEmpty;
+
     return screenList(
       children: [
         if (!typing) const Text('Try searching for songs, artists or albums.'),
@@ -780,6 +653,7 @@ class _SearchScreenState extends State<SearchScreen> {
     if (state.searchHistory.isEmpty) {
       return const SizedBox.shrink();
     }
+
     // History rows (not chips): clock icon reruns the query, the X
     // drops just that entry.
     return Column(
@@ -822,5 +696,151 @@ class _SearchScreenState extends State<SearchScreen> {
           ),
       ],
     );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final search = context.select<AppState, SearchUiState>((s) => s.search);
+    // Rebuild when the history changes (add/remove/clear) so the
+    // recent-searches list and its per-row delete buttons stay live.
+    context.select<AppState, int>((s) => s.searchHistory.length);
+    final state = context.read<AppState>();
+    // The controller is local to this screen, but the query lives in
+    // AppState: navigating away and back recreates the screen with an
+    // empty controller while the results are still there. Keep them in
+    // sync only when the AppState query actually changes, so typing in
+    // the field is never clobbered by a rebuild.
+    if (search.query != _lastQuery) {
+      _lastQuery = search.query;
+      _filter = 'All';
+      if (_controller.text != search.query) {
+        _controller.value = TextEditingValue(
+          text: search.query,
+          selection: TextSelection.collapsed(offset: search.query.length),
+        );
+      }
+    }
+    final suggestions = context.select<AppState, List<String>>(
+      (s) => s.searchSuggestions,
+    );
+    final field = TextField(
+      controller: _controller,
+      focusNode: _focus,
+      decoration: InputDecoration(
+        labelText: 'Search songs, releases, artists',
+        prefixIcon: const Icon(Icons.search_rounded),
+        suffixIcon: ValueListenableBuilder<TextEditingValue>(
+          valueListenable: _controller,
+          builder: (context, value, _) {
+            // Results outlive the text: the field can be emptied while a
+            // search is still on screen, and the way to drop them has to
+            // stay within reach for both.
+            final hasResults = search.query.isNotEmpty;
+            if (value.text.isEmpty && !hasResults) {
+              return const SizedBox.shrink();
+            }
+
+            return IconButton(
+              icon: const Icon(Icons.close_rounded),
+              tooltip: 'Clear search',
+              onPressed: () {
+                _clearAll(state);
+                // Desktop keeps the caret where it was. A phone must not
+                // ask for the focus back — the on-screen keyboard would
+                // rise over the results — whatever width it is laid out
+                // at, since a sideways phone takes the wide layout too.
+                final typedOnScreen = isMobilePlatform(currentPlatform());
+                if (!typedOnScreen && !isCompactLayout(context)) {
+                  _focus.requestFocus();
+                }
+              },
+            );
+          },
+        ),
+        border: const OutlineInputBorder(),
+      ),
+      textInputAction: TextInputAction.search,
+      onChanged: (v) => _onQueryChanged(state, v),
+      onSubmitted: (_) => _submit(state),
+    );
+
+    final showSuggestions = _suggestOpen && suggestions.isNotEmpty;
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final dropdownWidth = constraints.maxWidth - screenPadding * 2;
+
+        return TapRegion(
+          // Tapping the results (or anywhere else) puts the dropdown away
+          // without swallowing the tap it was aimed at.
+          onTapOutside: (_) => _setSuggestOpen(false),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              Column(
+                children: [
+                  Padding(
+                    // The top inset keeps the field below the transparent
+                    // status bar; the scaffold colour fills the area behind.
+                    padding: EdgeInsets.only(
+                      left: screenPadding,
+                      top:
+                          screenPadding + MediaQuery.viewPaddingOf(context).top,
+                      right: screenPadding,
+                      bottom: screenPadding,
+                    ),
+                    child: CompositedTransformTarget(
+                      link: _fieldLink,
+                      child: field,
+                    ),
+                  ),
+                  if (search.query.isNotEmpty) _filters(context, state),
+                  if (search.loading)
+                    const Padding(
+                      padding: EdgeInsets.all(screenPadding),
+                      child: M3ELoadingIndicator(),
+                    ),
+                  if (search.error case final error?)
+                    ErrorBox(
+                      message: error,
+                      onRetry: () => state.searchFor(search.query),
+                    ),
+                  Expanded(child: _body(context, state)),
+                ],
+              ),
+              // The dropdown hangs off the field, over whatever the page is
+              // showing: the results stay where they are and the suggestions
+              // are still one keystroke away while refining the query.
+              if (showSuggestions)
+                Positioned.fill(
+                  child: CompositedTransformFollower(
+                    link: _fieldLink,
+                    showWhenUnlinked: false,
+                    targetAnchor: Alignment.bottomLeft,
+                    offset: const Offset(0, 6),
+                    child: Align(
+                      alignment: Alignment.topLeft,
+                      child: SizedBox(
+                        width: dropdownWidth,
+                        child: _suggestionDropdown(context, state, suggestions),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  @override
+  void dispose() {
+    _suggestTimer?.cancel();
+    _focus.onKeyEvent = null;
+    _suggestionsScroll.dispose();
+    _controller.dispose();
+    _focus.dispose();
+    super.dispose();
   }
 }

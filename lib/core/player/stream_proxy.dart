@@ -18,28 +18,21 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 
-import '../../sys/log.dart';
-import 'audio_cache.dart';
+import 'package:nixietube/core/player/audio_cache.dart';
+import 'package:nixietube/sys/log.dart';
 
-final _log = TaggedLog('proxy');
+const _log = TaggedLog('proxy');
 
 /// Desktop-only loopback proxy that makes open-range clients work with
 /// signed YouTube media URLs.
 class StreamProxy {
   StreamProxy._();
 
+  /// The one proxy the app streams through, started on first use and shared by
+  /// the player and the cache.
   static final StreamProxy instance = StreamProxy._();
 
-  Future<HttpServer>? _starting;
-  HttpServer? _server;
-  HttpClient? _client;
-  static const _tokenAlphabet = 'abcdefghijklmnopqrstuvwxyz0123456789';
-  final String _token = List.generate(
-    16,
-    (_) => _tokenAlphabet[Random.secure().nextInt(_tokenAlphabet.length)],
-  ).join();
-
-  /// Resolves a fresh raw URL for [videoId]. Wired by the app to the
+  /// Resolves a fresh raw URL for `videoId`. Wired by the app to the
   /// stream resolver; the proxy uses it when the edge refuses a chunk.
   Future<String?> Function(String videoId)? resolveFresh;
 
@@ -48,9 +41,18 @@ class StreamProxy {
   /// captured as they are relayed.
   AudioCache? cache;
 
-  /// Whether resolved audio should be routed through the proxy even when
-  /// its URL serves ranges directly: only then can the cache see it.
-  bool get servesCache => cache?.enabled ?? false;
+  Future<HttpServer>? _starting;
+  HttpServer? _server;
+  HttpClient? _client;
+  static const _tokenAlphabet = 'abcdefghijklmnopqrstuvwxyz0123456789';
+
+  /// Characters in the per-session token: enough that a loopback URL is not
+  /// guessable from another one.
+  static const _tokenLength = 16;
+  final String _token = List.generate(
+    _tokenLength,
+    (_) => _tokenAlphabet[Random.secure().nextInt(_tokenAlphabet.length)],
+  ).join();
 
   /// Original URL → fresh URL, so the client's next request (same `s`
   /// parameter) uses the new URL without a re-resolve.
@@ -75,6 +77,23 @@ class StreamProxy {
   /// what the previous one left behind.
   String? _lastTrack;
 
+  /// The chunk size in kibibytes: the quarter of a megabyte those URLs
+  /// hand out.
+  static const _chunkSizeKiB = 256;
+
+  /// Rewrites a range to a bounded chunk, for the URLs that refuse an
+  /// open-ended one.
+  ///
+  /// Those URLs serve fixed-size chunks only: a range covering the whole
+  /// file is refused too. The client asks for `bytes=<n>-`, so cap the
+  /// end one chunk ahead; it then asks for the next chunk when it needs
+  /// more.
+  static const _chunkSize = _chunkSizeKiB * 1024;
+
+  /// Whether resolved audio should be routed through the proxy even when
+  /// its URL serves ranges directly: only then can the cache see it.
+  bool get servesCache => cache?.enabled ?? false;
+
   /// Returns a loopback URL that proxies [url]. [videoId] lets the
   /// proxy re-resolve when the URL's 1 MB budget runs out.
   Future<String> wrap(String url, {String? videoId}) async {
@@ -83,8 +102,33 @@ class StreamProxy {
       's': url,
       if (videoId != null && videoId.isNotEmpty) 'v': videoId,
     };
+
     return 'http://127.0.0.1:${server.port}/$_token'
         '?${Uri(queryParameters: query).query}';
+  }
+
+  /// Stops the proxy and closes its client.
+  Future<void> close() async {
+    final started = _starting;
+    _starting = null;
+    final server = _server;
+    _server = null;
+    await server?.close(force: true);
+    // A start still in flight has no server yet: wait for it so the
+    // socket it is binding is closed rather than leaked, and never handed
+    // to the next caller.
+    if (started != null) {
+      try {
+        await (await started).close(force: true);
+      } on Object catch (_) {}
+    }
+    _client?.close(force: true);
+    _client = null;
+    _freshByOriginal.clear();
+    _strictUrls.clear();
+    _lastTrack = null;
+    resolveFresh = null;
+    cache = null;
   }
 
   /// The bound server, starting it once. Concurrent callers share one
@@ -114,6 +158,7 @@ class StreamProxy {
       unawaited(_handle(request, client));
     });
     _log.d('stream proxy on 127.0.0.1:${server.port}');
+
     return server;
   }
 
@@ -123,13 +168,17 @@ class StreamProxy {
       if (request.uri.path != '/$_token') {
         response.statusCode = HttpStatus.notFound;
         await response.close();
+
         return;
       }
       final original = request.uri.queryParameters['s'];
       final parsedOriginal = original == null ? null : Uri.tryParse(original);
-      if (parsedOriginal == null || parsedOriginal.host.isEmpty) {
+      if (original == null ||
+          parsedOriginal == null ||
+          parsedOriginal.host.isEmpty) {
         response.statusCode = HttpStatus.badRequest;
         await response.close();
+
         return;
       }
       final videoId = request.uri.queryParameters['v'];
@@ -150,6 +199,7 @@ class StreamProxy {
         }
         response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
         await response.close();
+
         return;
       }
 
@@ -157,11 +207,12 @@ class StreamProxy {
       if (cached != null) {
         _log.d('$track served from the cache');
         await _serveFile(request, cached);
+
         return;
       }
 
       final clientRange = request.headers.value(HttpHeaders.rangeHeader);
-      var target = _freshByOriginal[original!] ?? original;
+      var target = _freshByOriginal[original] ?? original;
       var targetClen = int.tryParse(
         Uri.parse(target).queryParameters['clen'] ?? '',
       );
@@ -249,6 +300,7 @@ class StreamProxy {
             _relay(
               upstream.map((chunk) {
                 capture.add(chunk);
+
                 return chunk;
               }),
             ),
@@ -257,12 +309,12 @@ class StreamProxy {
           await capture.close();
         }
       }
-    } catch (error) {
+    } on Object catch (error) {
       _log.w('proxy request failed: $error');
       try {
         response.statusCode = HttpStatus.badGateway;
         await response.close();
-      } catch (_) {}
+      } on Object catch (_) {}
     }
   }
 
@@ -275,7 +327,7 @@ class StreamProxy {
     } finally {
       try {
         await response.close();
-      } catch (_) {}
+      } on Object catch (_) {}
     }
   }
 
@@ -325,6 +377,7 @@ class StreamProxy {
       return (response: upstream, range: clientRange);
     }
     await _discard(upstream);
+
     return (
       response: await _open(client, method, target, bounded),
       range: bounded,
@@ -371,15 +424,16 @@ class StreamProxy {
     try {
       await response.addStream(prefix.file.openRead(start, end + 1));
       await response.close();
-    } catch (error) {
+    } on Object catch (error) {
       // The headers are already out, so this request cannot be answered
       // again: a second response on it throws and leaves it unclosed. Cut
       // the body short and let the client's next request take the network.
       _log.d('capture serve failed: $error');
       try {
         await response.close();
-      } catch (_) {}
+      } on Object catch (_) {}
     }
+
     return true;
   }
 
@@ -388,7 +442,7 @@ class StreamProxy {
   Future<void> _discard(HttpClientResponse response) async {
     try {
       await response.drain<void>();
-    } catch (_) {}
+    } on Object catch (_) {}
   }
 
   /// Serves [file] to [request], honoring its range so the engine can seek
@@ -407,10 +461,12 @@ class StreamProxy {
       response.headers.set(HttpHeaders.contentLengthHeader, '$total');
       if (request.method == 'HEAD') {
         await response.close();
+
         return;
       }
       await response.addStream(file.openRead());
       await response.close();
+
       return;
     }
     final requestedStart = int.tryParse(match.group(1) ?? '');
@@ -424,6 +480,7 @@ class StreamProxy {
       response.headers.set(HttpHeaders.contentRangeHeader, 'bytes */$total');
       response.headers.set(HttpHeaders.contentLengthHeader, '0');
       await response.close();
+
       return;
     }
     final requestedEnd = requestedStart == null ? null : suffix;
@@ -436,6 +493,7 @@ class StreamProxy {
     response.headers.set(HttpHeaders.contentLengthHeader, '${end - start + 1}');
     if (request.method == 'HEAD') {
       await response.close();
+
       return;
     }
     await response.addStream(file.openRead(start, end + 1));
@@ -454,6 +512,7 @@ class StreamProxy {
     }
     if (clientRange == null) return 0;
     final match = RegExp(r'bytes=(\d+)-').firstMatch(clientRange);
+
     return int.tryParse(match?.group(1) ?? '') ?? 0;
   }
 
@@ -496,15 +555,6 @@ class StreamProxy {
     }
   }
 
-  /// Rewrites a range to a bounded chunk, for the URLs that refuse an
-  /// open-ended one.
-  ///
-  /// Those URLs serve fixed-size chunks only: a range covering the whole
-  /// file is refused too. The client asks for `bytes=<n>-`, so cap the
-  /// end one chunk ahead; it then asks for the next chunk when it needs
-  /// more.
-  static const _chunkSize = 256 * 1024;
-
   String? _boundedRange(String? range, int? contentLength) {
     final clen = contentLength;
     if (clen == null || clen <= 0) return range;
@@ -518,30 +568,7 @@ class StreamProxy {
     if (end > start + _chunkSize - 1) end = start + _chunkSize - 1;
     if (end >= clen) end = clen - 1;
     if (start >= clen) return 'bytes=${clen - 1}-${clen - 1}';
-    return 'bytes=$start-$end';
-  }
 
-  /// Stops the proxy and closes its client.
-  Future<void> close() async {
-    final started = _starting;
-    _starting = null;
-    final server = _server;
-    _server = null;
-    await server?.close(force: true);
-    // A start still in flight has no server yet: wait for it so the
-    // socket it is binding is closed rather than leaked, and never handed
-    // to the next caller.
-    if (started != null) {
-      try {
-        await (await started).close(force: true);
-      } catch (_) {}
-    }
-    _client?.close(force: true);
-    _client = null;
-    _freshByOriginal.clear();
-    _strictUrls.clear();
-    _lastTrack = null;
-    resolveFresh = null;
-    cache = null;
+    return 'bytes=$start-$end';
   }
 }

@@ -8,19 +8,25 @@ import 'dart:async' show unawaited;
 import 'package:flutter/services.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/widgets/album_info.dart';
 import 'package:provider/provider.dart';
-
-import '../../core/models/models.dart';
-import '../app_state.dart';
-import 'album_info.dart';
 
 enum _DetailMenuAction { copyLink, albumInfo }
 
 /// The ⋮ button shown at the top-right of an album page.
 class DetailMenuButton extends StatelessWidget {
+  /// Builds the menu; the two entries it offers are Copy link from `item` and
+  /// Album info from `album`.
   const DetailMenuButton({super.key, required this.item, required this.album});
 
+  /// The album as the catalogue addresses it, which is what Copy link turns
+  /// into a URL.
   final BrowseItem item;
+
+  /// The album's own record, whose track count and dates the info dialog
+  /// shows.
   final AlbumDetail album;
 
   void _onSelected(BuildContext context, _DetailMenuAction action) {
@@ -38,27 +44,25 @@ class DetailMenuButton extends StatelessWidget {
       case _DetailMenuAction.albumInfo:
         if (!context.mounted) return;
         final theme = Theme.of(context);
-        unawaited(
-          showDialog<void>(
-            context: context,
-            builder: (ctx) => AlertDialog(
-              title: Text(album.title.isNotEmpty ? album.title : item.title),
-              content: SizedBox(
-                width: 420,
-                height: 420,
-                child: AlbumInfoView(
-                  album: album,
-                  artist: album.artist,
-                  theme: theme,
-                ),
+        showDialog<void>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: Text(album.title.isNotEmpty ? album.title : item.title),
+            content: SizedBox(
+              width: 420,
+              height: 420,
+              child: AlbumInfoView(
+                album: album,
+                artist: album.artist,
+                theme: theme,
               ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.of(ctx).pop(),
-                  child: const Text('Close'),
-                ),
-              ],
             ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: const Text('Close'),
+              ),
+            ],
           ),
         );
     }

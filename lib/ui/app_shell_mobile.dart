@@ -2,12 +2,14 @@
 
 import 'package:material_ui/material_ui.dart';
 
-import 'theme.dart';
-import 'widgets/player_bar_mobile.dart';
+import 'package:nixietube/ui/theme.dart';
+import 'package:nixietube/ui/widgets/player_bar_mobile.dart';
 
 /// Mobile shell view: full-width content with bottom NavigationBar
 /// and a collapsible mini-player bar hovering above it.
 class AppShellMobile extends StatelessWidget {
+  /// Creates the shell around [body], with the navigation bar highlighting
+  /// [navIndex].
   const AppShellMobile({
     super.key,
     required this.body,
@@ -15,8 +17,16 @@ class AppShellMobile extends StatelessWidget {
     required this.onNavTap,
   });
 
+  /// The page shown above the player bar; it fills the whole screen so that
+  /// in-screen positioned widgets measure from the real bottom edge.
   final Widget body;
+
+  /// The navigation destination to highlight, or null when no top-level tab
+  /// is the current one.
   final int? navIndex;
+
+  /// Called with the widget's context and the chosen destination's index when
+  /// the user taps the navigation bar.
   final void Function(BuildContext context, int index) onNavTap;
 
   @override

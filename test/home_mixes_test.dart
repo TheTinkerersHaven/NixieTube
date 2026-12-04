@@ -5,9 +5,6 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-
-import 'fakes.dart';
-
 import 'package:nixietube/core/artwork/artwork_store.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/innertube/stream_resolver.dart';
@@ -15,6 +12,8 @@ import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/core/player/player_controller.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
+
+import 'fakes.dart';
 
 class _FakeEngine extends FakeEngine {
   int pos = 0;
@@ -63,16 +62,23 @@ Track _track(String id) => Track(
   videoId: id,
   title: 'Title $id',
   artists: [ArtistRef('Artist $id')],
-  durationSec: 200,
+  durationSec: _trackDurationSec,
 );
 
 Track _seed(String id, String playlistId) => Track(
   videoId: id,
   title: 'My Mix 1',
-  artists: [ArtistRef('Somebody')],
-  durationSec: 200,
+  artists: [const ArtistRef('Somebody')],
+  durationSec: _trackDurationSec,
   playlistId: playlistId,
 );
+
+/// The fixture tracks are 200 s long, and a background lyrics fetch is
+/// waited for in 100 ms turns: up to [_lyricsStartWaitTurns] for it to
+/// start, up to [_lyricsFinishWaitTurns] for it to land.
+const _trackDurationSec = 200;
+const _lyricsStartWaitTurns = 50;
+const _lyricsFinishWaitTurns = 200;
 
 void main() {
   group('mixesOfShelves', () {
@@ -145,6 +151,7 @@ void main() {
         openUrl: (_) async {},
       );
       addTearDown(state.dispose);
+
       return state;
     }
 
@@ -152,10 +159,10 @@ void main() {
       // Playback fires a real background lyrics fetch a few turns
       // after the track starts; wait until it lands (bounded) so
       // teardown never races a post-dispose notify.
-      for (var i = 0; i < 50 && !state.lyricsLoading; i++) {
+      for (var i = 0; i < _lyricsStartWaitTurns && !state.lyricsLoading; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 100));
       }
-      for (var i = 0; i < 200 && state.lyricsLoading; i++) {
+      for (var i = 0; i < _lyricsFinishWaitTurns && state.lyricsLoading; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 100));
       }
       await Future<void>.delayed(const Duration(milliseconds: 100));

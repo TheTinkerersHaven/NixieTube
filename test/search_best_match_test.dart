@@ -3,29 +3,30 @@
 // tab, and tapping it plays (song) — while a category filter hides it.
 
 import 'package:flutter_test/flutter_test.dart';
-
-import 'fakes.dart';
-
 import 'package:material_ui/material_ui.dart';
-import 'package:provider/provider.dart';
-
 import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/screens/search_screen.dart';
 import 'package:nixietube/ui/widgets/artwork_image.dart';
+import 'package:provider/provider.dart';
+
+import 'fakes.dart';
+
+/// Side of the best-match card's artwork tile, in logical pixels.
+const _bestMatchArtSize = 96;
 
 class _CardTube extends FakeTube {
   @override
   Future<SearchResults> search(String query, {String? filter}) async {
-    return SearchResults(
+    return const SearchResults(
       sections: {
         'Songs': [
           SongItem(
             Track(
               videoId: 'VID1',
               title: 'Other Song',
-              artists: const [ArtistRef('Ivycomb')],
+              artists: [ArtistRef('Ivycomb')],
               durationSec: 200,
             ),
           ),
@@ -35,10 +36,10 @@ class _CardTube extends FakeTube {
         Track(
           videoId: 'VID9',
           title: 'Kid Again, A Much Longer Song Title For Testing',
-          artists: const [ArtistRef('Ivycomb', browseId: 'UCARTIST')],
-          album: const AlbumRef('Kid Again', browseId: 'MPREALBUM'),
+          artists: [ArtistRef('Ivycomb', browseId: 'UCARTIST')],
+          album: AlbumRef('Kid Again', browseId: 'MPREALBUM'),
           durationSec: 225,
-          thumbnails: const [
+          thumbnails: [
             Thumbnail('https://img/frame.jpg', width: 1280, height: 720),
             Thumbnail('https://img/cover.jpg', width: 544, height: 544),
           ],
@@ -68,7 +69,7 @@ void main() {
   testWidgets('the best match card leads the All results and plays on tap', (
     tester,
   ) async {
-    final state = await bootAppState(tester, tube: _CardTube());
+    final state = await bootAppState(tube: _CardTube());
     await _pumpSearch(tester, state);
 
     await state.searchFor('kid again');
@@ -84,7 +85,8 @@ void main() {
     expect(
       find.byWidgetPredicate(
         (w) =>
-            w is Padding && w.padding == const EdgeInsets.fromLTRB(4, 24, 4, 0),
+            w is Padding &&
+            w.padding == const EdgeInsets.only(left: 4, top: 24, right: 4),
       ),
       findsOneWidget,
     );
@@ -93,7 +95,7 @@ void main() {
         (w) => w is ArtworkImage && w.url == 'https://img/cover.jpg',
       ),
     );
-    expect(art.size, 96);
+    expect(art.size, _bestMatchArtSize);
     expect(art.url, 'https://img/cover.jpg');
     // The category section still renders below ('Songs' also matches the
     // filter chip, so assert on the row instead).
@@ -108,7 +110,7 @@ void main() {
   });
 
   testWidgets('a category filter hides the best match card', (tester) async {
-    final state = await bootAppState(tester, tube: _CardTube());
+    final state = await bootAppState(tube: _CardTube());
     await _pumpSearch(tester, state);
 
     await state.searchFor('kid again');

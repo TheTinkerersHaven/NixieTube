@@ -11,25 +11,27 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:provider/provider.dart';
-
-import 'fakes.dart';
-
 import 'package:nixietube/core/artwork/artwork_store.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/innertube/stream_resolver.dart';
 import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/core/player/player_controller.dart';
+import 'package:nixietube/core/player/player_state.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/screens/now_playing_desktop.dart';
 import 'package:nixietube/ui/screens/now_playing_screen.dart';
 import 'package:nixietube/ui/theme.dart';
+import 'package:nixietube/ui/widgets/palette_backdrop.dart';
 import 'package:nixietube/ui/widgets/player_bar.dart';
 import 'package:nixietube/ui/widgets/player_bar_mobile.dart';
-import 'package:nixietube/ui/widgets/palette_backdrop.dart';
 import 'package:nixietube/ui/widgets/player_dock.dart';
+import 'package:nixietube/ui/widgets/quality_pill.dart';
 import 'package:nixietube/ui/widgets/song_info.dart';
 import 'package:nixietube/ui/widgets/volume_slider.dart';
+import 'package:provider/provider.dart';
+
+import 'fakes.dart';
 
 /// InnerTube stub: no network, no retry timers outliving the test.
 class _QuietTube extends InnerTube {
@@ -53,6 +55,9 @@ class _QuietTube extends InnerTube {
 
   @override
   Future<List<Track>> upNext(String videoId, {String? playlistId}) async => [];
+
+  @override
+  Future<int?> videoLikeCount(String videoId) async => null;
 }
 
 const _track = Track(
@@ -76,6 +81,31 @@ const _trackWithArt = Track(
 /// One banner-blue palette cell, repeated over the 5x5 grid.
 const _coverCell = (26, 92, 200);
 
+/// The bands the fake cover store answers: one cell per square of the band
+/// grid.
+const _paletteBands = 25;
+
+/// The 48 dp box every control in the header row is laid out in.
+const _headerControlSize = 48;
+
+/// The gap the lyrics tools and the overflow menu sit at.
+const _headerControlGap = 8;
+
+/// How far off the row's centre a control may sit, in logical pixels.
+const _rowCentreTolerance = 0.5;
+
+/// The eyebrow's height ceiling: one line of small caps, not two.
+const _eyebrowMaxHeight = 20;
+
+/// The bitrate the fake resolver opens every stream at.
+const _streamBitrate = 160000;
+
+/// The width the volume slider falls back to in a mid-width window.
+const _shortVolumeSliderWidth = 74;
+
+/// The width of the window the compact bar is drawn in.
+const _windowWidth = 1200;
+
 /// Artwork store that answers the cover palette without decoding or
 /// downloading anything.
 class _PaletteStore extends ArtworkStore {
@@ -83,7 +113,7 @@ class _PaletteStore extends ArtworkStore {
 
   @override
   Future<List<(int, int, int)>?> coverBandsOf(String url) async =>
-      List<(int, int, int)>.filled(25, _coverCell);
+      List<(int, int, int)>.filled(_paletteBands, _coverCell);
 
   @override
   Future<File?> file(String url) async => null;
@@ -94,6 +124,25 @@ class _PaletteStore extends ArtworkStore {
 }
 
 /// The desktop window: the fullscreen page with the one bar over its bottom.
+/// The desktop stage on its own: the layout whose strip switches panes.
+Widget _desktopStage() => const NowPlayingDesktop(
+  track: _track,
+  signedIn: true,
+  libraryAvailable: true,
+  hasQueue: true,
+  sleepMode: SleepTimerMode.off,
+  sleepEndsAt: null,
+);
+
+/// The strip's segment for [label]. M3E renders each label twice, so the
+/// button that owns it is the tap target.
+Finder _stripSegment(String label) => find
+    .ancestor(
+      of: find.text(label).first,
+      matching: find.byType(M3EToggleButton),
+    )
+    .first;
+
 Widget _window() => const Stack(
   children: [
     Positioned.fill(child: NowPlayingScreen()),
@@ -118,6 +167,7 @@ Future<_Env> _pump(
   Track track = _track,
   int bitrate = 1,
   String codec = '',
+  bool reducedMotion = false,
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1.0;
@@ -148,6 +198,7 @@ Future<_Env> _pump(
   );
   addTearDown(state.dispose);
   if (signedIn) state.testAccount = 'Tester';
+  if (reducedMotion) state.config.reducedMotion = true;
   await tester.pumpWidget(
     MaterialApp(
       theme: buildTheme(),
@@ -167,6 +218,7 @@ Future<_Env> _pump(
   } else {
     await tester.pump(const Duration(milliseconds: 100));
   }
+
   return _Env(state, player);
 }
 
@@ -242,10 +294,10 @@ void main() {
       expect(find.byTooltip('Lyrics providers'), findsOneWidget);
       expect(find.byTooltip('Fullscreen lyrics'), findsOneWidget);
 
-      // "PLAYING FROM · source" is one line, and the provider switch sits
-      // against the fullscreen button rather than over the strip.
-      final source = tester.getRect(find.textContaining('PLAYING FROM'));
-      expect(source.height, lessThan(30));
+      // "PLAYING FROM" is the eyebrow of a stacked lockup, and the provider
+      // switch sits against the fullscreen button rather than over the strip.
+      final eyebrow = tester.getRect(find.text('PLAYING FROM'));
+      expect(eyebrow.height, lessThan(_eyebrowMaxHeight));
       final strip = tester.getRect(
         find.byKey(const ValueKey('now-pane-strip')),
       );
@@ -253,6 +305,31 @@ void main() {
       final fullscreen = tester.getRect(find.byTooltip('Fullscreen lyrics'));
       expect(group.left, greaterThan(strip.right));
       expect(group.right, lessThanOrEqualTo(fullscreen.left));
+
+      // One sightline: every control in the row is the same height and shares
+      // a centre, so the ends line up instead of stepping.
+      final controls = {
+        'close': tester.getRect(find.byTooltip('Close')),
+        'strip': strip,
+        'provider': group,
+        'fullscreen': fullscreen,
+        'menu': tester.getRect(find.byTooltip('More actions')),
+      };
+      for (final entry in controls.entries) {
+        expect(
+          entry.value.height,
+          _headerControlSize,
+          reason: '${entry.key} height',
+        );
+        expect(
+          entry.value.center.dy,
+          closeTo(strip.center.dy, _rowCentreTolerance),
+          reason: '${entry.key} on the row',
+        );
+      }
+      // The two icon circles are round, not ovals.
+      expect(controls['close']?.width, _headerControlSize);
+      expect(controls['menu']?.width, _headerControlSize);
 
       // Stage: the cover's identity on the left, the lyrics on the right.
       expect(find.text('Cities'), findsOneWidget);
@@ -295,27 +372,58 @@ void main() {
       );
     });
 
-    testWidgets('the header names the stream the player got', (tester) async {
+    testWidgets('the stream quality trails the source, out of the buttons', (
+      tester,
+    ) async {
       await _pump(
         tester,
         _window(),
         openNow: true,
-        bitrate: 160000,
+        bitrate: _streamBitrate,
         codec: 'opus',
       );
 
-      // Beside the actions, on the header's right end: the pill names what
-      // the resolver picked, not the ceiling the setting asked for.
-      final pill = find.text('Opus · 160 kbps');
-      expect(pill, findsOneWidget);
-      final menu = find.byTooltip('More actions');
-      expect(menu, findsOneWidget);
-      final pillRect = tester.getRect(pill);
-      final menuRect = tester.getRect(menu);
-      expect(pillRect.right, lessThanOrEqualTo(menuRect.left));
-      // Same row, so the pill reads as sitting beside the menu rather than
-      // floating somewhere else on the page.
-      expect(pillRect.center.dy, closeTo(menuRect.center.dy, 1));
+      // What the resolver picked is telemetry about the song, so it rides
+      // with the source lockup on the left rather than interrupting the run
+      // of action controls on the right. It names the stream the player got,
+      // not the ceiling the setting asked for.
+      final lockup = find.textContaining('Opus · 160 kbps');
+      expect(lockup, findsOneWidget);
+      final lockupRect = tester.getRect(lockup);
+      final close = tester.getRect(find.byTooltip('Close'));
+      final strip = tester.getRect(
+        find.byKey(const ValueKey('now-pane-strip')),
+      );
+      expect(lockupRect.left, greaterThanOrEqualTo(close.right));
+      expect(lockupRect.right, lessThanOrEqualTo(strip.left));
+      // Under the eyebrow, not on its line: the stacked lockup is what gives
+      // the source its weight.
+      expect(
+        lockupRect.top,
+        greaterThanOrEqualTo(tester.getRect(find.text('PLAYING FROM')).bottom),
+      );
+
+      // The right end is buttons only — the quality is not one of them.
+      expect(
+        find.descendant(
+          of: find.byType(NowPlayingDesktop),
+          matching: find.byType(QualityPill),
+        ),
+        findsNothing,
+      );
+      // The lyrics tools and the overflow are all the end of the row holds,
+      // one gap apart, each in its own container.
+      final provider = tester.getRect(find.byTooltip('Lyrics providers'));
+      final glyph = tester.getRect(find.byTooltip('Fullscreen lyrics'));
+      final menu = tester.getRect(find.byTooltip('More actions'));
+      expect(glyph.left - provider.right, _headerControlGap);
+      expect(menu.left - glyph.right, _headerControlGap);
+      // Uniform: the same 48 dp box behind every one of them.
+      for (final rect in [provider, glyph, menu]) {
+        expect(rect.height, _headerControlSize);
+      }
+      expect(glyph.width, _headerControlSize);
+      expect(menu.width, _headerControlSize);
     });
 
     testWidgets('the page clears the bar', (tester) async {
@@ -348,55 +456,108 @@ void main() {
       expect(find.byTooltip('Fullscreen lyrics'), findsOneWidget);
     });
 
-    testWidgets('a header too narrow for it keeps only the fullscreen '
-        'button', (tester) async {
-      // The strip is centred, so at this width the provider switch would
-      // sit over it.
-      await _pump(tester, _window(), size: const Size(960, 760), openNow: true);
+    testWidgets(
+      'a header too narrow for it keeps only the fullscreen '
+      'button',
+      (tester) async {
+        // The strip is centred, so at this width the provider switch would
+        // sit over it.
+        await _pump(
+          tester,
+          _window(),
+          size: const Size(960, 760),
+          openNow: true,
+        );
 
-      expect(find.byTooltip('Fullscreen lyrics'), findsOneWidget);
-      expect(find.byTooltip('Lyrics providers'), findsNothing);
-      final strip = tester.getRect(
-        find.byKey(const ValueKey('now-pane-strip')),
-      );
-      final fullscreen = tester.getRect(find.byTooltip('Fullscreen lyrics'));
-      expect(fullscreen.left, greaterThan(strip.right));
-    });
+        expect(find.byTooltip('Fullscreen lyrics'), findsOneWidget);
+        expect(find.byTooltip('Lyrics providers'), findsNothing);
+        final strip = tester.getRect(
+          find.byKey(const ValueKey('now-pane-strip')),
+        );
+        final fullscreen = tester.getRect(find.byTooltip('Fullscreen lyrics'));
+        expect(fullscreen.left, greaterThan(strip.right));
+      },
+    );
 
-    testWidgets('the pane strip runs Up next, Lyrics, Info', (tester) async {
-      await _pump(tester, _window(), openNow: true);
+    testWidgets(
+      'the pane strip runs Up next, Lyrics, Info',
+      (tester) async {
+        await _pump(tester, _window(), openNow: true);
 
-      final strip = tester.widget<M3EToggleButtonGroup>(
-        find.byKey(const ValueKey('now-pane-strip')),
-      );
-      // The strip runs in the phone sheet's order; the stage still opens
-      // on the lyrics, which is the middle segment.
-      expect(strip.actions.map((a) => (a.label! as Text).data).toList(), [
-        'Up next',
-        'Lyrics',
-        'Info',
-      ]);
-      expect(strip.selectedIndex, 1);
+        final strip = tester.widget<M3EToggleButtonGroup>(
+          find.byKey(const ValueKey('now-pane-strip')),
+        );
+        // The strip runs in the phone sheet's order; the stage still opens
+        // on the lyrics, which is the middle segment.
+        expect(
+          strip.actions
+              .map(
+                (a) => switch (a.label) {
+                  final Text label => label.data,
+                  _ => fail('the toggle label is not a Text'),
+                },
+              )
+              .toList(),
+          ['Up next', 'Lyrics', 'Info'],
+        );
+        expect(strip.selectedIndex, 1);
 
-      // And the order is what the header actually shows, left to right.
-      final upNext = tester.getRect(
-        find
-            .descendant(
+        // And the order is what the header actually shows, left to right.
+        final upNext = tester.getRect(
+          find
+              .descendant(
+                of: find.byKey(const ValueKey('now-pane-strip')),
+                matching: find.text('Up next'),
+              )
+              .first,
+        );
+        final lyrics = tester.getRect(
+          find
+              .descendant(
+                of: find.byKey(const ValueKey('now-pane-strip')),
+                matching: find.text('Lyrics'),
+              )
+              .first,
+        );
+        expect(upNext.left, lessThan(lyrics.left));
+
+        // Every segment carries its icon — no blank slot waiting for a tap —
+        // and the strip keeps one width whichever pane is in view, so the
+        // centred group never slides under the tap.
+        for (final icon in [
+          Icons.queue_music_rounded,
+          Icons.lyrics_outlined,
+          Icons.info_outline_rounded,
+        ]) {
+          expect(
+            find.descendant(
               of: find.byKey(const ValueKey('now-pane-strip')),
-              matching: find.text('Up next'),
+              matching: find.byIcon(icon),
+            ),
+            findsWidgets,
+            reason: 'a pane is missing its icon',
+          );
+        }
+        final before = tester.getSize(
+          find.byKey(const ValueKey('now-pane-strip')),
+        );
+        expect(before.height, _headerControlSize);
+
+        tester
+            .widget<M3EToggleButtonGroup>(
+              find.byKey(const ValueKey('now-pane-strip')),
             )
-            .first,
-      );
-      final lyrics = tester.getRect(
-        find
-            .descendant(
-              of: find.byKey(const ValueKey('now-pane-strip')),
-              matching: find.text('Lyrics'),
-            )
-            .first,
-      );
-      expect(upNext.left, lessThan(lyrics.left));
-    });
+            .onSelectedIndexChanged
+            ?.call(0);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+
+        expect(
+          tester.getSize(find.byKey(const ValueKey('now-pane-strip'))),
+          before,
+        );
+      },
+    );
 
     testWidgets('the strip switches the stage to another pane', (tester) async {
       await _pump(tester, _window(), openNow: true);
@@ -415,6 +576,93 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
 
       expect(find.byType(SongInfoView), findsOneWidget);
+    });
+
+    testWidgets('a pane slides over to the next instead of cutting', (
+      tester,
+    ) async {
+      // The desktop layout is the one whose stage switches panes without a
+      // page: the phone's TabBarView already slides.
+      final env = await _pump(tester, _desktopStage(), openNow: true);
+      env.state.nowPlayingTabIndex = 0;
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      // Up next's own marker: a cut used to drop it the instant the strip
+      // was tapped.
+      expect(find.text('Autoplay'), findsWidgets);
+      expect(find.byType(SongInfoView), findsNothing);
+
+      await tester.tap(_stripSegment('Info'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 80));
+
+      // Mid-move both panes are on stage — that is what separates this from
+      // the cut it replaced — and the incoming one is still off to the right
+      // of where it lands: the panes travel as one row, the lateral pattern,
+      // rather than fading in place.
+      expect(find.byType(SongInfoView), findsOneWidget);
+      expect(find.text('Autoplay'), findsWidgets);
+      final movingX = tester.getTopLeft(find.byType(SongInfoView)).dx;
+
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byType(SongInfoView), findsOneWidget);
+      expect(find.text('Autoplay'), findsNothing);
+      // It came in from the right: mid-move it sat further along than the
+      // place it landed.
+      expect(
+        tester.getTopLeft(find.byType(SongInfoView)).dx,
+        lessThan(movingX),
+      );
+    });
+
+    testWidgets('motion off swaps the panes with a plain fade', (tester) async {
+      final env = await _pump(
+        tester,
+        _desktopStage(),
+        openNow: true,
+        reducedMotion: true,
+      );
+      env.state.nowPlayingTabIndex = 0;
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('Autoplay'), findsWidgets);
+
+      await tester.tap(_stripSegment('Info'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 40));
+      // A fade, not a slide: the incoming pane is already where it belongs on
+      // the first frames, and the outgoing one is still on its way out. The
+      // guidelines ask for subtle fades when motion is reduced, not for the
+      // cut this used to be.
+      final fadingX = tester.getTopLeft(find.byType(SongInfoView)).dx;
+      expect(find.byType(SongInfoView), findsOneWidget);
+      expect(find.text('Autoplay'), findsWidgets);
+
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.byType(SongInfoView), findsOneWidget);
+      expect(tester.getTopLeft(find.byType(SongInfoView)).dx, fadingX);
+      // A fifth of a second, not the full-motion 300 ms.
+      expect(find.text('Autoplay'), findsNothing);
+    });
+
+    testWidgets('the album sits under the artists, not beside them', (
+      tester,
+    ) async {
+      await _pump(tester, _desktopStage(), openNow: true);
+
+      // The stage's credits: the artist links on one line, the album on
+      // its own beneath them, so a name on the second line cannot read as
+      // one more artist.
+      final artist = find.text('Throttle');
+      final album = find.text('Where U Are');
+      expect(artist, findsOneWidget);
+      expect(album, findsOneWidget);
+      expect(
+        tester.getTopLeft(album).dy,
+        greaterThan(tester.getTopLeft(artist).dy),
+        reason: 'the album line belongs below the artists',
+      );
+      expect(find.text('·'), findsNothing, reason: 'no dot before the album');
     });
 
     testWidgets('a narrow desktop window keeps the bar on one row', (
@@ -437,7 +685,10 @@ void main() {
 
       // Present, but on the shorter track rather than dropped.
       expect(_inBar(find.byTooltip('Volume')), findsOneWidget);
-      expect(tester.getSize(_inBar(find.byType(VolumeSlider))).width, 74);
+      expect(
+        tester.getSize(_inBar(find.byType(VolumeSlider))).width,
+        _shortVolumeSliderWidth,
+      );
     });
   });
 
@@ -485,7 +736,7 @@ void main() {
           .first;
       final rect = tester.getRect(surface);
       expect(rect.left, 0);
-      expect(rect.right, 1200);
+      expect(rect.right, _windowWidth);
       expect(rect.top, tester.getRect(find.byType(PlayerBar)).top);
       // ...and the two thumbs are one capsule, as in the fullscreen layout.
       expect(
