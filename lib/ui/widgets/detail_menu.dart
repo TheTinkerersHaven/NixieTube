@@ -240,16 +240,18 @@ class DetailMenuButton extends StatelessWidget {
             ),
           ),
         ],
-        const M3EPopupMenuItem<_DetailMenuAction>(
-          value: _DetailMenuAction.copyLink,
-          child: Row(
-            children: [
-              Icon(Icons.link_rounded),
-              SizedBox(width: 12),
-              Text('Copy link'),
-            ],
+        // The liked list is the app's own, with no address to copy.
+        if (item.browseId != likedPlaylistId)
+          const M3EPopupMenuItem<_DetailMenuAction>(
+            value: _DetailMenuAction.copyLink,
+            child: Row(
+              children: [
+                Icon(Icons.link_rounded),
+                SizedBox(width: 12),
+                Text('Copy link'),
+              ],
+            ),
           ),
-        ),
       ],
     );
   }

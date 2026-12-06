@@ -4,18 +4,19 @@ All notable changes to NixieTube are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [0.5.1] — Unreleased
+## [0.5.1] — 2026-12-06
 
 ### Added
 
-- **Artist pages wear the artist's wordmark.** Where the hero drew the artist's name it now draws their logo — Wikidata's press-kit mark from Commons first, TheAudioDB's second — cut out of its background and trimmed to the mark itself, so the lettering shows rather than the padding around it and a logo shipped on its own panel is refused instead of painting that panel over the banner. The mark is drawn by its own proportions (taller than a line of type, no wider than a long artist name), a one-shade mark that would vanish into a dark or light page is recoloured to the page's ink, and the swap is a fade so nothing below it jumps, while a screen reader hears the artist's name either way — and Settings → Appearance turns the whole thing off, which keeps the name everywhere and skips the lookup.
+- **Artist pages wear the artist's wordmark.** Where the hero drew the artist's name it now draws their logo — Wikidata's press-kit mark from Commons first, TheAudioDB's second — cut out of its background and trimmed to the mark itself, so the lettering shows rather than the padding around it, while a logo that ships on its own panel is refused instead of painting that panel over the banner. The mark is drawn by its own proportions (taller than a line of type, no wider than a long artist name), a one-shade mark that would vanish into a dark or light page is recoloured to the page's ink, and the swap is a fade so nothing below it jumps, with the artist's name still announced either way. The lookup is remembered for two months — a miss for a fortnight, so a second visit asks nothing — and Settings → Appearance turns the whole thing off, which keeps the name everywhere and skips the lookup.
+
 ### Changed
 
-- **A playlist is a page of its own.** Opening one — from a card, the library, a mix, a search result or an artist page — now pushes the same page albums use, with its own back button and ⋮, instead of taking over the Library tab; the library stays the index of the account's lists, the liked-songs list opens there too with its loading note intact, and renaming or deleting one of your own playlists moved into that page's ⋮.
+- **A playlist is a page of its own.** Opening one — from a card, the library, a mix, a search result or an artist page — now pushes the same page albums use, with its own back button and ⋮, instead of taking over the Library tab, and renaming or deleting one of your own playlists moved into that ⋮. The library stays the index of the account's lists beside it, and the liked-songs list opens as a page too, its "3 of 524 songs loaded" note intact.
 - **The Albums made for you row opens what it shows.** Pressing a mix card now opens its playlist page, the same way the recap albums beside it already did, instead of starting playback — a mix is a playlist too, and starting one belongs to the Play button on its own page.
 - **Queueing a whole album or playlist moved into the menus.** The Add to queue button no longer stands between Play and Shuffle: it sits in the page's ⋮ menu and in the card's right-click or press-and-hold menu, and either one queues the record in the order the page is showing — including after the sort control has rearranged it.
 
-## [0.5.0] — 2026-12-03
+## [0.5.0] — 2026-12-04
 
 ### Added
 
