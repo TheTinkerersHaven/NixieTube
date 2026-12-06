@@ -475,11 +475,32 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
         ];
       case _SettingsCategory.appearance:
+        final artistLogos = context.select<AppState, bool>(
+          (s) => s.config.showArtistLogos,
+        );
         return [
           const _SettingsGroup(
             title: 'Colour',
             subtitle: 'Where the palette comes from and how it is pinned.',
             children: [_ThemeCard()],
+          ),
+          _SettingsGroup(
+            title: 'Artist pages',
+            subtitle: 'What the hero draws where the artist name would be.',
+            children: [
+              _ToggleRow(
+                title: 'Artist logos',
+                subtitle:
+                    'Draws the artist wordmark, from Wikidata or '
+                    'TheAudioDB, where the name would go — only when the logo '
+                    'is a cut-out. Off keeps the name everywhere.',
+                value: artistLogos,
+                onChanged: (v) {
+                  state.config.showArtistLogos = v;
+                  state.refreshConfig();
+                },
+              ),
+            ],
           ),
         ];
       case _SettingsCategory.accessibility:

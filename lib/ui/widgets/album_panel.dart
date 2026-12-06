@@ -35,6 +35,8 @@ class AlbumPlaylistView extends StatefulWidget {
     this.removable = false,
     this.onRemoveTrack,
     this.showViews = false,
+    this.sort,
+    this.onSortChanged,
   });
 
   /// The album's or playlist's name, in the header's largest text.
@@ -89,6 +91,15 @@ class AlbumPlaylistView extends StatefulWidget {
   /// Shows each row's play count when the backend provided one.
   final bool showViews;
 
+  /// The order the page is showing, when something above the panel also
+  /// offers a queue action that has to match what is on screen — the detail
+  /// page's ⋮ does. Null keeps the choice inside the panel.
+  final int? sort;
+
+  /// Called when the sort control changes; only used when [sort] is given,
+  /// since the caller then owns the choice.
+  final ValueChanged<int>? onSortChanged;
+
   @override
   State<AlbumPlaylistView> createState() => _AlbumPlaylistViewState();
 }
@@ -96,8 +107,31 @@ class AlbumPlaylistView extends StatefulWidget {
 /// Covers the header tiles into its mosaic; fewer fall back to one art.
 const _mosaicCovers = 4;
 
+/// [tracks] in the order the sort control at [sort] asks for — the list the
+/// panel shows, and the one a queue action above it must take, so what is on
+/// screen is what lands behind the queue.
+List<Track> tracksInSortOrder(List<Track> tracks, int sort) {
+  final sorted = List<Track>.of(tracks);
+  switch (sort) {
+    case 1:
+      sorted.sort((a, b) => a.title.compareTo(b.title));
+    case 2:
+      sorted.sort((a, b) => a.artistNames().compareTo(b.artistNames()));
+    case 3:
+      // Longest first, mirroring the reference client.
+      sorted.sort((a, b) => b.durationSec.compareTo(a.durationSec));
+  }
+
+  return sorted;
+}
+
 class _AlbumPlaylistViewState extends State<AlbumPlaylistView> {
-  int _sort = 0;
+  /// The sort the panel chose itself, for the hosts that do not own it.
+  int _localSort = 0;
+
+  /// The order being shown: the caller's when it gave one.
+  int get _sort => widget.sort ?? _localSort;
+
   String? _lastArtUrl;
 
   // Memoized sort: re-sorts only when the sort mode or the source list
@@ -138,18 +172,20 @@ class _AlbumPlaylistViewState extends State<AlbumPlaylistView> {
     }
     _cachedSort = _sort;
     _cachedSource = widget.tracks;
-    final tracks = List<Track>.of(widget.tracks);
-    switch (_sort) {
-      case 1:
-        tracks.sort((a, b) => a.title.compareTo(b.title));
-      case 2:
-        tracks.sort((a, b) => a.artistNames().compareTo(b.artistNames()));
-      case 3:
-        // Longest first, mirroring the reference client.
-        tracks.sort((a, b) => b.durationSec.compareTo(a.durationSec));
-    }
 
-    return _cachedSorted = tracks;
+    return _cachedSorted = tracksInSortOrder(widget.tracks, _sort);
+  }
+
+  /// Hands the chosen order to the host when it owns one, and keeps it here
+  /// otherwise.
+  void _setSort(int value) {
+    final onChanged = widget.onSortChanged;
+    if (onChanged != null) {
+      onChanged(value);
+
+      return;
+    }
+    setState(() => _localSort = value);
   }
 
   @override
@@ -191,7 +227,7 @@ class _AlbumPlaylistViewState extends State<AlbumPlaylistView> {
         tracks: widget.tracks,
         sortedTracks: tracks,
         sort: _sort,
-        onSortChanged: (i) => setState(() => _sort = i),
+        onSortChanged: _setSort,
         numbered: widget.numbered,
         isAlbum: widget.isAlbum,
         listLoading: widget.listLoading,
@@ -212,7 +248,7 @@ class _AlbumPlaylistViewState extends State<AlbumPlaylistView> {
       tracks: widget.tracks,
       sortedTracks: tracks,
       sort: _sort,
-      onSortChanged: (i) => setState(() => _sort = i),
+      onSortChanged: _setSort,
       numbered: widget.numbered,
       topPadding: widget.topPadding,
       listLoading: widget.listLoading,
@@ -236,7 +272,15 @@ void enqueuePanelTracks(
   List<Track> tracks,
   String sourceName,
 ) {
-  final result = state.enqueueTracks(tracks, sourceName: sourceName);
+  reportEnqueue(context, state.enqueueTracks(tracks, sourceName: sourceName));
+}
+
+/// Says how a queue action went: how many songs landed, unless the press
+/// started the record instead (which says it louder) or nothing landed.
+void reportEnqueue(
+  BuildContext context,
+  ({int added, bool started}) result,
+) {
   if (result.started || result.added == 0) return;
   ScaffoldMessenger.of(context).showSnackBar(
     SnackBar(

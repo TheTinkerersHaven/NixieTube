@@ -95,7 +95,7 @@ class NavScreenView extends StatelessWidget {
 bool _overlayCovers(AppState state, NavEntry entry) {
   if (state.nowOpen || state.lyricsFull) return true;
 
-  return entry.screen == Screen.library && state.openedPlaylist != null;
+  return false;
 }
 
 Widget _screenFor(NavEntry entry) {

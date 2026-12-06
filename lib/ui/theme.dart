@@ -55,6 +55,17 @@ TextStyle artistTitleStyle(BuildContext context) =>
 /// playlist name that copies it sit on the same rhythm.
 const double _heroTitleLineHeight = 1.15;
 
+/// The size [artistTitleStyle] falls back to when the theme carries none,
+/// which every Material theme does.
+const double _fallbackArtistTitleSize = 45.0;
+
+/// One line of [artistTitleStyle], which is the height an artist's wordmark
+/// takes when it stands in for the name: the hero row keeps its sightline
+/// instead of growing around a logo.
+double artistTitleHeight(BuildContext context) =>
+    (artistTitleStyle(context).fontSize ?? _fallbackArtistTitleSize) *
+    _heroTitleLineHeight;
+
 /// The style a hero title is set in: the Now Playing track title's own
 /// weight and width (a wide, rounded cut of Google Sans Flex), which the
 /// opened playlist's name copies so both surfaces read as one voice.

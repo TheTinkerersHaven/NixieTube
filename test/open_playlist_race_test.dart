@@ -1,6 +1,6 @@
-// Regression tests for the open-playlist load race: opening playlist
-// B while A still loads (or closing A mid-load) must keep A's late
-// tracks from popping over the new view (or reopening the closed one).
+// Regression tests for the playlist page's load race: a page that answers
+// slowly must not publish over the one opened after it, and a playlist
+// opened from any surface lands on the one album/playlist view.
 
 import 'dart:async';
 
@@ -85,8 +85,12 @@ Future<({AppState state, _GatedLibrary api, _QuietTube tube})> _boot() async {
 Future<void> _settle() =>
     Future<void>.delayed(const Duration(milliseconds: 50));
 
+/// The page the state is showing, or null while it is still loading.
+PlaylistDetail? _page(AppState state) =>
+    state.detailOf(state.detailItem).playlist;
+
 void main() {
-  test('stale playlist load cannot pop over the new one', () async {
+  test('a slow playlist page cannot publish over the next one', () async {
     final env = await _boot();
     final state = env.state;
     final api = env.api;
@@ -95,65 +99,27 @@ void main() {
 
     unawaited(state.openPlaylist(_plA));
     await _settle();
-    expect(state.openedPlaylist?.playlist.id, 'plA');
-    expect(state.openedPlaylist?.tracks, isEmpty);
+    expect(state.screen, Screen.detail);
+    expect(_page(state), isNull);
 
     unawaited(state.openPlaylist(_plB));
     await _settle();
-    expect(state.openedPlaylist?.playlist.id, 'plB');
-    expect(state.openedPlaylist?.tracks, isEmpty);
+    expect(state.detailItem?.browseId, 'plB');
+    expect(_page(state), isNull);
 
     // A lands late: dropped, and B keeps its spinner.
     gateA.complete([_track('a1')]);
     await _settle();
-    expect(state.openedPlaylist?.playlist.id, 'plB');
-    expect(state.openedPlaylist?.tracks, isEmpty);
-    expect(state.libraryLoading, isTrue);
+    expect(state.detailItem?.browseId, 'plB');
+    expect(_page(state), isNull);
 
     gateB.complete([_track('b1')]);
     await _settle();
-    expect(state.openedPlaylist?.playlist.id, 'plB');
-    expect(state.openedPlaylist?.tracks.map((t) => t.videoId), ['b1']);
-    expect(state.libraryLoading, isFalse);
+    expect(_page(state)?.id, 'plB');
+    expect(_page(state)?.tracks.map((t) => t.videoId), ['b1']);
   });
 
-  test('closing mid-load drops the landing tracks', () async {
-    final env = await _boot();
-    final state = env.state;
-    final api = env.api;
-    final gateA = api.gates['plA'] = Completer<List<Track>>();
-
-    unawaited(state.openPlaylist(_plA));
-    await _settle();
-    expect(state.openedPlaylist?.playlist.id, 'plA');
-
-    state.closePlaylist();
-    expect(state.openedPlaylist, isNull);
-
-    gateA.complete([_track('a1')]);
-    await _settle();
-    // The closed view must not reopen by itself.
-    expect(state.openedPlaylist, isNull);
-  });
-
-  test('the library tab clears an open playlist without popping', () async {
-    final env = await _boot();
-    final state = env.state;
-    env.api.gates['plA'] = Completer<List<Track>>();
-
-    unawaited(state.openPlaylist(_plA));
-    await _settle();
-    expect(state.openedPlaylist?.playlist.id, 'plA');
-    expect(state.screen, Screen.library);
-
-    // Tapping the library tab returns to the library list; it must not
-    // pop back to the screen the playlist was opened from.
-    state.closePlaylistToLibrary();
-    expect(state.openedPlaylist, isNull);
-    expect(state.screen, Screen.library);
-  });
-
-  test('any surface opens the same playlist view', () async {
+  test('any surface opens the same playlist page', () async {
     final env = await _boot();
     final state = env.state;
     final api = env.api;
@@ -167,8 +133,7 @@ void main() {
     );
     final gate = api.gates['PLabc'] = Completer<List<Track>>();
 
-    // A `VL…` browse id from home resolves to the same raw playlist id
-    // as the library entry would.
+    // A `VL…` browse id from home is the page the library row would open.
     state.openPlaylistById(
       'VLPLabc',
       item: const BrowseItem(
@@ -180,21 +145,33 @@ void main() {
     );
     await _settle();
 
-    // The one playlist view hosts it, with the page's own metadata.
-    expect(state.screen, Screen.library);
-    expect(state.openedPlaylist?.playlist.id, 'PLabc');
-    expect(state.openedPlaylist?.playlist.title, 'Road trip');
+    expect(state.screen, Screen.detail);
+    expect(_page(state), isNull);
 
     gate.complete([_track('x1')]);
     await _settle();
-    expect(state.openedPlaylist?.tracks.map((t) => t.videoId), ['x1']);
-    expect(state.openedPlaylist?.subtitle, 'Playlist • 3 songs');
-    expect(state.openedPlaylist?.author?.name, 'Creator');
-    expect(state.openedPlaylist?.editable, isFalse);
+    expect(_page(state)?.id, 'PLabc');
+    expect(_page(state)?.title, 'Road trip');
+    expect(_page(state)?.tracks.map((t) => t.videoId), ['x1']);
+    expect(_page(state)?.subtitle, 'Playlist • 3 songs');
+    expect(_page(state)?.author?.name, 'Creator');
+    expect(_page(state)?.editable, isFalse);
 
-    // Back returns to the screen it was opened from, not the library.
-    state.closePlaylist();
-    expect(state.openedPlaylist, isNull);
+    // Back leaves the page; it is a route of its own, not a library mode.
+    state.goBack();
     expect(state.screen, Screen.home);
+  });
+
+  test('a library list opens a page of its own', () async {
+    final env = await _boot();
+    final state = env.state;
+    env.api.gates['plA'] = Completer<List<Track>>();
+
+    await state.openPlaylist(_plA);
+    await _settle();
+
+    expect(state.screen, Screen.detail);
+    expect(state.detailItem?.browseId, 'plA');
+    expect(state.detailItem?.title, 'A');
   });
 }

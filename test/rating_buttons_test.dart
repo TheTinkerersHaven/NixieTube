@@ -221,7 +221,7 @@ void main() {
     },
   );
 
-  testWidgets('liking a rail track updates the liked list and open view', (
+  testWidgets('liking a rail track updates the liked list and its page', (
     tester,
   ) async {
     final tube = FakeTube()..rateResult = true;
@@ -230,7 +230,8 @@ void main() {
       const AccountPlaylist(id: '__liked', title: 'Liked songs', itemCount: 0),
     );
     await tester.pump();
-    expect(state.openedPlaylist?.tracks, isEmpty);
+    PlaylistDetail? page() => state.detailOf(state.detailItem).playlist;
+    expect(page()?.tracks, isEmpty);
 
     // The track is neither playing nor queued: the old code only looked
     // at the player, so a rail like never reached the liked list.
@@ -249,10 +250,10 @@ void main() {
     expect(ok, isTrue);
     expect(state.liked.map((t) => t.videoId), contains('r1'));
     expect(state.playlists.where((p) => p.id == '__liked'), isNotEmpty);
-    expect(state.openedPlaylist?.tracks.map((t) => t.videoId), contains('r1'));
+    expect(page()?.tracks.map((t) => t.videoId), contains('r1'));
 
-    // Unliking the last song clears the list, the open view and the
-    // library card instead of leaving a stale entry behind.
+    // Unliking the last song clears the list, the page and the library
+    // card instead of leaving a stale entry behind.
     await state.rateTrack(
       railTrack.videoId,
       RatingStatus.indifferent,
@@ -261,7 +262,7 @@ void main() {
     await tester.pump();
 
     expect(state.liked, isEmpty);
-    expect(state.openedPlaylist?.tracks, isEmpty);
+    expect(page()?.tracks, isEmpty);
     expect(state.playlists.where((p) => p.id == '__liked'), isEmpty);
     state.player.dispose();
     await tester.pump();

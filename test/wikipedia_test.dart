@@ -134,6 +134,62 @@ void main() {
     expect(summary?.extract, 'An American producer.');
   });
 
+  test('a Wikidata logo becomes a Commons address', () async {
+    final wikipedia = WikipediaService(
+      dio: mockDio((options) async {
+        expect(options.uri.host, 'www.wikidata.org');
+        expect(options.uri.queryParameters['action'], 'wbgetclaims');
+        expect(options.uri.queryParameters['entity'], 'Q185828');
+        expect(options.uri.queryParameters['property'], 'P154');
+
+        return (
+          200,
+          jsonEncode({
+            'claims': {
+              'P154': [
+                {
+                  'mainsnak': {
+                    'datavalue': {'value': 'Daft Punk logo.svg'},
+                  },
+                },
+              ],
+            },
+          }),
+        );
+      }),
+    );
+
+    expect(
+      await wikipedia.logoUrl('Q185828'),
+      'https://commons.wikimedia.org/wiki/Special:FilePath/'
+      'Daft%20Punk%20logo.svg?width=800',
+    );
+  });
+
+  test('an entity that declares no logo answers empty', () async {
+    final wikipedia = WikipediaService(
+      dio: mockDio(
+        (_) async => (200, jsonEncode({'claims': <String, Object?>{}})),
+      ),
+    );
+
+    expect(await wikipedia.logoUrl('Q1'), isEmpty);
+  });
+
+  test('a blank entity asks nothing', () async {
+    var calls = 0;
+    final wikipedia = WikipediaService(
+      dio: mockDio((_) async {
+        calls++;
+
+        return (200, '{}');
+      }),
+    );
+
+    expect(await wikipedia.logoUrl(''), isEmpty);
+    expect(calls, 0);
+  });
+
   test('the search keeps a hit that names the artist', () async {
     String? asked;
     final wikipedia = WikipediaService(

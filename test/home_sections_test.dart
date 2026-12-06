@@ -48,6 +48,9 @@ class _FeedTube extends InnerTube {
       (moods: const <String>[], shelves: shelves);
 
   @override
+  Future<PlaylistDetail?> playlist(String id, {String? params}) async => null;
+
+  @override
   Future<List<Shelf>> explore() async => exploreShelves;
 
   @override
@@ -497,5 +500,42 @@ void main() {
       expect(find.text('Trending'), findsNothing);
       expect(find.text('Trending in Italy'), findsOneWidget);
     });
+  });
+
+  testWidgets('a mix card opens its page instead of playing', (tester) async {
+    tester.view.physicalSize = const Size(1600, 2000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    final env = await _bootHome(tester);
+    env.tube.shelves = [
+      Shelf('Mixed for you', [
+        ShelfItem.browse(
+          title: 'Night drive',
+          subtitle: 'Mix',
+          browseId: 'VLRDmix1',
+          thumbnails: const [],
+        ),
+      ]),
+    ];
+    await env.state.loadHome();
+    // On the home tab, as the rail is drawn: that is what tells the
+    // playlist view it was opened from here rather than from the library.
+    env.state.go(Screen.home);
+    await _pumpHome(tester, env.state);
+    await tester.pump();
+
+    expect(find.text('Night drive'), findsOneWidget);
+    await tester.tap(find.text('Night drive'));
+    await tester.pump();
+    await tester.pump();
+
+    // The card opens the mix's page — the same route the recap cards take —
+    // and nothing starts until that page's own Play is pressed.
+    expect(env.state.screen, Screen.detail);
+    expect(env.state.detailItem?.browseId, 'VLRDmix1');
+    expect(env.state.playerState.current, isNull);
+    // The failed load leaves a transient notice: let its timer run out
+    // before the test ends, or the framework reports it as pending.
+    await tester.pump(const Duration(seconds: 5));
   });
 }

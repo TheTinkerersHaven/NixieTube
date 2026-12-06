@@ -223,8 +223,9 @@ class HomeScreen extends StatelessWidget {
     );
   }
 
-  /// "Albums made for you": the feed's recaps (browsable, opens its
-  /// detail page) plus the user's mixes (tap to play), in one rail.
+  /// "Albums made for you": the feed's recaps and the user's mixes in one
+  /// rail. Every card opens its page — a mix is a playlist too, and starting
+  /// one is a decision the page makes, not a tile press.
   /// Skeleton mix placeholders while loading so the section never pops
   /// the layout.
   Widget _albumsMadeForYou(
@@ -265,7 +266,17 @@ class HomeScreen extends StatelessWidget {
               width: width,
               onTap: () {
                 if (mix != null) {
-                  if (!loading) unawaited(state.playMix(mix));
+                  // A mix opens like the recaps do; only a card with nothing
+                  // to open (the loading placeholders) is ever played from
+                  // here, and it answers nothing while the feed loads.
+                  final browseId = mix.browseId ?? '';
+                  if (loading) return;
+                  if (browseId.isEmpty) {
+                    unawaited(state.playMix(mix));
+
+                    return;
+                  }
+                  state.openPlaylistById(browseId, item: entry.item);
 
                   return;
                 }
@@ -1354,8 +1365,8 @@ void _playShelfSong(AppState state, List<Track> songs, int index) {
   state.playSongs(songs, index);
 }
 
-/// One entry in the "Albums made for you" rail: a recap album (opens
-/// its detail page) or a mix (plays).
+/// One entry in the "Albums made for you" rail: a recap album or a mix,
+/// each of which opens its detail page.
 class _MadeForYouEntry {
   const _MadeForYouEntry({required this.item, this.mix});
   final BrowseItem item;

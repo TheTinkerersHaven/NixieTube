@@ -410,6 +410,10 @@ class SysConfig {
   /// brought to YouTube's reference level from either side.
   bool get loudnessNormalization => getBool('audio.normalize');
 
+  /// Whether an artist page draws the artist's wordmark where the name
+  /// would be. Off keeps the name everywhere, and no logo is looked up.
+  bool get showArtistLogos => getBool('ui.artistLogos', true);
+
   /// Whether the next track is handed over inside the player, with no gap
   /// between tracks at all. Off inserts [trackGapMs] of silence.
   bool get seamlessPlayback => getBool('playback.seamless', true);
@@ -508,6 +512,9 @@ class SysConfig {
   set audioAttenuationDb(int v) => set('audio.attenuationDb', '$v');
 
   set loudnessNormalization(bool v) => setBool('audio.normalize', v);
+
+  /// Switches artist wordmarks on or off.
+  set showArtistLogos(bool v) => setBool('ui.artistLogos', v);
 
   set seamlessPlayback(bool v) => setBool('playback.seamless', v);
 

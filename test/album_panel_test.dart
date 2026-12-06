@@ -328,10 +328,10 @@ void main() {
     });
   });
 
-  group('add to queue', () {
+  group('the action row keeps two decisions', () {
     // 404 backend: nothing a press can reach goes to the network.
-    Future<AppState> bootQueue() async {
-      final dir = Directory.systemTemp.createTempSync('nt-panel-queue-test');
+    Future<AppState> bootPanel() async {
+      final dir = Directory.systemTemp.createTempSync('nt-panel-row-test');
       addTearDown(() => dir.deleteSync(recursive: true));
       final tube = InnerTube(dio: mockDio((_) async => (404, '{}')));
       addTearDown(tube.close);
@@ -379,67 +379,29 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    testWidgets('queues the record behind the queue already loaded', (
+    testWidgets('a wide window plays or shuffles, and nothing else', (
       tester,
     ) async {
-      final state = await bootQueue();
-      // A queue with rows in it: the enqueue has somewhere to go, and
-      // no press has to open a stream to get there.
-      state.player.replaceQueue(const [
-        Track(videoId: 'p1', title: 'Playing', durationSec: 200),
-      ]);
+      final state = await bootPanel();
       await pumpPanel(tester, state);
 
-      await tester.tap(find.byTooltip('Add to queue'));
-      await tester.pump();
-
-      expect(state.player.state.queue.map((t) => t.videoId).toList(), [
-        'p1',
-        'v1',
-        'v2',
-      ]);
-      // The row that was playing keeps the desk.
-      expect(state.player.state.index, 0);
-      expect(find.text('Added 2 songs to the queue'), findsOneWidget);
+      expect(find.text('Play'), findsOneWidget);
+      expect(find.byTooltip('Shuffle'), findsOneWidget);
+      // Queueing the whole record lives in the ⋮ above and in the card's
+      // own menu, not between the two decisions the page asks for.
+      expect(find.byTooltip('Add to queue'), findsNothing);
     });
 
-    testWidgets('a phone keeps the button beside Play and Shuffle', (
-      tester,
-    ) async {
+    testWidgets('a phone keeps two pills and no third button', (tester) async {
       tester.view.physicalSize = const Size(400, 800);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
-      final state = await bootQueue();
-      state.player.replaceQueue(const [
-        Track(videoId: 'p1', title: 'Playing', durationSec: 200),
-      ]);
+      final state = await bootPanel();
       await pumpPanel(tester, state);
 
-      // Wide enough for the two labelled pills plus the icon: an
-      // overflowing row would already have failed the pump.
-      expect(find.byTooltip('Add to queue'), findsOneWidget);
-      await tester.tap(find.byTooltip('Add to queue'));
-      await tester.pump();
-
-      expect(state.player.state.queue, hasLength(3));
-      expect(find.text('Added 2 songs to the queue'), findsOneWidget);
-    });
-
-    testWidgets('an empty player starts the record instead', (tester) async {
-      final state = await bootQueue();
-      await pumpPanel(tester, state);
-
-      await tester.tap(find.byTooltip('Add to queue'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 100));
-
-      // Queueing into a stopped player would be a silent no-op, so the
-      // press starts the record; playback is its own feedback, and the
-      // snackbar would only pretend otherwise.
-      expect(state.playerState.current?.videoId, 'v1');
-      expect(find.text('Added 2 songs to the queue'), findsNothing);
-      state.player.dispose();
-      await tester.pump();
+      expect(find.text('Play'), findsOneWidget);
+      expect(find.text('Shuffle'), findsOneWidget);
+      expect(find.byTooltip('Add to queue'), findsNothing);
     });
   });
 }

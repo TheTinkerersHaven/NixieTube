@@ -43,7 +43,10 @@ DetailKind _detailKind(String? browseId) {
 }
 
 /// Album/artist/playlist detail page for one browse item.
-class DetailScreen extends StatelessWidget {
+///
+/// Stateful for one reason: the sort the page shows is owned here, so the ⋮
+/// menu above the panel can queue the record in the order it is listed.
+class DetailScreen extends StatefulWidget {
   /// Creates the page for [item], or for the current navigation entry when it
   /// is null.
   const DetailScreen({super.key, this.item});
@@ -52,6 +55,15 @@ class DetailScreen extends StatelessWidget {
   /// it. Null reads the current entry instead, so the page can be built
   /// on its own (tests, previews) without a navigator around it.
   final BrowseItem? item;
+
+  @override
+  State<DetailScreen> createState() => _DetailScreenState();
+}
+
+class _DetailScreenState extends State<DetailScreen> {
+  /// The order the track list is showing, as the panel's sort control sets
+  /// it; the queue action takes the same order.
+  int _sort = 0;
 
   /// Cover whose palette washes the background behind an open
   /// album/playlist: the detail's own art, else the first track's
@@ -73,7 +85,8 @@ class DetailScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final target =
-        item ?? context.select<AppState, BrowseItem?>((s) => s.detailItem);
+        widget.item ??
+        context.select<AppState, BrowseItem?>((s) => s.detailItem);
     final detail = context.select<AppState, DetailUiState>(
       (s) => s.detailOf(target),
     );
@@ -119,6 +132,8 @@ class DetailScreen extends StatelessWidget {
         isAlbum: true,
         showViews: true,
         topPadding: 16,
+        sort: _sort,
+        onSortChanged: (value) => setState(() => _sort = value),
       );
     } else if (pl != null) {
       body = AlbumPlaylistView(
@@ -131,6 +146,8 @@ class DetailScreen extends StatelessWidget {
         owner: pl.author,
         tracks: pl.tracks,
         numbered: false,
+        sort: _sort,
+        onSortChanged: (value) => setState(() => _sort = value),
         topPadding: 16,
         removable: pl.editable,
         onRemoveTrack: pl.editable && pl.id.isNotEmpty
@@ -185,9 +202,18 @@ class DetailScreen extends StatelessWidget {
               child: _DetailScrollFade(
                 title: title,
                 onBack: state.goBack,
-                trailing: target != null && album != null
-                    ? DetailMenuButton(item: target, album: album)
-                    : null,
+                trailing: target == null
+                    ? null
+                    : DetailMenuButton(
+                        item: target,
+                        title: title,
+                        tracks: tracksInSortOrder(
+                          album?.tracks ?? pl?.tracks ?? const <Track>[],
+                          _sort,
+                        ),
+                        album: album,
+                        playlist: pl,
+                      ),
                 body: body,
               ),
             ),

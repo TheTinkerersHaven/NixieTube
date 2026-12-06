@@ -50,6 +50,60 @@ const _bytesPerMebibyte = 1024 * 1024;
 /// before the session stops trying it. Cleared by `clearCache`.
 const maxFailures = 5;
 
+/// Weights of the sRGB primaries in a perceived-luminance average.
+const _lumaRed = 0.2126;
+const _lumaGreen = 0.7152;
+const _lumaBlue = 0.0722;
+
+/// Channel spread above which a pixel counts as coloured rather than grey: a
+/// wordmark drawn in one shade spreads nothing, a coloured one spreads
+/// across its hue.
+const _logoChromaSpread = 24;
+
+/// Share of a mark's drawn pixels that may be coloured before it stops
+/// counting as monochrome — enough room for the antialiased fringe of a grey
+/// mark.
+const _logoMonochromeShare = 0.05;
+
+/// The scale a luminance is reported at, since the worker replies with plain
+/// data rather than a double.
+const _logoLuminanceScale = 1000;
+
+/// Fields a `'logo'` job replies with: the PNG, its luminance and whether the
+/// mark is monochrome.
+const _logoReplyLength = 3;
+
+/// Top of a colour channel.
+const _channelMax = 255;
+
+/// A wordmark cut out of its background: the PNG to draw, and how the mark is
+/// coloured so the hero can shade one that would otherwise vanish into the
+/// page.
+class LogoCutout {
+  /// Creates a cut-out; [png] is empty when the image was not one.
+  const LogoCutout({
+    required this.png,
+    this.luminance = 0,
+    this.monochrome = false,
+  });
+
+  /// The answer for an image with no transparency to cut.
+  static final none = LogoCutout(png: Uint8List(0));
+
+  /// The cut-out PNG, empty when the image was not a cut-out.
+  final Uint8List png;
+
+  /// Average relative luminance of the drawn pixels, 0 (black) to 1 (white).
+  final double luminance;
+
+  /// True when the mark is essentially one shade, so recolouring it keeps it
+  /// recognisable.
+  final bool monochrome;
+
+  /// True when there is something to draw.
+  bool get isAvailable => png.isNotEmpty;
+}
+
 /// `maxresdefault.jpg` guess for `i.ytimg.com` video stills: the Data
 /// API often lists only `hqdefault` (480px) while the 1280px still
 /// exists. Tried first, original kept as fallback (a 404 lands as a
@@ -310,6 +364,19 @@ img.Image? _decode(List<int> bytes) {
   }
 }
 
+/// Alpha at or below this counts as nothing drawn — a logo's cut-out
+/// background rather than a very faint part of the mark.
+const _logoClearAlpha = 8;
+
+/// Share of a logo's area that has to be clear for it to count as a
+/// cut-out. Wordmarks on a transparent background measure 60-92 % clear;
+/// one that ships on a solid panel measures none, and painting that over a
+/// page hero would show its box instead of the artist.
+const _logoClearShare = 0.1;
+
+/// Margin kept around the trimmed wordmark, as a share of its height.
+const _logoTrimMarginShare = 0.02;
+
 /// Payloads smaller than this (64 KiB) are already small enough that
 /// re-encoding cannot help; see [_compressBytes].
 const _recompressMinBytes = _recompressMinKibibytes * 1024;
@@ -369,6 +436,86 @@ List<(int, int, int)>? _coverBandsFromBytes(Uint8List bytes) {
 
   return coverBands(image);
 }
+
+/// Decode [bytes] as an artist wordmark: empty unless it is a cut-out (a
+/// logo with real transparency), otherwise a PNG trimmed to the mark with a
+/// hair of margin — so the hero draws the letters rather than the padding
+/// around them — together with how the mark is coloured, which the hero needs
+/// to shade a monochrome one. Runs on a worker isolate.
+List<Object?> _renderLogoPng(Uint8List bytes) {
+  final image = img.decodeImage(bytes);
+  if (image == null || !image.hasAlpha) return _noLogo;
+  final width = image.width;
+  final height = image.height;
+  if (width <= 0 || height <= 0) return _noLogo;
+  var clear = 0;
+  var drawn = 0;
+  var coloured = 0;
+  var luma = 0.0;
+  var left = width;
+  var top = height;
+  var right = -1;
+  var bottom = -1;
+  for (var y = 0; y < height; y++) {
+    for (var x = 0; x < width; x++) {
+      final pixel = image.getPixel(x, y);
+      if (pixel.a.toInt() <= _logoClearAlpha) {
+        clear++;
+        continue;
+      }
+      drawn++;
+      final red = pixel.r.toInt();
+      final green = pixel.g.toInt();
+      final blue = pixel.b.toInt();
+      final high = red > green
+          ? (red > blue ? red : blue)
+          : (green > blue ? green : blue);
+      final low = red < green
+          ? (red < blue ? red : blue)
+          : (green < blue ? green : blue);
+      if (high - low > _logoChromaSpread) coloured++;
+      luma +=
+          (_lumaRed * red + _lumaGreen * green + _lumaBlue * blue) /
+          _channelMax;
+      if (x < left) left = x;
+      if (x > right) right = x;
+      if (y < top) top = y;
+      if (y > bottom) bottom = y;
+    }
+  }
+  if (right < left || bottom < top || drawn == 0) return _noLogo;
+  if (clear / (width * height) < _logoClearShare) return _noLogo;
+  final markHeight = bottom - top + 1;
+  final margin = (markHeight * _logoTrimMarginShare).round();
+  final x0 = left - margin < 0 ? 0 : left - margin;
+  final y0 = top - margin < 0 ? 0 : top - margin;
+  final x1 = right + margin > width - 1 ? width - 1 : right + margin;
+  final y1 = bottom + margin > height - 1 ? height - 1 : bottom + margin;
+  try {
+    final png = Uint8List.fromList(
+      img.encodePng(
+        img.copyCrop(
+          image,
+          x: x0,
+          y: y0,
+          width: x1 - x0 + 1,
+          height: y1 - y0 + 1,
+        ),
+      ),
+    );
+
+    return [
+      png,
+      ((luma / drawn) * _logoLuminanceScale).round(),
+      coloured / drawn < _logoMonochromeShare,
+    ];
+  } on Object catch (_) {
+    return _noLogo;
+  }
+}
+
+/// The reply for an image that is not a cut-out.
+const _noLogo = <Object?>[];
 
 /// Decode [bytes], shrink to [width] and PNG-encode, for a worker isolate.
 Uint8List _renderBannerPng(Uint8List bytes, int width) {
@@ -443,14 +590,16 @@ void _workerMain(List<dynamic> args) {
     final Uint8List bytes = job[1] as Uint8List;
     final extra = job.length > 2 ? job[2] : null;
     try {
-      // Banner and image jobs share one decode (full frame, never
-      // cropped or trimmed). Tile renders no longer produce a
+      // Banner, logo and image jobs each decode their own payload once;
+      // the covers stay whole, and only a wordmark is trimmed (to its own
+      // mark, which is what a logo is). Tile renders no longer produce a
       // separate file: the UI decodes directly from the cached
       // (compressed) source bytes.
       final kind = extra is List && extra.isNotEmpty ? extra[0] : 'decode';
       replyTo.send(switch (kind) {
         'bands' => _coverBandsFromBytes(bytes),
         'banner' => _renderBannerPng(bytes, extra[1] as int),
+        'logo' => _renderLogoPng(bytes),
         _ => _decode(bytes),
       });
     } on Object catch (_) {
@@ -597,6 +746,12 @@ class ArtworkStore {
   final Map<String, Future<Uint8List>> _bannerPng = {};
   static const _bannerPngCap = 8;
 
+  /// Finished wordmark bytes for a logo URL, memoized: the artist page is
+  /// remounted on every navigation back to it, and the cut-out costs a
+  /// download, a decode and a PNG encode.
+  final Map<String, Future<LogoCutout>> _logoPng = {};
+  static const _logoPngCap = 32;
+
   /// Shuts down the HTTP client and the worker pools. In-flight jobs
   /// fail fast; call once at app/test teardown.
   void close() {
@@ -621,6 +776,7 @@ class ArtworkStore {
     _resolved.clear();
     _sizes.clear();
     _bannerPng.clear();
+    _logoPng.clear();
     try {
       final dir = Directory(_dirPath);
       if (dir.existsSync()) {
@@ -784,6 +940,49 @@ class ArtworkStore {
 
     final future = build();
     _bannerPng[key] = future;
+
+    return future;
+  }
+
+  /// The artist's wordmark for the logo at [url]: a PNG trimmed to the mark
+  /// with how it is coloured, or [LogoCutout.none] when the image is not a
+  /// cut-out — a logo on a solid panel would paint its box over the hero, so
+  /// the name text stays.
+  Future<LogoCutout> logoPng(String url) {
+    if (url.trim().isEmpty) return Future.value(LogoCutout.none);
+    final hit = _logoPng[url];
+    if (hit != null) return hit;
+    if (_logoPng.length >= _logoPngCap) {
+      unawaited(_logoPng.remove(_logoPng.keys.first));
+    }
+    Future<LogoCutout> build() async {
+      final bytes = await coverBytes(url);
+      if (bytes == null) return LogoCutout.none;
+      try {
+        final reply = await _renderPool.run<List<Object?>>(
+          bytes,
+          extra: const ['logo'],
+        );
+        if (reply == null || reply.length < _logoReplyLength) {
+          return LogoCutout.none;
+        }
+        final png = reply.first;
+        if (png is! Uint8List || png.isEmpty) return LogoCutout.none;
+        final luminance = reply[1];
+        final monochrome = reply[2];
+
+        return LogoCutout(
+          png: png,
+          luminance: luminance is int ? luminance / _logoLuminanceScale : 0,
+          monochrome: monochrome == true,
+        );
+      } on Object catch (_) {
+        return LogoCutout.none;
+      }
+    }
+
+    final future = build();
+    _logoPng[url] = future;
 
     return future;
   }

@@ -957,6 +957,28 @@ class PlaylistDetail {
 
     return null;
   }
+
+  /// A copy of this page with some fields replaced, for a list that changed
+  /// under a page already showing it.
+  PlaylistDetail copyWith({
+    String? title,
+    String? subtitle,
+    List<Thumbnail>? thumbnails,
+    String? id,
+    bool? editable,
+    List<Track>? tracks,
+    ArtistRef? author,
+  }) {
+    return PlaylistDetail(
+      title: title ?? this.title,
+      subtitle: subtitle ?? this.subtitle,
+      thumbnails: thumbnails ?? this.thumbnails,
+      id: id ?? this.id,
+      editable: editable ?? this.editable,
+      tracks: tracks ?? this.tracks,
+      author: author ?? this.author,
+    );
+  }
 }
 
 /// A playlist from the signed-in account's library.

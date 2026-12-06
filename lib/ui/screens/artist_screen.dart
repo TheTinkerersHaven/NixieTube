@@ -11,6 +11,7 @@ import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/about_card.dart';
 import 'package:nixietube/ui/widgets/artist_action_group.dart';
 import 'package:nixietube/ui/widgets/artist_panel_mobile.dart';
+import 'package:nixietube/ui/widgets/artist_wordmark.dart';
 import 'package:nixietube/ui/widgets/loading_placeholders.dart';
 import 'package:nixietube/ui/widgets/palette_backdrop.dart';
 import 'package:nixietube/ui/widgets/rails.dart';
@@ -543,13 +544,9 @@ class _HeroIdentityRow extends StatelessWidget {
           ? CrossAxisAlignment.center
           : CrossAxisAlignment.start,
       children: [
-        Text(
-          artist.name,
-          maxLines: compact ? 2 : 1,
-          overflow: TextOverflow.ellipsis,
-          textAlign: compact ? TextAlign.center : null,
-          style: artistTitleStyle(context),
-        ),
+        // The artist's wordmark when TheAudioDB has a cut-out one for them,
+        // and the name in its place when it does not.
+        ArtistWordmark(name: artist.name, compact: compact),
         if (artist.subscribers.isNotEmpty) ...[
           const SizedBox(height: spaceXs),
           Text(

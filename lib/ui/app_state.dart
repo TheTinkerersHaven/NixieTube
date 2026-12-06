@@ -191,50 +191,9 @@ class DetailUiState {
   String? error;
 }
 
-/// Open playlist with its tracks, or null when browsing the library root.
-class OpenPlaylist {
-  /// Creates the open view from the library row it was opened from.
-  OpenPlaylist(
-    this.playlist,
-    this.tracks, {
-    this.subtitle = '',
-    this.author,
-    this.editable = false,
-  });
-
-  /// The library row the view was opened from; its header fields are what
-  /// the panel shows before the full playlist lands.
-  AccountPlaylist playlist;
-
-  /// The view's tracks, replaced by every rating and metadata edit.
-  List<Track> tracks;
-
-  /// Page subtitle as YouTube Music reports it (e.g. "Playlist • 2024").
-  final String subtitle;
-
-  /// Creator credit from the playlist page, with its channel link.
-  final ArtistRef? author;
-
-  /// Whether the signed-in account can edit this playlist.
-  final bool editable;
-
-  /// Returns a copy with the given fields replaced.
-  OpenPlaylist copyWith({
-    AccountPlaylist? playlist,
-    List<Track>? tracks,
-    String? subtitle,
-    ArtistRef? author,
-    bool? editable,
-  }) {
-    return OpenPlaylist(
-      playlist ?? this.playlist,
-      tracks ?? this.tracks,
-      subtitle: subtitle ?? this.subtitle,
-      author: author ?? this.author,
-      editable: editable ?? this.editable,
-    );
-  }
-}
+/// The library's own liked-songs list. YouTube serves it as a playlist, but
+/// the app already holds every row, so its page is built from the state.
+const likedPlaylistId = '__liked';
 
 /// Multiplier that folds the queue length into [queueSignature].
 const _signatureLengthFactor = 31;
@@ -690,13 +649,6 @@ class AppState extends ChangeNotifier {
 
   List<BrowseItem> _artists = [];
 
-  OpenPlaylist? _openPlaylist;
-
-  /// Guards openPlaylist loads: closing or opening another playlist
-  /// invalidates in-flight fetches so a stale one can never pop over
-  /// the new view (or reopen a closed one) when it lands.
-  int _openPlaylistGen = 0;
-
   bool _libraryLoading = false;
 
   /// Whether the two slots the quick-picks grid reads — liked songs and
@@ -840,11 +792,6 @@ class AppState extends ChangeNotifier {
 
   int _discoverGen = 0;
   int _avatarGen = 0;
-
-  /// Whether the open playlist came from the library tab itself, which
-  /// decides whether closing it returns to the library root or pops the
-  /// screen the user opened it from.
-  bool _openedPlaylistFromLibrary = true;
 
   // ---------- Playlist dialog ----------
 
@@ -1158,9 +1105,6 @@ class AppState extends ChangeNotifier {
 
   /// The channels the account follows.
   List<BrowseItem> get artists => _artists;
-
-  /// The playlist or liked list currently open in the library view.
-  OpenPlaylist? get openedPlaylist => _openPlaylist;
 
   /// True while the library's first payload is still loading.
   bool get libraryLoading => _libraryLoading;
@@ -1575,6 +1519,21 @@ class AppState extends ChangeNotifier {
     playShuffled(tracks, sourceName: item.title);
 
     return true;
+  }
+
+  /// Queues a whole album or playlist behind what is playing, loading it
+  /// from the card the press came from.
+  ///
+  /// Returns null when the list cannot be loaded or carries no tracks, so
+  /// the menu that asked can say so; otherwise the same `(added, started)`
+  /// pair [enqueueTracks] answers with.
+  Future<({int added, bool started})?> enqueueBrowsable(
+    BrowseItem item,
+  ) async {
+    final tracks = await _loadBrowsableTracks(item);
+    if (tracks == null || tracks.isEmpty) return null;
+
+    return enqueueTracks(tracks, sourceName: item.title);
   }
 
   /// Loads the album detail for a card, so a context menu can show album
@@ -2276,12 +2235,7 @@ class AppState extends ChangeNotifier {
       if (!rowsChanged) continue;
       _refreshRecentArtists();
       _updateLikedPlaylistEntry();
-      final opened = _openPlaylist;
-      if (opened != null && opened.playlist.id == '__liked') {
-        _openPlaylist = opened.copyWith(
-          tracks: _stampLikedIds(List.of(_liked)),
-        );
-      }
+      _refreshLikedPageTracks();
       if (cacheChanged) _saveTrackMeta();
       _safeNotify();
     }
@@ -2523,24 +2477,23 @@ class AppState extends ChangeNotifier {
   /// carries a browse filter (e.g. an artist's top-songs list) and
   /// [item] the title/artwork the caller already has while the page
   /// loads.
+  /// Opens a playlist as its own page.
+  ///
+  /// Albums and playlists share one detail route, so a playlist opened from a
+  /// card, the library, a mix or a search result lands on the same view with
+  /// the same back button and its own ⋮ — nothing is hosted by the library
+  /// tab.
   void openPlaylistById(String browseId, {String? params, BrowseItem? item}) {
-    final id = playlistIdFrom(browseId);
-    final known = _playlists.where((p) => p.id == id).firstOrNull;
-    final seed =
-        known ??
-        AccountPlaylist(
-          id: id,
-          title: item?.title ?? '',
-          itemCount: 0,
-          art: item?.displayArtwork,
-        );
-    _openedPlaylistFromLibrary = screen == Screen.library;
-    unawaited(
-      _loadOpenPlaylist(
-        seed,
-        browseId: browseId,
-        params: params,
-        initialSubtitle: item?.subtitle ?? '',
+    final id = browseId.trim();
+    if (id.isEmpty) return;
+    go(
+      Screen.detail,
+      detail: BrowseItem(
+        title: item?.title ?? 'Playlist',
+        subtitle: item?.subtitle ?? '',
+        browseId: id,
+        browseParams: params ?? item?.browseParams,
+        thumbnails: item?.thumbnails ?? const [],
       ),
     );
   }
@@ -2578,76 +2531,36 @@ class AppState extends ChangeNotifier {
     final api = _api;
     final ok = await api.deletePlaylist(playlistId);
     if (ok) {
-      if (_openPlaylist?.playlist.id == playlistId) closePlaylist();
       await loadLibrary();
     }
 
     return ok;
   }
 
-  /// Removes [track] from [playlistId] and updates the open playlist in
-  /// place (no reload) if it is the one being viewed.
+  /// Removes [track] from [playlistId], reloading a page that lists it.
   Future<bool> removeTrackFromPlaylist(String playlistId, Track track) async {
     final api = _api;
     final itemId = await api.playlistItemId(playlistId, track.videoId);
     if (itemId == null) return false;
     final ok = await api.removeFromPlaylist(playlistId, track.videoId, itemId);
-    if (ok) {
-      final opened = _openPlaylist;
-      if (opened != null && opened.playlist.id == playlistId) {
-        final remaining = opened.tracks
-            .where((t) => t.videoId != track.videoId)
-            .toList();
-        _openPlaylist = opened.copyWith(
-          playlist: AccountPlaylist(
-            id: opened.playlist.id,
-            title: opened.playlist.title,
-            itemCount: remaining.length,
-            art: opened.playlist.art,
-            arts: opened.playlist.arts,
-            owner: opened.playlist.owner,
-            ownerId: opened.playlist.ownerId,
-          ),
-          tracks: remaining,
-        );
-        _safeNotify();
-      }
-    }
+    if (ok && detailOf(detailItem).playlist?.id == playlistId) reloadDetail();
 
     return ok;
   }
 
-  /// Opens [pl], entering its screen immediately while tracks load.
-  /// Stale loads (closed or superseded meanwhile) are dropped.
-  Future<void> openPlaylist(AccountPlaylist pl) {
-    _openedPlaylistFromLibrary = screen == Screen.library;
-
-    return _loadOpenPlaylist(pl, browseId: pl.id);
-  }
-
-  /// Closes the open playlist. Returns to the library root when it was
-  /// opened there, otherwise pops back to the screen it came from.
-  /// Invalidates any in-flight load so it cannot reopen the view.
-  void closePlaylist() {
-    ++_openPlaylistGen;
-    _openPlaylist = null;
-    _libraryLoading = false;
-    if (!_openedPlaylistFromLibrary && canGoBack) {
-      _openedPlaylistFromLibrary = true;
-      goBack();
-    } else {
-      _safeNotify();
-    }
-  }
-
-  /// Closes the open playlist and keeps the library root in place,
-  /// used when the library tab is tapped while a playlist covers it.
-  void closePlaylistToLibrary() {
-    ++_openPlaylistGen;
-    _openPlaylist = null;
-    _libraryLoading = false;
-    _openedPlaylistFromLibrary = true;
-    _safeNotify();
+  /// Opens one of the library's own lists as its own page.
+  Future<void> openPlaylist(AccountPlaylist pl) async {
+    openPlaylistById(
+      pl.id,
+      item: BrowseItem(
+        title: pl.title,
+        subtitle: pl.id == likedPlaylistId ? 'Automatic playlist' : 'Playlist',
+        browseId: pl.id,
+        thumbnails: [
+          if (pl.art case final art?) Thumbnail(art),
+        ],
+      ),
+    );
   }
 
   /// Opens the add-to-playlist dialog for [track].
@@ -2754,10 +2667,9 @@ class AppState extends ChangeNotifier {
           ownerId: pl.ownerId,
         );
       }).toList();
-      final opened = _openPlaylist;
-      if (opened != null && opened.playlist.id == playlistId) {
-        unawaited(openPlaylist(opened.playlist));
-      }
+      // A page showing this playlist was loaded with the old membership;
+      // reload it so the count the user just changed is visible.
+      if (detailOf(detailItem).playlist?.id == playlistId) reloadDetail();
     } finally {
       _safeNotify();
     }
@@ -2856,12 +2768,6 @@ class AppState extends ChangeNotifier {
       if (stamped != null) _details[entry.key] = stamped;
     }
 
-    final opened = _openPlaylist;
-    if (opened != null) {
-      _openPlaylist = opened.copyWith(
-        tracks: opened.tracks.map(update).toList(),
-      );
-    }
     _safeNotify();
   }
 
@@ -3467,9 +3373,9 @@ class AppState extends ChangeNotifier {
 
       return;
     }
-    final opened = _openPlaylist?.playlist.title.trim();
-    if (opened != null && opened.isNotEmpty) {
-      _playbackSourceName = opened;
+    final pageName = detailOf(detailItem).playlist?.title.trim();
+    if (pageName != null && pageName.isNotEmpty) {
+      _playbackSourceName = pageName;
 
       return;
     }
@@ -3726,15 +3632,45 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _loadPlaylistDetail(BrowseItem item, String key, int gen) async {
-    final playlist = await _tube.playlist(
-      item.browseId,
-      params: item.browseParams,
-    );
-    if (_detailStale(key, gen)) return;
-    _publishDetail(key, DetailUiState(loading: false, playlist: playlist));
-    if (playlist != null) {
-      _stampDetailRatings(key, gen, playlist.tracks);
+    final id = playlistIdFrom(item.browseId);
+    if (id == likedPlaylistId) {
+      _publishDetail(
+        key,
+        DetailUiState(loading: false, playlist: _likedDetail()),
+      );
+
+      return;
     }
+    final page = await _fetchPlaylistDetail(item.browseId, item.browseParams);
+    if (_detailStale(key, gen)) return;
+    final tracks = await _playlistTracks(page.detail, id);
+    if (_detailStale(key, gen)) return;
+    final failure = page.failure;
+    if (page.detail == null && tracks.isEmpty && failure != null) {
+      _publishDetail(
+        key,
+        DetailUiState(loading: false, error: friendlyError(failure)),
+      );
+
+      return;
+    }
+    final row = _playlists.where((p) => p.id == id).firstOrNull;
+    final pageDetail = page.detail;
+    final title = pageDetail?.title.trim() ?? '';
+    final subtitle = pageDetail?.subtitle.trim() ?? '';
+    final detail = PlaylistDetail(
+      title: title.isNotEmpty ? title : item.title,
+      subtitle: subtitle.isNotEmpty ? subtitle : item.subtitle,
+      thumbnails: pageDetail?.thumbnails ?? item.thumbnails,
+      id: id,
+      // The account's own lists can be edited; a page that says so itself
+      // wins either way.
+      editable: pageDetail?.editable ?? row != null,
+      tracks: tracks,
+      author: pageDetail?.author ?? (row == null ? null : _libraryOwner(row)),
+    );
+    _publishDetail(key, DetailUiState(loading: false, playlist: detail));
+    _stampDetailRatings(key, gen, tracks);
   }
 
   /// Reads a cache from its own file.
@@ -4196,16 +4132,6 @@ class AppState extends ChangeNotifier {
 
         return p;
       }).toList();
-      final opened = _openPlaylist;
-      if (opened != null) {
-        final r = byId[opened.playlist.id];
-        if (r != null &&
-            (r.art != opened.playlist.art ||
-                r.arts.length != opened.playlist.arts.length)) {
-          _openPlaylist = opened.copyWith(playlist: r);
-          changed = true;
-        }
-      }
       if (changed) notifyListeners();
     }
   }
@@ -4241,18 +4167,36 @@ class AppState extends ChangeNotifier {
     ];
   }
 
-  /// Keeps an open liked-songs view in step with a like/unlike: the open
-  /// list holds a copy of `_liked`, so without this it would only change
-  /// after reopening the playlist.
-  void _refreshOpenLikedPlaylist(String videoId, {Track? likedTrack}) {
-    final opened = _openPlaylist;
-    if (opened == null || opened.playlist.id != '__liked') return;
-    final rest = opened.tracks
-        .where((t) => t.videoId != videoId)
-        .toList(growable: false);
-    _openPlaylist = opened.copyWith(
-      tracks: likedTrack == null ? rest : [likedTrack, ...rest],
-    );
+  /// Keeps an open liked-songs page in step with a like/unlike: the page
+  /// holds a copy of the list, so without this it would only change after
+  /// reopening it.
+  void _refreshLikedPage(String videoId, {Track? likedTrack}) {
+    for (final entry in _details.entries.toList()) {
+      final page = entry.value.playlist;
+      if (page == null || page.id != likedPlaylistId) continue;
+      final rest = page.tracks
+          .where((t) => t.videoId != videoId)
+          .toList(growable: false);
+      _details[entry.key] = DetailUiState(
+        loading: entry.value.loading,
+        playlist: page.copyWith(
+          tracks: likedTrack == null ? rest : [likedTrack, ...rest],
+        ),
+      );
+    }
+  }
+
+  /// Republishes every open liked-songs page from the current list.
+  void _refreshLikedPageTracks() {
+    final tracks = _stampLikedIds(List.of(_liked));
+    for (final entry in _details.entries.toList()) {
+      final page = entry.value.playlist;
+      if (page == null || page.id != likedPlaylistId) continue;
+      _details[entry.key] = DetailUiState(
+        loading: entry.value.loading,
+        playlist: page.copyWith(tracks: tracks),
+      );
+    }
   }
 
   /// Fetches YouTube's cover for the liked-music playlist.
@@ -4279,73 +4223,8 @@ class AppState extends ChangeNotifier {
     } on Object catch (_) {}
   }
 
-  /// Shows the playlist view immediately (so the tapped row has
-  /// somewhere to land) and then fills it from the canonical playlist
-  /// page, whether or not the list belongs to the account.
-  Future<void> _loadOpenPlaylist(
-    AccountPlaylist seed, {
-    required String browseId,
-    String? params,
-    String initialSubtitle = '',
-  }) async {
-    final gen = ++_openPlaylistGen;
-    final id = seed.id;
-    if (id == '__liked') {
-      _openLikedPlaylist(seed);
-
-      return;
-    }
-    final current = _playlists.where((p) => p.id == id).firstOrNull ?? seed;
-    _openPlaylist = OpenPlaylist(
-      current,
-      [],
-      subtitle: initialSubtitle,
-      editable: _playlists.any((p) => p.id == id),
-    );
-    _libraryLoading = true;
-    _enterPlaylistView();
-    try {
-      final page = await _fetchPlaylistDetail(browseId, params);
-      final tracks = await _playlistTracks(page.detail, id);
-      if (gen != _openPlaylistGen) return;
-      if (page.failure != null && tracks.isEmpty) {
-        // Nothing answered and the row fallback had nothing either: keep
-        // the seed row's title, artwork and count, and offer a retry,
-        // instead of painting an empty playlist over it.
-        _openPlaylist = OpenPlaylist(
-          current,
-          const [],
-          subtitle: initialSubtitle,
-          editable: _playlists.any((p) => p.id == id),
-        );
-        showTransient(
-          "Couldn't load this playlist",
-          action: () => _loadOpenPlaylist(
-            current,
-            browseId: browseId,
-            params: params,
-            initialSubtitle: initialSubtitle,
-          ),
-        );
-
-        return;
-      }
-      _publishPlaylist(page.detail, tracks, current, id, initialSubtitle);
-      _stampOpenPlaylistRatings(tracks, id, gen);
-    } finally {
-      // A stale load must not clear the new view's spinner.
-      if (gen == _openPlaylistGen) {
-        _libraryLoading = false;
-        _safeNotify();
-      }
-    }
-  }
-
-  /// Reads the playlist page, reporting whether it answered at all.
-  ///
-  /// A failure used to be indistinguishable from an empty playlist: the
-  /// page came back null, the row-list fallback came back empty, and the
-  /// view published a playlist of zero songs with no way to retry.
+  /// The canonical playlist page for [browseId], or why it could not be
+  /// read. A raw `PL…` id is asked for as its `VL…` browse id.
   Future<({PlaylistDetail? detail, Object? failure})> _fetchPlaylistDetail(
     String browseId,
     String? params,
@@ -4362,10 +4241,10 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  /// The tracks of the open playlist, enriched and stamped.
+  /// The rows a playlist page lists, enriched and stamped.
   ///
-  /// The playlist page carries the rows when it has one; some mixes and
-  /// read-only lists only answer through the library row list.
+  /// The page carries them when it has them; some mixes and read-only lists
+  /// only answer through the library row list.
   Future<List<Track>> _playlistTracks(PlaylistDetail? detail, String id) async {
     var tracks = detail?.tracks ?? const <Track>[];
     if (tracks.isEmpty) {
@@ -4399,38 +4278,6 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  /// Publishes the loaded playlist as the open view.
-  void _publishPlaylist(
-    PlaylistDetail? detail,
-    List<Track> tracks,
-    AccountPlaylist current,
-    String id,
-    String initialSubtitle,
-  ) {
-    final author = detail?.author ?? _libraryOwner(current);
-    final detailTitle = detail?.title;
-    final detailSubtitle = detail?.subtitle;
-    _openPlaylist = OpenPlaylist(
-      AccountPlaylist(
-        id: id,
-        title: (detailTitle != null && detailTitle.trim().isNotEmpty)
-            ? detailTitle
-            : current.title,
-        itemCount: tracks.length,
-        art: detail?.displayArtwork ?? current.art,
-        arts: current.arts,
-        owner: author?.name ?? current.owner,
-        ownerId: author?.browseId ?? current.ownerId,
-      ),
-      tracks,
-      subtitle: (detailSubtitle != null && detailSubtitle.trim().isNotEmpty)
-          ? detailSubtitle
-          : initialSubtitle,
-      author: author,
-      editable: detail?.editable ?? _playlists.any((p) => p.id == id),
-    );
-  }
-
   /// The owner of a library list, when it names one.
   ArtistRef? _libraryOwner(AccountPlaylist current) {
     if (current.owner.isEmpty) return null;
@@ -4441,53 +4288,23 @@ class AppState extends ChangeNotifier {
     );
   }
 
-  /// Stamps the resolved ratings into the open playlist.
-  void _stampOpenPlaylistRatings(List<Track> tracks, String id, int gen) {
-    unawaited(
-      _requestTrackRatings(tracks, (statuses) {
-        final opened = _openPlaylist;
-        if (gen != _openPlaylistGen) return;
-        if (opened != null && opened.playlist.id == id) {
-          _openPlaylist = opened.copyWith(
-            tracks: _applyRatingStatuses(opened.tracks, statuses),
-          );
-          _safeNotify();
-        }
-      }),
-    );
-  }
+  /// The liked songs as a page: the library's own list, shown like any other
+  /// playlist.
+  PlaylistDetail _likedDetail() {
+    final note = likedLoadNote;
+    final cover = _likedCover;
 
-  /// Opens the liked-songs list, which the library already holds.
-  void _openLikedPlaylist(AccountPlaylist seed) {
-    final opened = OpenPlaylist(seed, _stampLikedIds(List.of(_liked)));
-    _openPlaylist = opened;
-    _libraryLoading = false;
-    _enterPlaylistView();
-    // Panel enrichment (album/explicit/full credits — the library
-    // lists send none) refreshes the open view progressively via
-    // refreshTrackMeta, which republishes it per chunk.
-    unawaited(refreshTrackMeta());
-    unawaited(
-      _requestTrackRatings(opened.tracks, (statuses) {
-        final current = _openPlaylist;
-        if (current != null && current.playlist.id == seed.id) {
-          _openPlaylist = current.copyWith(
-            tracks: _applyRatingStatuses(current.tracks, statuses),
-          );
-          _safeNotify();
-        }
-      }),
+    return PlaylistDetail(
+      title: 'Liked songs',
+      subtitle: note == null
+          ? 'Automatic playlist'
+          : 'Automatic playlist · $note',
+      thumbnails: [
+        if (cover != null && cover.isNotEmpty) Thumbnail(cover),
+      ],
+      id: likedPlaylistId,
+      tracks: _stampLikedIds(List.of(_liked)),
     );
-  }
-
-  /// Switches to the one playlist view. The library tab is the host;
-  /// opening from anywhere else pushes the origin so Back returns there.
-  void _enterPlaylistView() {
-    if (screen != Screen.library) {
-      go(Screen.library);
-    } else {
-      _safeNotify();
-    }
   }
 
   /// The track [videoId] refers to when it is playing or queued, if any.
@@ -4508,7 +4325,7 @@ class AppState extends ChangeNotifier {
       final count = _likedCount;
       _likedCount = count == null ? null : count + 1;
     }
-    _refreshOpenLikedPlaylist(videoId, likedTrack: stamped);
+    _refreshLikedPage(videoId, likedTrack: stamped);
   }
 
   /// Removes [videoId] from the liked list and an open liked-songs view.
@@ -4516,7 +4333,7 @@ class AppState extends ChangeNotifier {
     _liked = _liked.where((t) => t.videoId != videoId).toList();
     final count = _likedCount;
     _likedCount = count == null ? null : (count - 1).clamp(0, _intCeiling);
-    _refreshOpenLikedPlaylist(videoId);
+    _refreshLikedPage(videoId);
   }
 
   /// Applies [rating] to the player's track, the rating cache, and every
@@ -4718,21 +4535,6 @@ class AppState extends ChangeNotifier {
       } on Object catch (_) {}
     }
     onComplete(cached);
-  }
-
-  /// Applies the resolved [statuses] to [tracks], leaving the tracks
-  /// without a known status untouched.
-  List<Track> _applyRatingStatuses(
-    List<Track> tracks,
-    Map<String, RatingStatus> statuses,
-  ) {
-    return tracks
-        .map(
-          (track) => statuses[track.videoId] == null
-              ? track
-              : track.copyWith(rating: statuses[track.videoId]),
-        )
-        .toList();
   }
 
   /// Whether [videoId] belongs to the signed-in liked tracks.
@@ -5271,9 +5073,6 @@ class AppState extends ChangeNotifier {
     // discover load still in flight could republish its rail.
     ++_discoverGen;
     home = HomeUiState();
-    ++_openPlaylistGen;
-    _openPlaylist = null;
-    _openedPlaylistFromLibrary = true;
     _libraryLoading = false;
     // No session left: reset the validity verdict so the UI
     // doesn't keep showing "expired" for a signed-out state.

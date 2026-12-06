@@ -213,7 +213,7 @@ void main() {
       expect(await env.state.rateTrack('v1', RatingStatus.like), isTrue);
       expect(env.state.liked.single.artistNames(), 'Release');
 
-      // The open liked view snapshots the stale credit…
+      // The liked page snapshots the stale credit…
       await env.state.openPlaylist(
         const AccountPlaylist(
           id: '__liked',
@@ -221,18 +221,18 @@ void main() {
           itemCount: 1,
         ),
       );
-      expect(env.state.openedPlaylist?.tracks.single.artistNames(), 'Release');
+      await _settle();
+      PlaylistDetail? page() =>
+          env.state.detailOf(env.state.detailItem).playlist;
+      expect(page()?.tracks.single.artistNames(), 'Release');
 
       env.tube.credits['v1'] = [
         const ArtistRef('Boom Kitty', browseId: 'UCBK'),
       ];
       await env.state.refreshTrackMeta();
       expect(env.state.liked.single.artistNames(), 'Boom Kitty');
-      // …and the open view follows.
-      expect(
-        env.state.openedPlaylist?.tracks.single.artistNames(),
-        'Boom Kitty',
-      );
+      // …and the page follows.
+      expect(page()?.tracks.single.artistNames(), 'Boom Kitty');
     });
 
     test(

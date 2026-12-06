@@ -17,7 +17,6 @@ import 'package:nixietube/core/player/player_controller.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/screens/home_screen.dart';
-import 'package:nixietube/ui/screens/library_screen.dart';
 import 'package:nixietube/ui/theme.dart' show sectionHeaderGap;
 import 'package:nixietube/ui/widgets/cards.dart';
 import 'package:provider/provider.dart';
@@ -242,74 +241,52 @@ void main() {
     expect(state.discoverLoading, isFalse);
   });
 
-  test('the liked playlist view shows that cover, not a mosaic', () async {
+  test('the liked playlist page paints its cover, not a mosaic', () async {
     final state = await _boot(_ShortLibrary());
     // The cover lands after the library load.
     await Future<void>.delayed(const Duration(milliseconds: 50));
     final liked = state.playlists.firstWhere((p) => p.id == '__liked');
     expect(liked.art, 'https://x/cover-576.png');
 
-    // The entry can carry a collage of the first songs...
-    const withCollage = AccountPlaylist(
-      id: '__liked',
-      title: 'Liked songs',
-      itemCount: 4,
-      art: 'https://x/cover-576.png',
-      arts: ['https://x/a.png', 'https://x/b.png'],
-    );
-    // ...but opening it hands the view no collage sources, so it paints
-    // the playlist's own cover instead of a 2x2 mosaic.
-    expect(withCollage.art, 'https://x/cover-576.png');
-    expect(playlistViewArts(withCollage), isEmpty);
+    await state.openPlaylist(liked);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    final page = state.detailOf(state.detailItem).playlist;
 
-    // Other playlists keep their mosaic.
-    const playlist = AccountPlaylist(
-      id: 'PL1',
-      title: 'Mix',
-      itemCount: 4,
-      arts: ['https://x/a.png', 'https://x/b.png'],
-    );
-    expect(playlistViewArts(playlist), playlist.arts);
+    // One image, the list's own cover: the page never builds a collage
+    // out of the first songs.
+    expect(page?.thumbnails.map((t) => t.url), ['https://x/cover-576.png']);
   });
 
-  testWidgets('the liked playlist says when songs are missing', (tester) async {
+  test('the liked playlist page says when songs are missing', () async {
     final state = await _boot(_ShortLibrary());
     expect(state.likedLoadNote, '3 of 524 songs loaded');
 
     // The liked songs live in the library's "Liked songs" playlist
-    // entry; opening it says how many of the playlist's songs loaded.
+    // entry; its page says how many of the playlist's songs loaded.
     final liked = state.playlists.firstWhere((p) => p.id == '__liked');
     // The playlist's own count, the way YouTube Music reports it.
     expect(liked.itemCount, _librarySongCount);
     await state.openPlaylist(liked);
-    await tester.pumpWidget(
-      ChangeNotifierProvider.value(
-        value: state,
-        child: const MaterialApp(home: Scaffold(body: LibraryScreen())),
-      ),
-    );
-    await tester.pump();
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+
     expect(
-      find.text('Automatic playlist · 3 of 524 songs loaded'),
-      findsOneWidget,
+      state.detailOf(state.detailItem).playlist?.subtitle,
+      'Automatic playlist · 3 of 524 songs loaded',
     );
   });
 
-  testWidgets('a complete list needs no note', (tester) async {
+  test('a complete list needs no note', () async {
     final state = await _boot(_ShortLibrary(count: 3));
     expect(state.likedLoadNote, isNull);
 
     final liked = state.playlists.firstWhere((p) => p.id == '__liked');
     await state.openPlaylist(liked);
-    await tester.pumpWidget(
-      ChangeNotifierProvider.value(
-        value: state,
-        child: const MaterialApp(home: Scaffold(body: LibraryScreen())),
-      ),
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+
+    expect(
+      state.detailOf(state.detailItem).playlist?.subtitle,
+      'Automatic playlist',
     );
-    await tester.pump();
-    expect(find.text('Automatic playlist'), findsOneWidget);
-    expect(find.textContaining('songs loaded'), findsNothing);
   });
 
   testWidgets('the home shows the note next to the liked songs title', (

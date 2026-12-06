@@ -22,8 +22,14 @@ const wikipediaSummaryUrl =
 /// MediaWiki action API, for the search that finds an article by words.
 const wikipediaApiUrl = 'https://en.wikipedia.org/w/api.php';
 
-/// Wikidata's action API, for the English article of an entity.
+/// Wikidata's action API, for the English article of an entity and the logo
+/// it declares.
 const wikidataApiUrl = 'https://www.wikidata.org/w/api.php';
+
+/// Width a Wikidata logo is asked for, in pixels. The artist hero draws a
+/// wordmark at most 388 dp wide, so this covers it on a 2x screen without
+/// paying for a press kit's full size.
+const wikipediaLogoWidthPx = 800;
 
 /// The lead section of one Wikipedia article.
 class WikipediaSummary {
@@ -59,6 +65,9 @@ class WikipediaService {
   /// Answers by article title, misses included, so a page Wikipedia does
   /// not have is not asked for twice.
   final Map<String, WikipediaSummary?> _cache = {};
+
+  /// Logo addresses by Wikidata entity, misses included.
+  final Map<String, String> _logos = {};
 
   static const _timeout = Duration(seconds: 8);
   static const _searchLimit = 5;
@@ -116,6 +125,54 @@ class WikipediaService {
 
     return summary(title);
   }
+
+  /// The logo the Wikidata entity [qid] declares in `P154`, as an address
+  /// ready to fetch: Commons rasterises a vector wordmark into a PNG of
+  /// [wikipediaLogoWidthPx] pixels, so an SVG press-kit mark arrives as
+  /// something the artwork store can cut out. Empty when the entity declares
+  /// no logo.
+  Future<String> logoUrl(String qid) async {
+    final clean = qid.trim();
+    if (clean.isEmpty) return '';
+    final cached = _logos[clean];
+    if (cached != null) return cached;
+    final body = await _get(wikidataApiUrl, {
+      'action': 'wbgetclaims',
+      'entity': clean,
+      'property': 'P154',
+      'format': 'json',
+    });
+    final claims = body?['claims'];
+    var url = '';
+    if (claims is Map) {
+      final statements = claims['P154'];
+      if (statements is List) {
+        for (final statement in statements) {
+          if (statement is! Map) continue;
+          final snak = statement['mainsnak'];
+          if (snak is! Map) continue;
+          final value = snak['datavalue'];
+          if (value is! Map) continue;
+          final file = '${value['value'] ?? ''}'.trim();
+          if (file.isEmpty) continue;
+          url = commonsFilePath(file);
+          break;
+        }
+      }
+    }
+    _logos[clean] = url;
+
+    return url;
+  }
+
+  /// The address Commons serves [file] at, rasterized to [width] pixels
+  /// wide — PNG, WebP or an SVG turned into a PNG, whichever the file is.
+  static String commonsFilePath(
+    String file, {
+    int width = wikipediaLogoWidthPx,
+  }) =>
+      'https://commons.wikimedia.org/wiki/Special:FilePath/'
+      '${Uri.encodeComponent(file)}?width=$width';
 
   /// Searches Wikipedia for [query] and returns the best article title, or
   /// null when no hit names what was asked for. [mustMention] rejects a hit

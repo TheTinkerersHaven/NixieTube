@@ -52,11 +52,6 @@ class _AppShellState extends State<AppShell> {
 
       return;
     }
-    if (state.screen == Screen.library && state.openedPlaylist != null) {
-      state.closePlaylist();
-
-      return;
-    }
     final navigator = _navigatorKey.currentState;
     if (navigator != null && navigator.canPop()) {
       // maybePop, not pop: the page may consume it (a settings category
@@ -208,12 +203,8 @@ void _onNavTap(BuildContext context, int index) {
     case 1:
       state.go(Screen.search);
     case 2:
-      // The library hosts the open-playlist view; tapping its tab while
-      // one is open returns to the library list instead of re-pushing
-      // the same screen.
-      if (state.openedPlaylist != null) {
-        state.closePlaylistToLibrary();
-      }
+      // A playlist opened from here is a page of its own, so the tab is
+      // always the library index.
       if (state.screen != Screen.library) {
         state.go(Screen.library);
       }

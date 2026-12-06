@@ -216,30 +216,6 @@ class AlbumPlaylistViewMobile extends StatelessWidget {
                   // disabled gray on light seeds like peach).
                 ),
               ),
-              const SizedBox(width: 8),
-              // Queueing a whole record: the same 44dp tone as the
-              // Shuffle pill, square, so the row stays two labels and
-              // one quiet icon rather than three competing pills.
-              SizedBox.square(
-                dimension: 44,
-                child: IconButton.filledTonal(
-                  icon: const Icon(Icons.queue_music_rounded, size: 22),
-                  tooltip: 'Add to queue',
-                  padding: EdgeInsets.zero,
-                  style: IconButton.styleFrom(
-                    fixedSize: const Size(44, 44),
-                    minimumSize: const Size(44, 44),
-                  ),
-                  onPressed: sortedTracks.isEmpty
-                      ? null
-                      : () => enqueuePanelTracks(
-                          context,
-                          state,
-                          sortedTracks,
-                          title,
-                        ),
-                ),
-              ),
             ],
           ),
           // The blurb the desktop panel shows belongs here too: the

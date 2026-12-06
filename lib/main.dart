@@ -16,6 +16,7 @@ import 'package:nixietube/core/player/just_audio_player_engine.dart';
 import 'package:nixietube/core/player/player_controller.dart';
 import 'package:nixietube/core/player/stream_proxy.dart';
 import 'package:nixietube/sys/app_icon.dart';
+import 'package:nixietube/sys/artist_logo.dart';
 import 'package:nixietube/sys/cache_store.dart';
 import 'package:nixietube/sys/discord.dart';
 import 'package:nixietube/sys/discord_sdk_mobile.dart';
@@ -31,8 +32,10 @@ import 'package:nixietube/sys/platform_features.dart';
 import 'package:nixietube/sys/sleep_inhibit.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/sys/system_accent.dart';
+import 'package:nixietube/sys/theaudiodb.dart';
 import 'package:nixietube/sys/tray_service.dart';
 import 'package:nixietube/sys/version.dart';
+import 'package:nixietube/sys/wikipedia.dart';
 import 'package:nixietube/ui/app.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/theme.dart';
@@ -333,11 +336,23 @@ void main(List<String> args) async {
   final listenbrainz = ListenBrainzService(config: config);
   unawaited(player.states.forEach(listenbrainz.update));
   final musicbrainz = MusicBrainzService();
+  final wikipedia = WikipediaService();
+  final audioDb = TheAudioDbService();
   // The info panels' facts: MusicBrainz, Wikipedia, TheAudioDB and Deezer
   // behind one cache that keeps an answer for a fortnight. It shares the
   // MusicBrainz client, so its rate gate covers the whole app.
   final facts = FactsService(
     musicbrainz: musicbrainz,
+    wikipedia: wikipedia,
+    audioDb: audioDb,
+    cache: CacheStore(dir: config.directory),
+  );
+  // Where an artist's wordmark comes from: Wikidata's press-kit logo first,
+  // then TheAudioDB's, with what it finds kept for two months.
+  final artistLogos = ArtistLogoService(
+    musicbrainz: musicbrainz,
+    wikipedia: wikipedia,
+    audioDb: audioDb,
     cache: CacheStore(dir: config.directory),
   );
 
@@ -386,6 +401,8 @@ void main(List<String> args) async {
       lastfm: lastfm,
       listenbrainz: listenbrainz,
       facts: facts,
+      audioDb: audioDb,
+      artistLogos: artistLogos,
     ),
   );
 }
@@ -412,6 +429,8 @@ class NixieTubeApp extends StatelessWidget {
     required this.lastfm,
     this.listenbrainz,
     this.facts,
+    this.audioDb,
+    this.artistLogos,
     this.systemAccent,
   });
 
@@ -436,6 +455,14 @@ class NixieTubeApp extends StatelessWidget {
   /// of the tree, as a test would.
   final FactsService? facts;
 
+  /// TheAudioDB lookups: the biography the info panels fall back on and the
+  /// wordmark an artist page draws; null leaves them out of the tree.
+  final TheAudioDbService? audioDb;
+
+  /// The artist wordmark resolver an artist page asks for addresses; null
+  /// leaves it out of the tree, as a test would.
+  final ArtistLogoService? artistLogos;
+
   /// Reads the desktop accent (GTK stylesheet, then the XDG portal).
   /// Injectable so a test can hand the theme a colour without either.
   final Future<Color?> Function()? systemAccent;
@@ -452,6 +479,10 @@ class NixieTubeApp extends StatelessWidget {
           ChangeNotifierProvider.value(value: service),
         if (facts case final service?)
           Provider<FactsService>.value(value: service),
+        if (audioDb case final service?)
+          Provider<TheAudioDbService>.value(value: service),
+        if (artistLogos case final service?)
+          Provider<ArtistLogoService>.value(value: service),
       ],
       child: _ThemedApp(systemAccent: systemAccent),
     );

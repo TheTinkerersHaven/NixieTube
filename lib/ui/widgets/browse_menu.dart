@@ -13,6 +13,7 @@ import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/album_info.dart';
+import 'package:nixietube/ui/widgets/album_panel.dart' show reportEnqueue;
 import 'package:nixietube/ui/widgets/track_menu_scope.dart';
 import 'package:provider/provider.dart';
 
@@ -35,6 +36,12 @@ List<Widget> browseMenuItems(BuildContext context, BrowseItem item) {
             unawaited(_shuffleAlbumOrPlaylist(state, context, item)),
         leadingIcon: const Icon(Icons.shuffle_rounded),
         child: const Text('Shuffle'),
+      ),
+    if (playable)
+      M3EMenuItemButton(
+        onPressed: () => unawaited(_enqueueAlbumOrPlaylist(context, item)),
+        leadingIcon: const Icon(Icons.queue_music_rounded),
+        child: const Text('Add to queue'),
       ),
     M3EMenuItemButton(
       onPressed: () => state.openBrowsable(item),
@@ -112,6 +119,28 @@ Future<void> _playAlbumOrPlaylist(
       ),
     );
   }
+}
+
+/// Queues the whole record behind what is playing; the list is loaded here,
+/// so the menu is the only place that has to know how to fetch one.
+Future<void> _enqueueAlbumOrPlaylist(
+  BuildContext context,
+  BrowseItem item,
+) async {
+  final state = context.read<AppState>();
+  final messenger = ScaffoldMessenger.of(context);
+  final result = await state.enqueueBrowsable(item);
+  if (result == null) {
+    messenger.showSnackBar(
+      const SnackBar(
+        content: Text("Couldn't load this list — check your connection."),
+      ),
+    );
+
+    return;
+  }
+  if (!context.mounted) return;
+  reportEnqueue(context, result);
 }
 
 Future<void> _shuffleAlbumOrPlaylist(

@@ -1,16 +1,18 @@
-// TheAudioDB artist biographies: the fallback for the producers and
-// labels that never meet Wikipedia's notability bar.
+// TheAudioDB artist records: the biography that stands in for the
+// producers and labels which never meet Wikipedia's notability bar, and
+// the wordmark an artist page draws in place of the name.
 //
 // The public API needs a key in the path, and `123` is the test key its
 // own documentation hands out for read-only use. Nothing else in the app
-// depends on it, so a biography that the database does not have simply
-// leaves the panel without an About row.
+// depends on it, so an artist the database does not have simply leaves the
+// panel without an About row and the hero with its name text.
 
 import 'dart:convert' show jsonDecode;
 
 import 'package:dio/dio.dart';
 
 import 'package:nixietube/sys/http_client.dart' show newResilientClient;
+import 'package:nixietube/sys/title_match.dart' show normalizeTitle;
 import 'package:nixietube/sys/version.dart' show appUserAgent;
 
 /// TheAudioDB root, ending in its public test key.
@@ -27,6 +29,7 @@ class AudioDbArtist {
     this.style = '',
     this.formedYear = '',
     this.label = '',
+    this.logo = '',
   });
 
   /// Artist name as TheAudioDB spells it.
@@ -46,6 +49,10 @@ class AudioDbArtist {
 
   /// Label the database associates with the artist.
   final String label;
+
+  /// Address of the artist's logo: usually a PNG wordmark cut out of its
+  /// background, empty when the database has none.
+  final String logo;
 }
 
 /// TheAudioDB client: artist biographies.
@@ -59,6 +66,10 @@ class TheAudioDbService {
   static const _timeout = Duration(seconds: 8);
   static const _cacheCap = 100;
 
+  /// Prefix the record cache files MusicBrainz-id answers under, so they
+  /// cannot collide with a name.
+  static const _mbidKeyPrefix = 'mbid:';
+
   /// The `Biography:` marker the database puts in front of the text.
   static final _biographyMarker = RegExp(
     r'^Biography:?\s*',
@@ -71,12 +82,44 @@ class TheAudioDbService {
     final clean = name.trim();
     if (clean.isEmpty) return null;
     if (_cache.containsKey(clean)) return _cache[clean];
+    final artist = await _fetch('search.php', {'s': clean}, match: clean);
+    _remember(clean, artist);
+
+    return artist;
+  }
+
+  /// The record for the artist with MusicBrainz id [mbid], or null when the
+  /// database has none.
+  ///
+  /// The id is the identity, so the name check [lookupArtist] needs does not
+  /// apply here — but the same database answers both, and this is the query
+  /// that cannot land on a tribute band.
+  Future<AudioDbArtist?> lookupArtistByMbid(String mbid) async {
+    final clean = mbid.trim();
+    if (clean.isEmpty) return null;
+    final key = _mbidKey(clean);
+    if (_cache.containsKey(key)) return _cache[key];
+    final artist = await _fetch('artist-mb.php', {'i': clean});
+    _remember(key, artist);
+
+    return artist;
+  }
+
+  /// GETs [endpoint] and returns the record it answers with, or null.
+  /// [match] — the name that was asked for — has to name the record, since
+  /// the search is fuzzy and a tribute band's biography on the real artist's
+  /// page is worse than none.
+  Future<AudioDbArtist?> _fetch(
+    String endpoint,
+    Map<String, String> query, {
+    String match = '',
+  }) async {
     final Map<String, dynamic>? body;
     try {
       final res = await _dio
           .get(
-            '${theAudioDbApiUrl}search.php',
-            queryParameters: {'s': clean},
+            '$theAudioDbApiUrl$endpoint',
+            queryParameters: query,
             options: Options(headers: {'User-Agent': appUserAgent}),
           )
           .timeout(_timeout);
@@ -87,33 +130,37 @@ class TheAudioDbService {
       return null;
     }
     final artists = body?['artists'];
-    AudioDbArtist? artist;
-    if (artists is List) {
-      for (final raw in artists) {
-        if (raw is! Map) continue;
-        final parsed = _parse(Map<String, dynamic>.from(raw));
-        if (parsed == null) continue;
-        artist = parsed;
-        break;
-      }
-    }
-    _remember(clean, artist);
+    if (artists is! List) return null;
+    final wanted = normalizeTitle(match);
+    for (final raw in artists) {
+      if (raw is! Map) continue;
+      final parsed = _parse(Map<String, dynamic>.from(raw));
+      if (parsed == null) continue;
+      if (wanted.isNotEmpty && normalizeTitle(parsed.name) != wanted) continue;
 
-    return artist;
+      return parsed;
+    }
+
+    return null;
   }
 
-  /// Reads one artist record; without a biography it is of no use here.
+  static String _mbidKey(String mbid) => '$_mbidKeyPrefix$mbid';
+
+  /// Reads one artist record. A biography and a logo come and go
+  /// independently — plenty of acts have one and not the other — so the
+  /// record only has to name an artist to be worth keeping.
   static AudioDbArtist? _parse(Map<String, dynamic> raw) {
-    final biography = _clean(raw['strBiographyEN'] ?? raw['strBiography']);
-    if (biography.isEmpty) return null;
+    final name = '${raw['strArtist'] ?? ''}'.trim();
+    if (name.isEmpty) return null;
 
     return AudioDbArtist(
-      name: '${raw['strArtist'] ?? ''}'.trim(),
-      biography: biography,
+      name: name,
+      biography: _clean(raw['strBiographyEN'] ?? raw['strBiography']),
       genre: '${raw['strGenre'] ?? ''}'.trim(),
       style: '${raw['strStyle'] ?? ''}'.trim(),
       formedYear: '${raw['intFormedYear'] ?? ''}'.trim(),
       label: '${raw['strLabel'] ?? ''}'.trim(),
+      logo: '${raw['strArtistLogo'] ?? ''}'.trim(),
     );
   }
 

@@ -213,22 +213,6 @@ class AlbumPlaylistViewDesktop extends StatelessWidget {
                                     sourceName: title,
                                   ),
                           ),
-                          // Queue the record behind whatever is playing
-                          // instead of taking the queue over: the same
-                          // quiet weight as Shuffle, since Play is the
-                          // one decision this column asks for.
-                          IconButton(
-                            icon: const Icon(Icons.queue_music_rounded),
-                            tooltip: 'Add to queue',
-                            onPressed: sortedTracks.isEmpty
-                                ? null
-                                : () => enqueuePanelTracks(
-                                    context,
-                                    state,
-                                    sortedTracks,
-                                    title,
-                                  ),
-                          ),
                         ],
                       ),
                     ],
