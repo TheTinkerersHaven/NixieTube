@@ -1,6 +1,6 @@
 // Shared album/playlist panel: left art column (vertically centered),
-// right sortable track list. One view for album detail, playlist detail
-// and the open library playlist.
+// right sortable track list. One view for album detail and playlist
+// detail.
 
 import 'dart:async';
 
@@ -13,8 +13,8 @@ import 'package:nixietube/ui/widgets/album_panel_mobile.dart';
 import 'package:nixietube/ui/widgets/artwork_image.dart';
 import 'package:provider/provider.dart';
 
-/// Album-style header reused for albums, playlists and the open library
-/// playlist: art column + owner row with creator avatar.
+/// Album-style header reused for albums and playlists: art column + owner
+/// row with creator avatar.
 class AlbumPlaylistView extends StatefulWidget {
   /// Creates the panel: a header built from the text, [art] and [owner], above
   /// the list of [tracks].

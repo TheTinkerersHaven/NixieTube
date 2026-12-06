@@ -222,7 +222,7 @@ const versionWords = <String>{
 };
 
 /// The version words [title] carries, from its bracketed segments and its
-/// ` - suffix`: "Original Nuttah 25 [Chase & Status Remix]" names a remix.
+/// ` - suffix`: `Original Nuttah 25 [Chase & Status Remix]` names a remix.
 Set<String> versionWordsOf(String title) {
   final segments = <String>[];
   for (final match in RegExp(r'\(([^)]*)\)|\[([^\]]*)\]').allMatches(title)) {

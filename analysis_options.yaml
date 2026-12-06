@@ -251,6 +251,11 @@ dart_code_linter:
 
 linter:
   rules:
+    # Doc-comment [references] are resolved against the code, so a comment
+    # that outlives the member it names fails the gate instead of shipping a
+    # dead link; dartdoc_options.yaml turns the same finding into an error.
+    comment_references: true
+
     # flutter_lints rules that solid_lints does not carry, kept so nothing
     # the project enforced before is lost by switching the include.
     avoid_web_libraries_in_flutter: true

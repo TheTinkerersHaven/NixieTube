@@ -1385,7 +1385,7 @@ class AppState extends ChangeNotifier {
   }
 
   /// Reloads the current detail page in place (used after edits such as
-  /// removing a track from an open playlist).
+  /// removing a track from the playlist it shows).
   void reloadDetail() {
     final item = detailItem;
     if (item != null) _loadDetail(item, force: true);
@@ -1488,8 +1488,8 @@ class AppState extends ChangeNotifier {
     searchAndGo('${track.artistNames()} ${album.name}');
   }
 
-  /// Opens a browsable card: playlists in the playlist view, everything
-  /// else on its detail page.
+  /// Opens a browsable card: a playlist on its own page, everything else on
+  /// its detail page.
   void openBrowsable(BrowseItem item) {
     if (item.isPlaylist) {
       openPlaylistById(item.browseId, item: item);
@@ -2469,20 +2469,16 @@ class AppState extends ChangeNotifier {
     return id;
   }
 
-  /// Opens any playlist from any surface (library, home, search, an
-  /// artist page) in the one playlist view, with the same information
-  /// regardless of where it was tapped.
+  /// Opens a playlist as its own page, wherever it was tapped (a card, the
+  /// library, a mix, a search result, an artist page).
+  ///
+  /// Albums and playlists share one detail route, so the page carries the
+  /// same back button and its own ⋮ — nothing is hosted by the library tab.
   ///
   /// [browseId] may be a raw `PL…` id or a `VL…` browse id; [params]
   /// carries a browse filter (e.g. an artist's top-songs list) and
   /// [item] the title/artwork the caller already has while the page
   /// loads.
-  /// Opens a playlist as its own page.
-  ///
-  /// Albums and playlists share one detail route, so a playlist opened from a
-  /// card, the library, a mix or a search result lands on the same view with
-  /// the same back button and its own ⋮ — nothing is hosted by the library
-  /// tab.
   void openPlaylistById(String browseId, {String? params, BrowseItem? item}) {
     final id = browseId.trim();
     if (id.isEmpty) return;
@@ -2757,9 +2753,9 @@ class AppState extends ChangeNotifier {
     return true;
   }
 
-  /// Pushes a new rating into every loaded detail page and the
-  /// open-playlist track list, so like buttons update where the user
-  /// tapped them — including a page that is one step back.
+  /// Pushes a new rating into every loaded detail page, so like buttons
+  /// update where the user tapped them — including a page that is one step
+  /// back.
   void applyRatingToViews(String videoId, RatingStatus rating) {
     Track update(Track t) =>
         t.videoId == videoId ? t.copyWith(rating: rating) : t;
@@ -4337,7 +4333,7 @@ class AppState extends ChangeNotifier {
   }
 
   /// Applies [rating] to the player's track, the rating cache, and every
-  /// view (home rows, detail, open playlist), notifying listeners.
+  /// view (home rows, detail, playlist pages), notifying listeners.
   void _applyRating(String videoId, RatingStatus rating) {
     _player.updateTrackRating(videoId, rating);
     _rating.setCachedRating(videoId, rating);

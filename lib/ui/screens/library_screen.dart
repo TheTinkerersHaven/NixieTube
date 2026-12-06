@@ -1,5 +1,5 @@
 // Library screen: tabbed playlists,
-// artists and liked songs, plus the open-playlist view.
+// artists and liked songs.
 
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
@@ -14,14 +14,6 @@ import 'package:nixietube/ui/widgets/rails.dart';
 import 'package:nixietube/ui/widgets/screen_list.dart';
 import 'package:provider/provider.dart';
 import 'package:silky_scroll/silky_scroll.dart';
-
-/// Collage sources an opened playlist's view paints for [playlist].
-///
-/// Every playlist shows a mosaic of its first songs except the liked
-/// list, which has a cover of its own (the liked-music artwork): it
-/// shows that single image instead of a collage.
-List<String> playlistViewArts(AccountPlaylist playlist) =>
-    playlist.id == '__liked' ? const [] : playlist.arts;
 
 /// Account library (playlists, artists, liked songs).
 class LibraryScreen extends StatelessWidget {

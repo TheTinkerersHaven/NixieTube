@@ -12,7 +12,7 @@
 
 dartdoc:
   # Dangling [references] fail the build instead of rotting quietly.
-  # `flutter analyze` (comment_references) enforces the same rule.
+  # `dart analyze` (comment_references) enforces the same rule.
   errors:
     - unresolved-doc-reference
 

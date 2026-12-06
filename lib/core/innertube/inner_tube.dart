@@ -740,13 +740,13 @@ class InnerTube {
     );
   }
 
-  /// Opens a playlist page. Raw `PL…` ids answer HTTP 400, so the canonical
-  /// `VL…` form is tried as well, keeping the first non-error response.
-  /// A browsed playlist, with every one of its songs.
+  /// Opens a playlist page, with every one of its songs.
   ///
-  /// The playlist page carries the first rows and the token for the
-  /// next ones, so the rest of the playlist is paged in: a long
-  /// playlist lists all of its songs, not just the first page.
+  /// Raw `PL…` ids answer HTTP 400, so the canonical `VL…` form is tried as
+  /// well, keeping the first non-error response. The playlist page carries
+  /// the first rows and the token for the next ones, so the rest of the
+  /// playlist is paged in: a long playlist lists all of its songs, not just
+  /// the first page.
   Future<PlaylistDetail?> playlist(String browseId, {String? params}) async {
     final ids = _playlistBrowseIds(browseId);
     for (final id in ids) {
@@ -910,10 +910,11 @@ class InnerTube {
 
   /// Tracks of one account playlist, in playlist order.
   ///
-  /// The playlist page is browsed by its `VL` browse id and the rows
-  /// are parsed like any other list. Only the first page is read:
-  /// a playlist of thousands is not worth a multi-page crawl for the
-  /// library view.
+  /// The playlist page is browsed by its `VL` browse id and the rows are
+  /// parsed like any other list. Continuations are walked until the list
+  /// runs out, [max] rows are read or 40 pages are spent, so a long
+  /// playlist arrives whole and a huge one is cut rather than crawled
+  /// forever.
   Future<List<Track>> playlistTracks(
     String playlistId, {
     int max = 5000,

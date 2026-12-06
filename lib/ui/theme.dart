@@ -67,8 +67,8 @@ double artistTitleHeight(BuildContext context) =>
     _heroTitleLineHeight;
 
 /// The style a hero title is set in: the Now Playing track title's own
-/// weight and width (a wide, rounded cut of Google Sans Flex), which the
-/// opened playlist's name copies so both surfaces read as one voice.
+/// weight and width (a wide, rounded cut of Google Sans Flex), which an
+/// album's or a playlist's name copies so both surfaces read as one voice.
 TextStyle nowPlayingTitleStyle(BuildContext context) =>
     _requiredStyle(Theme.of(context).textTheme.headlineLarge).copyWith(
       height: _heroTitleLineHeight,

@@ -48,11 +48,11 @@ class NavScreenPage extends Page<void> implements MotionRouteSettings {
 /// The screen of one entry, behind the gate that keeps a route from
 /// popping while an overlay covers it.
 ///
-/// The overlays (the phone's Now Playing view, fullscreen lyrics, an
-/// opened playlist over the library) are drawn above the navigator but
-/// are not routes, so the page under them has to refuse the pop: without
-/// it a back gesture would throw away the page the user is still looking
-/// past, and the overlay would outlive its screen.
+/// The overlays (the phone's Now Playing view, fullscreen lyrics) are
+/// drawn above the navigator but are not routes, so the page under them
+/// has to refuse the pop: without it a back gesture would throw away the
+/// page the user is still looking past, and the overlay would outlive its
+/// screen.
 class NavScreenView extends StatelessWidget {
   /// Creates the view of a single navigation entry.
   const NavScreenView({super.key, required this.entry});

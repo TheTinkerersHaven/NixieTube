@@ -1,0 +1,67 @@
+name: Docs
+
+# Publishes the API reference to GitHub Pages.
+#
+# dartdoc is pinned to 9.0.0: the copy bundled with this SDK crashes inside
+# dartdoc itself (dart-lang/dartdoc#4180), the same reason dartdoc_options.yaml
+# names that release. A dangling [reference] fails the build, so a doc comment
+# that outlives the member it names blocks the publish rather than shipping a
+# dead link (comment_references fails `dart analyze` for the same reason).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'lib/**'
+      - 'dartdoc_options.yaml'
+      - 'pubspec.yaml'
+      - 'pubspec.lock'
+      - '.github/workflows/docs.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# One publisher at a time: a second push waits instead of replacing the
+# artifact of a run that is already deploying.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - run: flutter pub get
+
+      - name: Activate the pinned dartdoc
+        run: dart pub global activate dartdoc 9.0.0
+
+      - name: Generate the API reference
+        run: dart pub global run dartdoc --output doc/api .
+
+      - uses: actions/configure-pages@v6
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: doc/api
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
