@@ -39,7 +39,6 @@ class WikipediaSummary {
     this.title = '',
     this.extract = '',
     this.url = '',
-    this.thumbnail = '',
     this.description = '',
   });
 
@@ -51,9 +50,6 @@ class WikipediaSummary {
 
   /// The article's address in a desktop browser.
   final String url;
-
-  /// Lead image, empty when the article has none.
-  final String thumbnail;
 
   /// Wikipedia's one-line description of the subject ("English pop rock
   /// band", "Calendar year"), empty when the article declares none.
@@ -185,7 +181,7 @@ class WikipediaService {
         }
       }
     }
-    _logos[clean] = url;
+    _rememberLogo(clean, url);
 
     return url;
   }
@@ -289,14 +285,11 @@ class WikipediaService {
       final desktop = urls['desktop'];
       if (desktop is Map) url = '${desktop['page'] ?? ''}'.trim();
     }
-    final thumbnail = body['thumbnail'];
-    final image = thumbnail is Map ? '${thumbnail['source'] ?? ''}'.trim() : '';
 
     return WikipediaSummary(
       title: '${body['title'] ?? ''}'.trim(),
       extract: extract,
       url: url,
-      thumbnail: image,
       description: '${body['description'] ?? ''}'.trim(),
     );
   }
@@ -330,5 +323,14 @@ class WikipediaService {
       _cache.remove(_cache.keys.first);
     }
     _cache[key] = summary;
+  }
+
+  /// Stores one logo address under the same cap as the summaries: a long
+  /// session would otherwise keep one entry per artist ever looked up.
+  void _rememberLogo(String key, String url) {
+    if (_logos.length >= _cacheCap && !_logos.containsKey(key)) {
+      _logos.remove(_logos.keys.first);
+    }
+    _logos[key] = url;
   }
 }

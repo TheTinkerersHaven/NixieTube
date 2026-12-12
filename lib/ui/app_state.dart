@@ -553,6 +553,9 @@ class AppState extends ChangeNotifier {
   /// Albums opened from a card's info menu, keyed by browse id.
   final Map<String, AlbumDetail> _albumInfoCache = {};
 
+  /// How many album pages [_albumInfoCache] keeps, oldest evicted first.
+  static const int _albumInfoCap = 32;
+
   /// Detail pages already loaded, by browse target. Stepping back into an
   /// opened artist or album shows it at once instead of refetching, and a
   /// page popping over another one keeps showing its own item.
@@ -1560,7 +1563,15 @@ class AppState extends ChangeNotifier {
     if (cached != null) return cached;
     try {
       final album = await _tube.album(id);
-      if (album != null) _albumInfoCache[id] = album;
+      if (album != null) {
+        // Bounded like the other caches: one entry per album ever opened
+        // is a slow leak in a long session.
+        if (_albumInfoCache.length >= _albumInfoCap &&
+            !_albumInfoCache.containsKey(id)) {
+          _albumInfoCache.remove(_albumInfoCache.keys.first);
+        }
+        _albumInfoCache[id] = album;
+      }
 
       return album;
     } on Object catch (_) {
@@ -2255,13 +2266,13 @@ class AppState extends ChangeNotifier {
   /// Merges the account's watch history counts into the play-count map the
   /// quick picks rank by. Best effort: a failed read leaves the map alone.
   Future<void> importHistoryCounts() async {
-    ({Map<String, int> counts, List<Track> tracks}) snap;
+    ({Map<String, int> counts, List<Track> tracks})? snap;
     try {
       snap = await _tube.historySnapshot();
     } on Object catch (_) {
       return;
     }
-    if (snap.counts.isEmpty) return;
+    if (snap == null || snap.counts.isEmpty) return;
     final merged = Map<String, int>.of(_playCounts);
     var changed = false;
     snap.counts.forEach((id, n) {
@@ -2339,6 +2350,9 @@ class AppState extends ChangeNotifier {
     var gridPending = 2;
     void gridSlotLanded() {
       if (--gridPending > 0) return;
+      // A superseded load must not finish the newer one's grid or seed
+      // Discover from its stale rows.
+      if (gen != _libraryGen) return;
       _quickPicksLoading = false;
       _safeNotify();
       // Discover seeds from the liked songs and the activity that just
@@ -2350,26 +2364,27 @@ class AppState extends ChangeNotifier {
       try {
         final rows = await api.playlists();
         if (gen != _libraryGen) return;
-        _playlists = rows;
-        // The liked entry is derived, not served: re-add it so whichever
-        // slot answers second cannot drop it.
-        _updateLikedPlaylistEntry();
-        // Covers pop in per chunk without parking the library behind the
-        // slowest artwork fetch.
-        unawaited(_enrichPlaylistArtwork());
+        // Null is a failed read: the rows on screen stay.
+        if (rows != null) {
+          _playlists = rows;
+          // The liked entry is derived, not served: re-add it so whichever
+          // slot answers second cannot drop it.
+          _updateLikedPlaylistEntry();
+          // Covers pop in per chunk without parking the library behind the
+          // slowest artwork fetch.
+          unawaited(_enrichPlaylistArtwork());
+        }
       } on Object catch (_) {}
       _safeNotify();
     }
 
     Future<void> activity() async {
       try {
-        final rows = _stampKnownRatings(
-          _stampTrackMeta(await api.recentActivity()),
-        );
-        if (gen == _libraryGen) {
-          _activity = mergeLocalRecents(rows, _localRecents);
-          _refreshRecentArtists();
-        }
+        final rows = await api.recentActivity();
+        if (rows == null || gen != _libraryGen) return;
+        final stamped = _stampKnownRatings(_stampTrackMeta(rows));
+        _activity = mergeLocalRecents(stamped, _localRecents);
+        _refreshRecentArtists();
       } on Object catch (_) {}
       gridSlotLanded();
       _safeNotify();
@@ -2377,13 +2392,14 @@ class AppState extends ChangeNotifier {
 
     Future<void> artists() async {
       try {
-        final rows = (await api.subscriptions()).toList();
-        if (gen != _libraryGen) return;
-        _artists = rows;
+        final rows = await api.subscriptions();
+        if (rows == null || gen != _libraryGen) return;
+        _artists = rows.toList();
         // These are the channels the account follows: without seeding the
         // subscribed set from them, every artist page offered "Subscribe"
         // to an artist already followed, and tapping it could only ever
-        // subscribe again — unfollowing took two taps.
+        // subscribe again — unfollowing took two taps. A failed read keeps
+        // the set it had, rather than offering Subscribe to everyone.
         _subscribed
           ..clear()
           ..addAll(rows.map((a) => a.browseId));
@@ -2393,20 +2409,21 @@ class AppState extends ChangeNotifier {
 
     Future<void> liked() async {
       try {
-        final rows = _stampKnownRatings(
-          _stampTrackMeta(await api.likedVideos(max: _likedHead)),
-        );
+        final fetched = await api.likedVideos(max: _likedHead);
         if (gen != _libraryGen) {
           gridSlotLanded();
 
           return;
         }
-        // An empty answer is also what a failed or throttled request
-        // returns, so it must not wipe a list already on screen: the
-        // playlist's own count says whether the account really has none.
-        final failed = rows.isEmpty && _liked.isNotEmpty && api.likedCount != 0;
-        if (!failed) {
-          _liked = rows;
+        // Null is a failed read, and an empty answer is also what a
+        // throttled shelf renders: neither may wipe the list on screen.
+        // The playlist's own count says whether the account really has
+        // none.
+        final lost =
+            fetched == null ||
+            (fetched.isEmpty && _liked.isNotEmpty && api.likedCount != 0);
+        if (!lost) {
+          _liked = _stampKnownRatings(_stampTrackMeta(fetched));
           // The playlist's own count, which can exceed the rows the shelf
           // renders.
           _likedCount = api.likedCount;
@@ -2423,9 +2440,12 @@ class AppState extends ChangeNotifier {
     try {
       await Future.wait([playlists(), activity(), artists(), liked()]);
     } finally {
-      _libraryLoading = false;
-      _quickPicksLoading = false;
-      _safeNotify();
+      // A superseded load must not clear the newer one's spinner.
+      if (gen == _libraryGen) {
+        _libraryLoading = false;
+        _quickPicksLoading = false;
+        _safeNotify();
+      }
     }
     // Cached enrichment already painted above; the refresh heals
     // whatever the cache missed, chunk by chunk.
@@ -2437,7 +2457,7 @@ class AppState extends ChangeNotifier {
         // Same fence as the four slots: this walk is the slowest call in
         // the method, so signing out while it pages through must not
         // republish the previous account's hearts and "Liked songs".
-        if (gen != _libraryGen) return;
+        if (gen != _libraryGen || full == null) return;
         if (full.length > _liked.length) {
           // The grid and the liked card read the head of this list, which
           // the first request already served: repaint only when it moved,
@@ -2920,7 +2940,9 @@ class AppState extends ChangeNotifier {
     if (offer == null || key == null || offer.lines.isEmpty) return;
     _lyricsPinned = source;
     _publishLyrics(offer.lines, source);
-    _cacheLyrics(key, offer.lines, source);
+    // Deliberately not cached: the pin is for this song, and writing it over
+    // the chain's winner would make the next visit show the pin as if it
+    // were automatic, leaving "Automatic" with nothing to restore.
   }
 
   /// Goes back to the chain's own choice for this song.
@@ -3000,11 +3022,10 @@ class AppState extends ChangeNotifier {
     String? url, {
     bool fromSource = false,
   }) async {
-    if (url == null || url.isEmpty) {
-      _safeNotify();
-
-      return null;
-    }
+    // Nothing to compute and nothing changed: notifying here marked the
+    // provider dirty during a build (the album page asks from
+    // didChangeDependencies), which the framework refuses.
+    if (url == null || url.isEmpty) return null;
     final cached = _paletteCache[url];
     if (cached != null) return cached;
     try {
@@ -3143,35 +3164,6 @@ class AppState extends ChangeNotifier {
       _loginBusy = false;
       _safeNotify();
     }
-  }
-
-  /// Signs out everywhere: the session, the account display and the
-  /// library rows.
-  void logout() {
-    _tube.auth = const AuthSession.anonymous();
-    _tube.authProvider = null;
-    _streamResolver.auth = const AuthSession.anonymous();
-    _account = null;
-    _accountAvatar = null;
-    _clearLibraryLists();
-    // Local recents survive sign-out on purpose: they are device-local
-    // play history, and the next login's server merge dedups them
-    // against fresh history. Clearing them here is what used to wipe
-    // just-played songs back to stale server rows on every re-login.
-    config.remove('cookie');
-    config.remove('sapisidHash');
-    config.remove('sessionToken');
-    // The removals queue behind the secret store's writes: a quit right
-    // after signing out would otherwise leave the cookie on the keyring.
-    unawaited(config.flushCredentials());
-    // And the in-app browser's jar: the sign-in page reads it, so it would
-    // otherwise hand this account straight back to the next attempt.
-    unawaited(clearSystemCookies());
-    final current = _player.state.current;
-    if (current != null) {
-      _player.updateTrackRating(current.videoId, RatingStatus.unknown);
-    }
-    _safeNotify();
   }
 
   /// Signs out of the InnerTube browser-cookie session: it is the one
@@ -3428,15 +3420,20 @@ class AppState extends ChangeNotifier {
   /// item is neither a playable album nor a playlist.
   Future<List<Track>?> _loadBrowsableTracks(BrowseItem item) async {
     final id = item.browseId.trim();
-    if (id.startsWith('MPRE')) {
-      final album = await _tube.album(id);
+    try {
+      if (id.startsWith('MPRE')) {
+        final album = await _tube.album(id);
 
-      return album?.tracks;
-    }
-    if (item.isPlaylist) {
-      final playlist = await _tube.playlist(id, params: item.browseParams);
+        return album?.tracks;
+      }
+      if (item.isPlaylist) {
+        final playlist = await _tube.playlist(id, params: item.browseParams);
 
-      return playlist?.tracks;
+        return playlist?.tracks;
+      }
+    } on Object catch (_) {
+      // A failed fetch is a failed load, not an unhandled error: the
+      // callers already report "Couldn't load this list" on null.
     }
 
     return null;
@@ -3469,24 +3466,30 @@ class AppState extends ChangeNotifier {
     final fixed = await fixReleaseCredits(songTracks);
     if (gen != _homeGen) return;
     final byId = {for (final t in fixed) t.videoId: t};
-    home = home.copyWith(
-      shelves: [
-        for (final shelf in home.shelves)
-          Shelf(shelf.title, [
+    // Rebuilt with each shelf's continuation: a heal that dropped it would
+    // remove every Load more button on the feed.
+    final shelves = [
+      for (final shelf in home.shelves)
+        Shelf(
+          shelf.title,
+          [
             for (final item in shelf.items)
               if (item is SongItem)
                 SongItem(byId[item.track.videoId] ?? item.track)
               else
                 item,
-          ]),
-      ],
-    );
-    final after = home.shelves
+          ],
+          continuation: shelf.continuation,
+        ),
+    ];
+    final after = shelves
         .expand((s) => s.items)
         .whereType<SongItem>()
         .map((i) => '${i.track.videoId}=${i.track.artistNames()}')
         .join('\n');
-    if (after != before) notifyListeners();
+    if (after == before) return;
+    home = home.copyWith(shelves: shelves);
+    _safeNotify();
   }
 
   /// The watch-next radio playlist for [track]: its own when it carries
@@ -4094,6 +4097,7 @@ class AppState extends ChangeNotifier {
   /// Each resolved chunk refreshes the visible lists immediately instead
   /// of parking behind the slowest fetch.
   Future<void> _enrichPlaylistArtwork() async {
+    final gen = _libraryGen;
     final targets = _playlists.where((p) => p.id != '__liked').toList();
     if (targets.isEmpty) return;
     for (var i = 0; i < targets.length; i += _playlistArtworkBatchSize) {
@@ -4144,6 +4148,9 @@ class AppState extends ChangeNotifier {
         }),
       );
       final byId = {for (final p in resolved) p.id: p};
+      // The library may have reloaded (or signed out) while the artwork was
+      // on the wire: a stale run must not stamp it over the newer rows.
+      if (gen != _libraryGen) return;
       var changed = false;
       _playlists = _playlists.map((p) {
         final r = byId[p.id];
@@ -4155,7 +4162,7 @@ class AppState extends ChangeNotifier {
 
         return p;
       }).toList();
-      if (changed) notifyListeners();
+      if (changed) _safeNotify();
     }
   }
 
@@ -4353,9 +4360,14 @@ class AppState extends ChangeNotifier {
 
   /// Removes [videoId] from the liked list and an open liked-songs view.
   void _unlikeTrack(String videoId) {
+    final before = _liked.length;
     _liked = _liked.where((t) => t.videoId != videoId).toList();
-    final count = _likedCount;
-    _likedCount = count == null ? null : (count - 1).clamp(0, _intCeiling);
+    // Only a like that was actually in the list comes off the count:
+    // disliking a song that was never liked must not shrink it.
+    if (_liked.length != before) {
+      final count = _likedCount;
+      _likedCount = count == null ? null : (count - 1).clamp(0, _intCeiling);
+    }
     _refreshLikedPage(videoId);
   }
 
@@ -4655,6 +4667,9 @@ class AppState extends ChangeNotifier {
     final gen = ++_lyricsGen;
     final cached = _lyricsCache[key];
     if (cached != null) {
+      // The cache holds the chain's own winner: restoring it keeps
+      // "Automatic" able to put the choice back after a pin.
+      _lyricsAutoSource = cached.source;
       _publishLyrics(cached.lines, cached.source);
 
       return;
@@ -5091,6 +5106,21 @@ class AppState extends ChangeNotifier {
     _recentArtists = [];
     _subscribed.clear();
     _artists = [];
+    // The liked list's own cover and count are account-shaped too: kept,
+    // they would label the next account's card with this one's numbers.
+    _likedCount = null;
+    _likedCover = null;
+    // Pages cached from the old account must not answer for the new one:
+    // `_ensureDetail` would serve a browse id it already holds without
+    // refetching. The page the nav stack is showing is kept, so signing
+    // out does not leave it blank; every page under it is dropped.
+    final open = _detailKey(detailItem);
+    _details.removeWhere((key, _) => key != open);
+    _detailGens.clear();
+    _detailLoading.clear();
+    _albumInfoCache.clear();
+    _artistPageCache.clear();
+    _ownChannelIdLoaded = false;
     // The home feed is account-shaped too (listen again, mixes, quick
     // picks). It was left on screen for the rest of the session, and a
     // discover load still in flight could republish its rail.

@@ -256,9 +256,7 @@ AlbumRef? _preferredAlbum(Track current, Track incoming) {
       artists.any((artist) => canonical(artist.name) == canonical(cur.name));
 
   AlbumRef? merged;
-  if (currentIsUnlinkedArtist && inc == null) {
-    merged = null;
-  } else if (inc == null) {
+  if (inc == null) {
     merged = cur;
   } else if (cur == null) {
     merged = inc;

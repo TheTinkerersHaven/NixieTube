@@ -104,6 +104,21 @@ img.Image _solid(int w, int h, int r, int g, int b) {
   return image;
 }
 
+/// The decoded cover for [url]: the store serves bytes, and these tests
+/// read pixels, so the decode happens here instead of in the store.
+Future<img.Image?> decodeCover(ArtworkStore store, String url) async {
+  final bytes = await store.coverBytes(url);
+
+  return bytes == null ? null : img.decodeImage(bytes);
+}
+
+/// The decoded banner for [url], same split as [decodeCover].
+Future<img.Image?> decodeSource(ArtworkStore store, String url) async {
+  final bytes = await store.sourceBytes(url);
+
+  return bytes == null ? null : img.decodeImage(bytes);
+}
+
 void main() {
   group('decode keeps frames whole', () {
     test('non-square frames are never center-cropped', () async {
@@ -127,7 +142,7 @@ void main() {
           ),
         ),
       );
-      final image = await store.image(url);
+      final image = await decodeCover(store, url);
       if (image == null) fail('store.image returned null');
       expect(image.width, _wideFrameWidthPx);
       expect(image.height, 100);
@@ -151,7 +166,7 @@ void main() {
           ),
         ),
       );
-      final image = await store.image(url);
+      final image = await decodeCover(store, url);
       if (image == null) fail('store.image returned null');
       expect(image.width, 100);
       expect(image.height, 100);
@@ -324,11 +339,12 @@ void main() {
       // The HTML error page is rejected even though it is long enough
       // to pass the completeness check (non-JPEG always passes it).
       expect(
-        await store.image('http://127.0.0.1:${server.port}/missing.jpg'),
+        await decodeCover(store, 'http://127.0.0.1:${server.port}/missing.jpg'),
         isNull,
       );
       // Real images (even non-JPEG content types) still decode.
-      final image = await store.image(
+      final image = await decodeCover(
+        store,
         'http://127.0.0.1:${server.port}/good.png',
       );
       expect(image, isNotNull);
@@ -354,12 +370,12 @@ void main() {
       const url = 'https://artwork.invalid/cover.jpg';
       final hex = _shaForTest(url);
       await File('${dir.path}/$hex.img4').writeAsBytes(jpeg);
-      final image = await store.image(url);
+      final image = await decodeCover(store, url);
       if (image == null) fail('store.image returned null');
       expect(image.width, _wideFrameWidthPx);
       expect(image.height, 100);
       // Second call is served from memory.
-      final again = await store.image(url);
+      final again = await decodeCover(store, url);
       expect(again?.width, _wideFrameWidthPx);
       // Stable tile render on demand (full frame, new generation).
       final file = await store.file(url);
@@ -401,7 +417,7 @@ void main() {
       const url = 'https://artwork.invalid/framed.jpg';
       final hex = _shaForTest(url);
       await File('${dir.path}/$hex.img4').writeAsBytes(img.encodePng(framed));
-      final image = await store.image(url);
+      final image = await decodeCover(store, url);
       if (image == null) fail('store.image returned null');
       expect(image.width, _framedSidePx);
       expect(image.height, _framedSidePx);
@@ -412,14 +428,8 @@ void main() {
       if (rendered == null) fail('rendered tile did not decode');
       expect(rendered.width, _framedSidePx);
       expect(rendered.height, _framedSidePx);
-      expect(
-        rendered.getPixel(0, 0).r.toInt(),
-        lessThan(_framedBlackRedMax),
-      );
-      expect(
-        rendered.getPixel(60, 60).r.toInt(),
-        greaterThan(_framedRedMin),
-      );
+      expect(rendered.getPixel(0, 0).r.toInt(), lessThan(_framedBlackRedMax));
+      expect(rendered.getPixel(60, 60).r.toInt(), greaterThan(_framedRedMin));
     });
 
     test('worker pool serves more decodes than its size', () async {
@@ -445,7 +455,9 @@ void main() {
         final hex = _shaForTest(urls[i]);
         await File('${dir.path}/$hex.img4').writeAsBytes(img.encodePng(raw));
       }
-      final squares = await Future.wait([for (final u in urls) store.image(u)]);
+      final squares = await Future.wait([
+        for (final u in urls) decodeCover(store, u),
+      ]);
       for (var i = 0; i < squares.length; i++) {
         expect(squares[i], isNotNull, reason: 'square decode $i');
         expect(squares[i]?.width, _poolBasePx + i);
@@ -539,17 +551,17 @@ void main() {
       // counting as a failure, and a url is benched only after five
       // such failures: a flaky backend is given every chance.
       for (var i = 0; i < _failuresBeforeBenching; i++) {
-        expect(await store.image(url), isNull);
+        expect(await decodeCover(store, url), isNull);
       }
       final afterSkips = requests;
       expect(afterSkips, _requestsBeforeBenching);
       // Still skipped: no further requests.
-      expect(await store.image(url), isNull);
+      expect(await decodeCover(store, url), isNull);
       expect(requests, afterSkips);
       // Clearing resets the skips, so the (now healthy) url retries.
       serveGood = true;
       store.clearCache();
-      final image = await store.image(url);
+      final image = await decodeCover(store, url);
       expect(image, isNotNull);
       expect(requests, greaterThan(afterSkips));
     });
@@ -700,7 +712,7 @@ void main() {
       addTearDown(store.close);
       final url = 'http://127.0.0.1:${server.port}/a.jpg';
       final hex = _shaForTest(url);
-      expect(await store.image(url), isNotNull);
+      expect(await decodeCover(store, url), isNotNull);
       expect(File('${dir.path}/$hex.jpg').existsSync(), isTrue);
       expect(File('${dir.path}/$hex.img4').existsSync(), isFalse);
       // The stable tile path resolves the format suffix now, too
@@ -725,11 +737,11 @@ void main() {
       addTearDown(store.close);
       final url = 'http://127.0.0.1:${server.port}/a.png';
       final hex = _shaForTest(url);
-      expect(await store.image(url), isNotNull);
+      expect(await decodeCover(store, url), isNotNull);
       expect(File('${dir.path}/$hex.png').existsSync(), isTrue);
       expect(File('${dir.path}/$hex.img4').existsSync(), isFalse);
       // Re-reading works through the new name.
-      expect((await store.image(url))?.width, _pngTilePx);
+      expect((await decodeCover(store, url))?.width, _pngTilePx);
     });
 
     test('a stored source file reports its format too', () async {
@@ -749,7 +761,7 @@ void main() {
       addTearDown(store.close);
       final url = 'http://127.0.0.1:${server.port}/s.jpg';
       final hex = _shaForTest(url);
-      expect(await store.source(url), isNotNull);
+      expect(await decodeSource(store, url), isNotNull);
       expect(File('${dir.path}/$hex.source.jpg').existsSync(), isTrue);
       expect(File('${dir.path}/$hex.source4.img').existsSync(), isFalse);
     });
@@ -776,7 +788,7 @@ void main() {
         // Seed an integrity failure: a JPEG signature without its EOI
         // marker, as a previous-generation cache hit that never finished.
         await File('${dir.path}/$hex.img4').writeAsBytes([0xFF, 0xD8, 0xFF]);
-        expect(await store.image(url), isNotNull);
+        expect(await decodeCover(store, url), isNotNull);
         // The fresh bytes land under the format's own name, and the
         // unreadable legacy file is gone: one URL, one file.
         expect(File('${dir.path}/$hex.jpg').existsSync(), isTrue);

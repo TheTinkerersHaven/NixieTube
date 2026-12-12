@@ -24,8 +24,10 @@ import 'package:skeletonizer/skeletonizer.dart';
 double _horizontalGutter(bool compact) => compact ? screenPadding : gutter;
 
 /// Width of the page's right-hand column: the bio card fills it, and the
-/// hero's action group takes the same width so the two line up.
-const double _aboutColumnWidth = 360.0;
+/// hero's action group takes the same width so the two line up. Wide enough
+/// for the Subscribe segment to carry its subscriber count beside the
+/// action without clipping.
+const double _aboutColumnWidth = 440.0;
 
 /// Artist detail view: banner, actions, top songs, rails and bio.
 /// Phones keep the collapsing banner hero and get the compact content
@@ -562,13 +564,11 @@ class _HeroIdentityRow extends StatelessWidget {
         // The artist's wordmark when TheAudioDB has a cut-out one for them,
         // and the name in its place when it does not.
         ArtistWordmark(name: artist.name, compact: compact),
-        // Phones keep the count under the name, above the panel's button
-        // group. A wide hero folds it into the Subscribe segment instead
-        // (see [ArtistActionGroup.subscriberCount]) so the wordmark's
-        // baseline can meet the buttons' — unless there is no Subscribe
-        // segment to carry it (signed out), in which case the name keeps it
-        // rather than dropping the count.
-        if ((compact || !signedIn) && artist.subscribers.isNotEmpty) ...[
+        // The count rides inside the Subscribe segment, on phones (the
+        // panel's group) as on a wide hero, so the wordmark's baseline can
+        // meet the buttons'. Only a signed-out group has no segment to
+        // carry it, and there the name keeps it rather than dropping it.
+        if (!signedIn && artist.subscribers.isNotEmpty) ...[
           const SizedBox(height: spaceXs),
           Text(
             artist.subscribers,

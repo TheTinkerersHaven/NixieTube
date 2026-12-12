@@ -835,10 +835,15 @@ class InnerTube {
   /// The count the playlist's header reports ([likedCount]) counts every
   /// entry of the playlist, while its shelf renders only the ones it
   /// can show, so the two differ — as they do in YouTube Music itself.
-  Future<List<Track>> likedVideos({int max = 2000}) async {
+  ///
+  /// Null when the playlist could not be read (a transport failure or an
+  /// error answer): the caller keeps what it had instead of showing an
+  /// empty liked list.
+  Future<List<Track>?> likedVideos({int max = 2000}) async {
     if (auth == const AuthSession.anonymous()) return const [];
     try {
       final rows = await _likedRows(limit: max);
+      if (rows == null) return null;
       final seen = <String>{};
       final dated = <({Track track, int likedAt, int order})>[];
       final undated = <Track>[];
@@ -862,7 +867,7 @@ class InnerTube {
 
       return out.length <= max ? out : out.sublist(0, max);
     } on Object catch (_) {
-      return const [];
+      return null;
     }
   }
 
@@ -872,14 +877,17 @@ class InnerTube {
   /// plus the special rows YouTube mixes in (liked music, radio
   /// mixes, the episode queue). Only real playlists are returned, with
   /// their `PL…` id so edits and opens address the same playlist.
-  Future<List<AccountPlaylist>> libraryPlaylists() async {
+  ///
+  /// Null when the page could not be read: an empty library and a failed
+  /// one must not look the same to the caller.
+  Future<List<AccountPlaylist>?> libraryPlaylists() async {
     if (auth == const AuthSession.anonymous()) return const [];
     try {
       final res = await post(
         'browse',
         _bodyWith({'browseId': 'FEmusic_liked_playlists'}),
       );
-      if (_isErrorResponse(res)) return const [];
+      if (_isErrorResponse(res)) return null;
       final out = <AccountPlaylist>[];
       for (final node in findAll(res, 'musicTwoRowItemRenderer')) {
         final pl = _parseLibraryPlaylistNode(node);
@@ -888,20 +896,20 @@ class InnerTube {
 
       return out;
     } on Object catch (_) {
-      return const [];
+      return null;
     }
   }
 
   /// Followed artists (channels the account subscribes to) from the
-  /// library's artist corpus.
-  Future<List<BrowseItem>> libraryArtists({int max = 50}) async {
+  /// library's artist corpus; null when it could not be read.
+  Future<List<BrowseItem>?> libraryArtists({int max = 50}) async {
     if (auth == const AuthSession.anonymous()) return const [];
     try {
       final res = await post(
         'browse',
         _bodyWith({'browseId': 'FEmusic_library_corpus_artists'}),
       );
-      if (_isErrorResponse(res)) return const [];
+      if (_isErrorResponse(res)) return null;
       final out = <BrowseItem>[];
       for (final li in findAll(res, 'musicResponsiveListItemRenderer')) {
         final item = parseBrowseItem(li);
@@ -912,7 +920,7 @@ class InnerTube {
 
       return out;
     } on Object catch (_) {
-      return const [];
+      return null;
     }
   }
 
@@ -1240,7 +1248,10 @@ class InnerTube {
   /// the local play-count map does. Empty when signed out or on any
   /// failure — callers keep existing counts then. One page only
   /// (a few hundred entries); no continuation chasing.
-  Future<({Map<String, int> counts, List<Track> tracks})> historySnapshot({
+  /// The watch history's per-section counts and its tracks, or null when the
+  /// history could not be read (a failed read must not look like an empty
+  /// one).
+  Future<({Map<String, int> counts, List<Track> tracks})?> historySnapshot({
     int maxItems = 500,
   }) async {
     if (auth == const AuthSession.anonymous()) {
@@ -1251,16 +1262,11 @@ class InnerTube {
         'browse',
         _bodyWith({'browseId': 'FEmusic_history'}),
       );
-      if (_isErrorResponse(res)) {
-        return (counts: <String, int>{}, tracks: <Track>[]);
-      }
+      if (_isErrorResponse(res)) return null;
 
-      return (
-        counts: parseHistoryCounts(res, maxItems: maxItems),
-        tracks: parseHistoryTracks(res, maxItems: maxItems),
-      );
+      return parseHistory(res, maxItems: maxItems);
     } on Object catch (_) {
-      return (counts: <String, int>{}, tracks: <Track>[]);
+      return null;
     }
   }
 
@@ -1275,10 +1281,7 @@ class InnerTube {
     } on Object catch (_) {
       res = null;
     }
-    final panels = res == null
-        ? const <Track>[]
-        : panelsOf(res).where((p) => p.videoId == track.videoId).toList();
-    final panel = panels.isEmpty ? null : panels.first;
+    final panel = res == null ? null : panelFor(res, track.videoId);
 
     if (result.rating == RatingStatus.unknown) {
       final fetched = _fetchedRating(res, panel);
@@ -2085,6 +2088,9 @@ class InnerTube {
       } on Object catch (e) {
         if (!_isRetryableCoverError(e)) return null;
         if (attempt >= delays.length) return null;
+        // Checked before the wait too: an error caught after close() would
+        // otherwise start a fresh timer that nobody cancels.
+        if (gen != _coverRetryGen) return null;
         await _coverRetryDelay(delays[attempt]);
         if (gen != _coverRetryGen) return null;
       }
@@ -2870,19 +2876,22 @@ class InnerTube {
   }
 
   /// Pages the liked-music playlist, pairing every row with the like
-  /// timestamp it carries (null when the row exposes none).
-  Future<List<({Track track, int? likedAt})>> _likedRows({
+  /// timestamp it carries (null when the row exposes none). Null when the
+  /// first page could not be read.
+  Future<List<({Track track, int? likedAt})>?> _likedRows({
     int limit = 2000,
   }) async {
     final out = <({Track track, int? likedAt})>[];
     final page = await post('browse', _bodyWith({'browseId': 'VLLM'}));
-    if (_isErrorResponse(page)) return out;
+    if (_isErrorResponse(page)) return null;
     // The count the playlist's header reports: every entry of the
     // playlist, not only the ones its shelf renders.
     _likedCount = _playlistSongCount(page);
     // The playlist in its "Newest first" order: the server sorts, so
     // even the first page is the newest songs.
     final newestFirst = _sortContinuation(page, 'VLLM_NEWEST_ADDED');
+    Future<List<int>> readPage() =>
+        _shelfRows(out, () async => page, limit: limit);
     List<int> sizes;
     if (newestFirst != null) {
       sizes = await _shelfRows(
@@ -2897,10 +2906,10 @@ class InnerTube {
         _log.d(
           '[liked] the newest-first reload gave no rows, reading the page',
         );
-        sizes = await _shelfRows(out, () async => page, limit: limit);
+        sizes = await readPage();
       }
     } else {
-      sizes = await _shelfRows(out, () async => page, limit: limit);
+      sizes = await readPage();
     }
     // The shelf renders the entries it can show while the header
     // counts all of them, so the two differ by design. A wider gap

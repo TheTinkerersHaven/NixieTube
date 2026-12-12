@@ -344,6 +344,11 @@ class JustAudioPlayerEngine implements PlayerEngine {
     _listeners.add(listener);
   }
 
+  @override
+  void removeListener(PlayerEngineListener listener) {
+    _listeners.remove(listener);
+  }
+
   /// Reports a move *forward* in the playlist: the queued entry took over
   /// because the track in front of it ended. The shift back to index 0
   /// that a promote causes, and the reset a new window causes, are both

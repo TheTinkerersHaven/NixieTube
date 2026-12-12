@@ -379,6 +379,20 @@ void main() {
       expect(lines.single.singerName, isNull);
     });
 
+    test('an escaped ampersand in an agent name is decoded', () {
+      final lines = parseTtml(
+        '<tt xmlns:ttm="http://www.w3.org/ns/ttml#metadata"><head><metadata>'
+        '<ttm:agent xml:id="v1" type="person">'
+        '<ttm:name type="full">Derek &amp; The Dominos</ttm:name>'
+        '</ttm:agent></metadata></head><body><div>'
+        '<p begin="1.000" ttm:agent="v1">'
+        '<span begin="1.000">Layla</span></p></div></body></tt>',
+      );
+      // The name is XML text: the entity is an ampersand, not five
+      // characters to show.
+      expect(lines.single.singerName, 'Derek & The Dominos');
+    });
+
     test('LyricsPlus rows carry their singer and its agent name', () {
       final lines = parseLyricsPlusJson(
         jsonDecode(

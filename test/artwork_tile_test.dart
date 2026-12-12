@@ -111,6 +111,9 @@ class _FakeEngine implements PlayerEngine {
   Future<void> release() async {}
   @override
   void addListener(PlayerEngineListener listener) {}
+
+  @override
+  void removeListener(PlayerEngineListener listener) {}
 }
 
 /// ArtworkStore double recording every crop-file resolution and
@@ -140,13 +143,6 @@ class _PaletteStore extends ArtworkStore {
 
   final Map<String, img.Image> images;
   final requested = <String>[];
-
-  @override
-  Future<img.Image?> image(String url) {
-    requested.add(url);
-
-    return Future.value(images[url]);
-  }
 
   /// The palette path now asks the store for bands rather than for a
   /// decoded frame, so the double answers that too.

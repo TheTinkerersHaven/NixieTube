@@ -159,11 +159,16 @@ void main() {
     );
     env.state.notifyListeners();
     await tester.pump();
-    env.state.logout();
+    env.state.logoutCookie();
     expect(env.state.tube.auth.cookie, isNull);
     expect(env.state.account, isNull);
     expect(env.state.config.get('cookie'), isEmpty);
     env.state.player.dispose();
+    await tester.pump();
+    // Signing out starts the anonymous feed reload; its request never
+    // answers here, so let the 60 s timeout retire the timer the pending-
+    // timer check would otherwise trip on.
+    await tester.pump(const Duration(seconds: 61));
     await tester.pump();
   });
 

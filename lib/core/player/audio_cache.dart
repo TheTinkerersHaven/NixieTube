@@ -50,11 +50,14 @@ class CacheCapture {
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
-    _cache._capturing.remove(_part.path);
     try {
       await _sink.flush();
       await _sink.close();
     } on Object catch (_) {}
+    // Released only now, after the sink is shut: a download for the same
+    // track starting in between would otherwise open the same `.part`
+    // while this sink is still flushing into it.
+    _cache._capturing.remove(_part.path);
     final total = _total;
     try {
       final length = await _part.length();
@@ -70,12 +73,14 @@ class CacheCapture {
 /// Downloads and serves the audio of tracks that have already been played
 /// or are about to be.
 class AudioCache {
-  /// Creates the cache around `resolveUrl`, with `isEnabled`, `dirPath` and
-  /// `maxBytes` overridable for tests and for a host that keeps its own files.
+  /// Creates the cache around `resolveUrl`, with `isEnabled`, `dirPath`,
+  /// `downloadsDirPath` and `maxBytes` overridable for tests and for a host
+  /// that keeps its own files.
   AudioCache({
     required this.resolveUrl,
     this.isEnabled,
     this.dirPath,
+    this.downloadsDirPath,
     this.maxBytes,
   });
 
@@ -97,6 +102,11 @@ class AudioCache {
 
   /// Where the files live. Defaults to `audio` under the app cache dir.
   final String? dirPath;
+
+  /// Where explicit downloads live: the persistent root, which no cache
+  /// cleaner or size trim touches. Defaults to [dirPath], so a host with one
+  /// directory (the tests) keeps behaving as before.
+  final String? downloadsDirPath;
 
   /// Bumps whenever a download starts, advances, finishes or is dropped, so
   /// the interface can follow what is happening without polling the disk.
@@ -175,64 +185,64 @@ class AudioCache {
   bool isCached(String videoId) {
     if (!enabled || videoId.isEmpty) return false;
     try {
-      return File(_pathOf(videoId)).existsSync();
+      return File(_downloadPathOf(videoId)).existsSync() ||
+          File(_pathOf(videoId)).existsSync();
     } on Object catch (_) {
       return false;
     }
   }
 
-  /// Drops the cached copy of [videoId], if there is one.
+  /// Drops the stored copy of [videoId], downloaded or cached.
   void removeDownload(String videoId) {
     if (videoId.isEmpty) return;
-    try {
-      final file = File(_pathOf(videoId));
-      if (file.existsSync()) file.deleteSync();
-      final part = File('${_pathOf(videoId)}$_partial');
-      if (part.existsSync()) part.deleteSync();
-      _written.remove(part.path);
-    } on Object catch (error) {
-      _log.d('remove $videoId failed: $error');
+    for (final path in [_downloadPathOf(videoId), _pathOf(videoId)]) {
+      try {
+        final file = File(path);
+        if (file.existsSync()) file.deleteSync();
+        final part = File('$path$_partial');
+        if (part.existsSync()) part.deleteSync();
+        _written.remove(part.path);
+      } on Object catch (error) {
+        _log.d('remove $videoId failed: $error');
+      }
     }
     revision.value++;
   }
 
-  /// What the cache holds: whole tracks and the bytes they take on disk.
+  /// What the cache holds: whole tracks and the bytes they take on disk,
+  /// downloaded ones included.
   ({int count, int bytes}) usage() {
-    final dir = Directory(_dirPath());
-    if (!dir.existsSync()) return (count: 0, bytes: 0);
     var count = 0;
     var bytes = 0;
-    try {
-      for (final entity in dir.listSync(followLinks: false)) {
-        if (entity is! File) continue;
-        final name = entity.uri.pathSegments.last;
-        if (!name.endsWith(_extension)) continue;
-        final stat = entity.statSync();
-        if (stat.size <= 0) continue;
-        count++;
-        bytes += stat.size;
+    final seen = <String>{};
+    for (final path in [_dirPath(), _downloadsDirPath()]) {
+      if (!seen.add(path)) continue;
+      final dir = Directory(path);
+      if (!dir.existsSync()) continue;
+      try {
+        for (final entity in dir.listSync(followLinks: false)) {
+          if (entity is! File) continue;
+          final name = entity.uri.pathSegments.last;
+          if (!name.endsWith(_extension)) continue;
+          final stat = entity.statSync();
+          if (stat.size <= 0) continue;
+          count++;
+          bytes += stat.size;
+        }
+      } on Object catch (error) {
+        _log.d('usage failed: $error');
       }
-    } on Object catch (error) {
-      _log.d('usage failed: $error');
     }
 
     return (count: count, bytes: bytes);
   }
 
-  /// Drops every cached track.
+  /// Drops every stored track, downloaded or cached.
   Future<void> clear() async {
-    final dir = Directory(_dirPath());
-    if (!dir.existsSync()) return;
-    try {
-      await for (final entity in dir.list(followLinks: false)) {
-        if (entity is File) {
-          try {
-            await entity.delete();
-          } on Object catch (_) {}
-        }
-      }
-    } on Object catch (error) {
-      _log.d('clear failed: $error');
+    final seen = <String>{};
+    for (final path in [_dirPath(), _downloadsDirPath()]) {
+      if (!seen.add(path)) continue;
+      await _clearDir(Directory(path));
     }
     _written.clear();
     revision.value++;
@@ -295,7 +305,10 @@ class AudioCache {
   CacheCapture? beginCapture(String videoId, int startOffset, {int? total}) {
     if (!enabled || videoId.isEmpty) return null;
     if (_downloading.contains(videoId)) return null;
-    if (File(_pathOf(videoId)).existsSync()) return null;
+    if (File(_pathOf(videoId)).existsSync() ||
+        File(_downloadPathOf(videoId)).existsSync()) {
+      return null;
+    }
     try {
       final dir = _directory();
       final part = File('${dir.path}/$videoId$_extension$_partial');
@@ -340,12 +353,16 @@ class AudioCache {
     return done.whenComplete(() => _active.remove(videoId));
   }
 
-  /// The complete cached file for [videoId], or null when there is none.
-  /// Touches the file so a replay keeps it out of the eviction order.
+  /// The complete stored file for [videoId], or null when there is none:
+  /// the durable download first, then the cache entry (touched so a replay
+  /// keeps it out of the eviction order).
   File? completeFile(String videoId) {
     if (!enabled || videoId.isEmpty) return null;
-    final file = File(_pathOf(videoId));
     try {
+      final downloaded = File(_downloadPathOf(videoId));
+      // Never evicted, so it needs no touch.
+      if (downloaded.existsSync()) return downloaded;
+      final file = File(_pathOf(videoId));
       if (!file.existsSync()) return null;
       file.setLastModifiedSync(DateTime.now());
 
@@ -415,25 +432,47 @@ class AudioCache {
         : base;
   }
 
+  Future<void> _clearDir(Directory dir) async {
+    if (!dir.existsSync()) return;
+    try {
+      await for (final entity in dir.list(followLinks: false)) {
+        if (entity is! File) continue;
+        // The same in-flight rule as [trim]: a capture or a download still
+        // writing must not have its file deleted from under it.
+        if (_capturing.contains(entity.path)) continue;
+        final name = entity.uri.pathSegments.last;
+        if (name.endsWith(_partial) &&
+            _downloading.contains(_trackOfPartial(name))) {
+          continue;
+        }
+        try {
+          await entity.delete();
+        } on Object catch (_) {}
+      }
+    } on Object catch (error) {
+      _log.d('clear failed: $error');
+    }
+  }
+
   String _pathOf(String videoId) => '${_dirPath()}/$videoId$_extension';
+
+  /// Where an explicit download lives: outside the cache, so neither the
+  /// size trim nor a cache cleaner can take it.
+  String _downloadPathOf(String videoId) =>
+      '${_downloadsDirPath()}/$videoId$_extension';
+
+  String _downloadsDirPath() => downloadsDirPath ?? _dirPath();
 
   Future<void> _download(String videoId) async {
     if (_downloading.contains(videoId)) return;
     _downloading.add(videoId);
-    final target = File(_pathOf(videoId));
+    final target = File(_downloadPathOf(videoId));
     final part = File('${target.path}$_partial');
-    // The capture and the download write the same `.part`: let the capture
-    // (bytes the play already pulled down) finish first.
-    if (_capturing.contains(part.path)) {
-      _downloading.remove(videoId);
-
-      return;
-    }
     _progress[videoId] = (received: 0, total: 0);
     revision.value++;
     IOSink? sink;
     try {
-      _directory();
+      _downloadsDirectory();
       sink = part.openWrite();
       final client = _downloadClient();
       final String? source = await resolveUrl(videoId);
@@ -556,6 +595,10 @@ class AudioCache {
   /// The directory, created on demand so a run that never caches leaves
   /// nothing behind.
   Directory _directory() => Directory(_dirPath())..createSync(recursive: true);
+
+  /// The durable downloads directory, created on demand.
+  Directory _downloadsDirectory() =>
+      Directory(_downloadsDirPath())..createSync(recursive: true);
 
   HttpClient _downloadClient() {
     final existing = _client;

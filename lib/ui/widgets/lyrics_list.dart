@@ -163,11 +163,7 @@ class _LyricsListState extends State<LyricsList> with TickerProviderStateMixin {
     List<LyricLine> lyrics,
     ColorScheme scheme,
   ) {
-    final keys = <String>[];
-    for (final line in lyrics) {
-      final key = _voiceKey(line);
-      if (key != null && !keys.contains(key)) keys.add(key);
-    }
+    final keys = _voiceKeys(lyrics);
     if (keys.length < 2) return const {};
     final palette = [scheme.primary, scheme.secondary, scheme.tertiary];
 
@@ -248,6 +244,12 @@ class _LyricsListState extends State<LyricsList> with TickerProviderStateMixin {
   /// before the highlight arrived. This clock fills the gap, and both the
   /// active line and its words are read from it.
   final ValueNotifier<int> _clock = ValueNotifier<int>(0);
+
+  /// Row heights measured for the off-screen follow, by row index, with the
+  /// measure they were taken at. A line change reuses them: re-shaping
+  /// every line above the target on each follow made a long song jank.
+  final Map<int, double> _estimatedRowHeights = {};
+  double _estimatedMeasure = -1;
 
   @override
   void initState() {
@@ -363,6 +365,7 @@ class _LyricsListState extends State<LyricsList> with TickerProviderStateMixin {
   void _layOutRows() {
     if (identical(_rowsOf, widget.lyrics)) return;
     _rowsOf = widget.lyrics;
+    _estimatedRowHeights.clear();
     final lyrics = widget.lyrics;
     final rows = <_LyricRow>[];
     for (var i = 0; i < lyrics.length; i++) {
@@ -492,6 +495,10 @@ class _LyricsListState extends State<LyricsList> with TickerProviderStateMixin {
       widget.large ? _largeColumnMeasure : _columnMeasure,
       available / (1 + swellScale),
     );
+    if (measure != _estimatedMeasure) {
+      _estimatedMeasure = measure;
+      _estimatedRowHeights.clear();
+    }
     final rowPadding = widget.large ? _largeRowPadding : _rowPadding;
     final labelStyle = type.labelSmall;
     final labelHeight =
@@ -503,38 +510,45 @@ class _LyricsListState extends State<LyricsList> with TickerProviderStateMixin {
     var offset = (widget.large ? _largeListTopPadding : _listTopPadding)
         .toDouble();
     for (var r = 0; r < index; r++) {
+      final cached = _estimatedRowHeights[r];
+      if (cached != null) {
+        offset += cached;
+
+        continue;
+      }
       final row = _rows[r];
+      double height;
       if (row is _InterludeRow) {
-        offset +=
+        height =
             2 * rowPadding +
             (widget.large
                 ? _InterludeLine._largeHeight
                 : _InterludeLine._height);
-
-        continue;
+      } else {
+        final lineIndex = (row as _LineRow).lineIndex;
+        final line = widget.lyrics[lineIndex];
+        var lines = 1;
+        if (measure > 0 && line.text.isNotEmpty) {
+          final painter = TextPainter(
+            text: TextSpan(text: line.text, style: layout),
+            textDirection: direction,
+          );
+          painter.layout(maxWidth: measure);
+          lines = max(1, painter.computeLineMetrics().length);
+          painter.dispose();
+        }
+        height = lines * lineHeight + 2 * rowPadding;
+        if (_singerLabelAt(widget.lyrics, lineIndex, voices) != null) {
+          height += labelHeight;
+        }
       }
-      final lineIndex = (row as _LineRow).lineIndex;
-      final line = widget.lyrics[lineIndex];
-      var lines = 1;
-      if (measure > 0 && line.text.isNotEmpty) {
-        final painter = TextPainter(
-          text: TextSpan(text: line.text, style: layout),
-          textDirection: direction,
-        );
-        painter.layout(maxWidth: measure);
-        lines = max(1, painter.computeLineMetrics().length);
-        painter.dispose();
-      }
-      offset += lines * lineHeight + 2 * rowPadding;
-      if (_singerLabelAt(widget.lyrics, lineIndex, voices) != null) {
-        offset += labelHeight;
-      }
+      _estimatedRowHeights[r] = height;
+      offset += height;
     }
 
     return offset;
   }
 
-  /// Re-anchors the clock on a fresh report and moves the highlight with it.
   /// Re-anchors the clock at [ms]. Only called from `didUpdateWidget`,
   /// whose build follows at once, so the highlight index is set directly.
   void _reanchor(int ms) {
@@ -607,6 +621,7 @@ class _LyricsListState extends State<LyricsList> with TickerProviderStateMixin {
   @override
   void didUpdateWidget(LyricsList old) {
     super.didUpdateWidget(old);
+    if (old.large != widget.large) _estimatedRowHeights.clear();
     if (!identical(old.lyrics, widget.lyrics)) {
       _autoIndex = -1;
       _layOutRows();
@@ -840,11 +855,14 @@ class _LyricsListState extends State<LyricsList> with TickerProviderStateMixin {
                     return Align(
                       // The one column every line shares, centred in the pane
                       // once grown.
-                      alignment: Alignment(switch (lineAlign) {
-                        TextAlign.end => -sideShift,
-                        TextAlign.center => 0,
-                        _ => sideShift,
-                      }, 0),
+                      alignment: Alignment(
+                        switch (lineAlign) {
+                          TextAlign.end => -sideShift,
+                          TextAlign.center => 0,
+                          _ => sideShift,
+                        },
+                        0,
+                      ),
                       child: SizedBox(
                         width: measure,
                         child: Column(

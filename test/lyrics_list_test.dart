@@ -67,6 +67,9 @@ class _IdleEngine implements PlayerEngine {
   Future<void> release() async {}
   @override
   void addListener(PlayerEngineListener listener) {}
+
+  @override
+  void removeListener(PlayerEngineListener listener) {}
 }
 
 void main() {

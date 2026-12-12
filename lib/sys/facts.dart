@@ -85,7 +85,6 @@ class TrackFacts {
     this.label = '',
     this.released = '',
     this.about = '',
-    this.aboutUrl = '',
     this.aboutSource = FactsSource.none,
     this.releaseSource = FactsSource.none,
   });
@@ -97,7 +96,6 @@ class TrackFacts {
     label: '${json['label'] ?? ''}',
     released: '${json['released'] ?? ''}',
     about: '${json['about'] ?? ''}',
-    aboutUrl: '${json['aboutUrl'] ?? ''}',
     aboutSource: _sourceOf(json['aboutSource']),
     releaseSource: _sourceOf(json['releaseSource']),
   );
@@ -116,9 +114,6 @@ class TrackFacts {
 
   /// A paragraph about the artist or the song, empty when none was found.
   final String about;
-
-  /// Where [about] was read, empty when it has no article.
-  final String aboutUrl;
 
   /// Which source [about] came from.
   final FactsSource aboutSource;
@@ -141,7 +136,6 @@ class TrackFacts {
     'label': label,
     'released': released,
     'about': about,
-    'aboutUrl': aboutUrl,
     'aboutSource': aboutSource.name,
     'releaseSource': releaseSource.name,
   };
@@ -154,7 +148,6 @@ class AlbumFacts {
   const AlbumFacts({
     this.genres = const [],
     this.about = '',
-    this.aboutUrl = '',
     this.aboutSource = FactsSource.none,
     this.release,
     this.releaseSource = FactsSource.none,
@@ -167,7 +160,6 @@ class AlbumFacts {
     return AlbumFacts(
       genres: _stringList(json['genres']),
       about: '${json['about'] ?? ''}',
-      aboutUrl: '${json['aboutUrl'] ?? ''}',
       aboutSource: _sourceOf(json['aboutSource']),
       release: release is Map ? MusicBrainzRelease.fromJson(release) : null,
       releaseSource: _sourceOf(json['releaseSource']),
@@ -179,9 +171,6 @@ class AlbumFacts {
 
   /// The album's Wikipedia lead section, empty when it has no article.
   final String about;
-
-  /// Where [about] was read, empty when it has no article.
-  final String aboutUrl;
 
   /// Which source [about] came from.
   final FactsSource aboutSource;
@@ -200,7 +189,6 @@ class AlbumFacts {
   Map<String, Object?> toJson() => {
     'genres': genres,
     'about': about,
-    'aboutUrl': aboutUrl,
     'aboutSource': aboutSource.name,
     'release': release?.toJson(),
     'releaseSource': releaseSource.name,
@@ -332,7 +320,6 @@ class FactsService {
       label: release.label,
       released: release.released,
       about: about.text,
-      aboutUrl: about.url,
       aboutSource: about.source,
       releaseSource: release.source,
     );
@@ -372,7 +359,6 @@ class FactsService {
     final factsOut = AlbumFacts(
       genres: _dedupe(<String>[...?deezer?.genres]),
       about: about.text,
-      aboutUrl: about.url,
       aboutSource: about.source,
       release: facts,
       releaseSource: facts == null ? FactsSource.none : source,

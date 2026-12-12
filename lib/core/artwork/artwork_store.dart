@@ -691,8 +691,6 @@ class ArtworkStore {
     this.maxBytes = artworkMaxBytes,
   }) : _dio = dio ?? newResilientClient(),
        _dirPath = cacheDirPath ?? '${cacheDir().path}/art2',
-       _imagePool = _ArtPool(),
-       _bannerPool = _ArtPool(),
        _renderPool = _ArtPool() {
     // Ensure directory exists - use sync for constructor, but this is fine
     // as it only happens once during initialization
@@ -725,9 +723,6 @@ class ArtworkStore {
   /// so a tile's bounded decode target is resolved from disk once.
   final Map<String, (int, int)> _sizes = {};
 
-  final _ArtPool _imagePool;
-  final _ArtPool _bannerPool;
-
   /// Bands and banner PNGs: jobs that come back as plain data, not pixels.
   final _ArtPool _renderPool;
 
@@ -756,8 +751,6 @@ class ArtworkStore {
   /// fail fast; call once at app/test teardown.
   void close() {
     _dio.close();
-    _imagePool.dispose();
-    _bannerPool.dispose();
     _renderPool.dispose();
   }
 
@@ -824,20 +817,6 @@ class ArtworkStore {
       final keep = await _deleteOlderThan(dir, DateTime.now().subtract(maxAge));
       await _evictToCap(keep);
     } on Object catch (_) {}
-  }
-
-  /// Decoded cover for [url] (whole frame, uncropped), downloading and
-  /// caching on miss. Decode runs on a worker isolate; nothing decoded
-  /// is retained. Uses async file operations to prevent UI thread
-  /// blocking.
-  Future<img.Image?> image(String url) async {
-    final bytes = await coverBytes(url);
-    if (bytes == null) return null;
-    try {
-      return await _imagePool.run<img.Image>(bytes);
-    } on Object catch (_) {
-      return null;
-    }
   }
 
   /// The stored, compressed bytes of [url]'s cover, downloading on miss.
@@ -985,18 +964,6 @@ class ArtworkStore {
     _logoPng[url] = future;
 
     return future;
-  }
-
-  /// Original, uncropped banner image at served aspect ratio.
-  /// Uses async file operations to prevent UI thread blocking.
-  Future<img.Image?> source(String url) async {
-    final bytes = await sourceBytes(url);
-    if (bytes == null) return null;
-    try {
-      return await _bannerPool.run<img.Image>(bytes);
-    } on Object catch (_) {
-      return null;
-    }
   }
 
   /// The stored, compressed bytes of [url]'s full-size banner.

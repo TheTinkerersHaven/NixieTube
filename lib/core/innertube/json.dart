@@ -25,27 +25,6 @@ Future<dynamic> decodeJsonResponse(String body) {
   return Isolate.run(() => jsonDecode(body));
 }
 
-/// Decodes [body] and runs [parse] on the same worker, returning the parse
-/// result rather than the decoded document.
-///
-/// A message is deserialized by whoever receives it, so handing a decoded
-/// document back means the UI isolate rebuilds every map and list of it:
-/// measured, a 2.6 MB browse body cost 14–24 ms of stall *after* the decode
-/// had been moved off the thread, against ~2 ms when the worker returned
-/// models instead. [parse] must therefore be sendable — a tear-off of a
-/// top-level or static function, capturing nothing — which is also what
-/// keeps the models it builds (plain Dart objects) in the reply.
-///
-/// Bodies below [isolateJsonThreshold] parse inline: a spawn costs more
-/// than a small parse.
-Future<T> decodeJsonParsed<T>(String body, T Function(dynamic json) parse) {
-  if (body.length < isolateJsonThreshold) {
-    return Future.value(parse(jsonDecode(body)));
-  }
-
-  return Isolate.run(() => parse(jsonDecode(body)));
-}
-
 /// Walks [node] through [keys] (`String` = object field, `int` = array
 /// index), returning null on the first miss.
 dynamic nav(dynamic node, List<Object> keys) {

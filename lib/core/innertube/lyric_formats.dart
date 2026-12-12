@@ -305,7 +305,11 @@ List<LyricLine> parseTtml(String xml) {
         ? _decodeEntities(l.text).trim()
         : words.map((w) => w.text).join();
     if (text.trim().isEmpty) return;
-    final name = l.agent == null ? null : agentNames[l.agent];
+    // The agent's name is XML text like everything else in the document:
+    // "&amp;" is an ampersand, not five characters to show.
+    final name = l.agent == null
+        ? null
+        : _decodeEntities(agentNames[l.agent] ?? '');
     out.add(
       LyricLine(
         timeMs: l.begin >= 0

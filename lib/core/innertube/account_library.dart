@@ -38,23 +38,24 @@ class AccountLibrary {
     return t;
   }
 
-  /// The account's own playlists.
-  Future<List<AccountPlaylist>> playlists() => _tube.libraryPlaylists();
+  /// The account's own playlists, or null when they could not be read.
+  Future<List<AccountPlaylist>?> playlists() => _tube.libraryPlaylists();
 
-  /// Recently played tracks (the watch history).
-  Future<List<Track>> recentActivity({int max = 30}) async {
+  /// Recently played tracks (the watch history), or null when it could not
+  /// be read.
+  Future<List<Track>?> recentActivity({int max = 30}) async {
     final snapshot = await _tube.historySnapshot(maxItems: max);
 
-    return snapshot.tracks;
+    return snapshot?.tracks;
   }
 
-  /// Channels the account follows.
-  Future<List<BrowseItem>> subscriptions({int max = 50}) =>
+  /// Channels the account follows, or null when they could not be read.
+  Future<List<BrowseItem>?> subscriptions({int max = 50}) =>
       _tube.libraryArtists(max: max);
 
   /// The account's liked songs — YouTube's "Liked Music" playlist,
-  /// newest like first.
-  Future<List<Track>> likedVideos({int max = 2000}) =>
+  /// newest like first. Null when it could not be read.
+  Future<List<Track>?> likedVideos({int max = 2000}) =>
       _tube.likedVideos(max: max);
 
   /// Tracks of one playlist, in playlist order.

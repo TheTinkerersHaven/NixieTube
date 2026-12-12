@@ -25,10 +25,6 @@ class AudioDbArtist {
   const AudioDbArtist({
     this.name = '',
     this.biography = '',
-    this.genre = '',
-    this.style = '',
-    this.formedYear = '',
-    this.label = '',
     this.logo = '',
   });
 
@@ -37,18 +33,6 @@ class AudioDbArtist {
 
   /// The artist's biography as plain text, empty when it has none.
   final String biography;
-
-  /// The database's genre line for the artist.
-  final String genre;
-
-  /// The database's style line for the artist.
-  final String style;
-
-  /// Year the act formed, as text, empty when the database does not say.
-  final String formedYear;
-
-  /// Label the database associates with the artist.
-  final String label;
 
   /// Address of the artist's logo: usually a PNG wordmark cut out of its
   /// background, empty when the database has none.
@@ -156,10 +140,6 @@ class TheAudioDbService {
     return AudioDbArtist(
       name: name,
       biography: _clean(raw['strBiographyEN'] ?? raw['strBiography']),
-      genre: '${raw['strGenre'] ?? ''}'.trim(),
-      style: '${raw['strStyle'] ?? ''}'.trim(),
-      formedYear: '${raw['intFormedYear'] ?? ''}'.trim(),
-      label: '${raw['strLabel'] ?? ''}'.trim(),
       logo: '${raw['strArtistLogo'] ?? ''}'.trim(),
     );
   }

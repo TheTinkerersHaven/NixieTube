@@ -565,6 +565,11 @@ function publish(playerId, player, index, options, jsc, jsPath = null) {
     return false;
   }
   fs.writeFileSync(path.join(options.outDir, `${playerId}.js`), artifact);
+  // Keep index.json in step with the artifact on disk: a run that ends
+  // right after this (a 429 skip exits 0, a crash exits 1) would otherwise
+  // leave the bytes published under an old sha, and the next run would
+  // call the version already published and never repair it.
+  writeIndex(options.outDir, index);
   console.log(`ejs-presolve: wrote ${playerId}.js`);
   return true;
 }

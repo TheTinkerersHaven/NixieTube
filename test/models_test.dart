@@ -1,11 +1,8 @@
-// Pure-Dart model tests: thumbnail squareness/upscaling, rating
-// parsing, artwork preference.
+// Pure-Dart model tests: thumbnail squareness, rating parsing,
+// artwork preference.
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nixietube/core/models/models.dart';
-
-/// The width an upscale asks for: the largest thumbnail size YouTube serves.
-const _upscaleTargetPx = 540;
 
 void main() {
   group('Thumbnail.isSquare', () {
@@ -24,29 +21,6 @@ void main() {
       expect(const Thumbnail('https://x/y=w540-h540-l90-rj').isSquare, isTrue);
       expect(const Thumbnail('https://x/y=w480-h360').isSquare, isFalse);
       expect(const Thumbnail('https://x/plain.jpg').isSquare, isFalse);
-    });
-  });
-
-  group('Thumbnail.upscaledTo', () {
-    test('never downscales or distorts', () {
-      const t = Thumbnail(
-        'https://x/y=w540-h540-l90-rj',
-        width: 540,
-        height: 540,
-      );
-      expect(identical(t.upscaledTo(60), t), isTrue);
-      expect(identical(t.upscaledTo(0), t), isTrue);
-    });
-
-    test('rewrites known w/h proportionally', () {
-      const t = Thumbnail('https://x/y=w60-h60-l90-rj', width: 60, height: 60);
-      final up = t.upscaledTo(_upscaleTargetPx);
-      expect(up.url, contains('=w540-h540'));
-    });
-
-    test('appends a width request when no size param exists', () {
-      const t = Thumbnail('https://x/plain.jpg');
-      expect(t.upscaledTo(_upscaleTargetPx).url, 'https://x/plain.jpg=w540');
     });
   });
 

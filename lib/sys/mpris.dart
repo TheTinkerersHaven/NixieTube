@@ -451,6 +451,7 @@ class MprisService extends ChangeNotifier {
   ArtworkStore? _inlineArt;
   bool _enabled = true;
   bool _active = false;
+  bool _disposed = false;
   String? _lastError;
   Timer? _retryTimer;
   bool _busy = false;
@@ -528,6 +529,9 @@ class MprisService extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
+    _enabled = false;
+    _cancelRetry();
     unawaited(stop());
     unawaited(_sub.cancel());
     super.dispose();
@@ -633,7 +637,7 @@ class MprisService extends ChangeNotifier {
         await client?.close();
       } on Object catch (_) {}
       _log.w('connect failed: $e');
-      _fail('$e');
+      if (gen == _connectGen) _fail('$e');
 
       return false;
     } finally {
@@ -647,7 +651,9 @@ class MprisService extends ChangeNotifier {
     final changed = _active || _lastError != reason;
     _active = false;
     _lastError = reason;
-    if (changed) notifyListeners();
+    // An in-flight connect can fail after teardown: notifying then asserts
+    // in debug.
+    if (changed && !_disposed) notifyListeners();
   }
 
   /// Marks the owned connection dead, so the retry timer claims the name
@@ -659,7 +665,7 @@ class MprisService extends ChangeNotifier {
     _active = false;
     _lastProps = {};
     _lastError = 'session bus connection lost';
-    notifyListeners();
+    if (!_disposed) notifyListeners();
     try {
       await client?.close();
     } on Object catch (_) {}

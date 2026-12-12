@@ -62,7 +62,11 @@ class ArtistPanelMobile extends StatelessWidget {
         const SizedBox(height: spaceSm),
         // Every action in one connected group across the row: Subscribe
         // (when signed in) leads, and the listening modes follow.
-        ArtistActionGroup(artist: artist, fillWidth: true),
+        ArtistActionGroup(
+          artist: artist,
+          fillWidth: true,
+          subscriberCount: artist.subscriberCount,
+        ),
         if (hasSongs) ...[
           const SizedBox(height: spaceMd),
           // The title keeps the left keyline and the actions line up on

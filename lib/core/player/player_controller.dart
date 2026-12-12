@@ -538,6 +538,11 @@ class PlayerController implements PlayerEngineListener {
   /// natural finish path instead, so zero timers tick while armed.
   Timer? _sleepTimer;
 
+  /// Set when the sleep timer fires while a stream is still opening: the
+  /// start path pauses as soon as it is up, instead of dropping the
+  /// request because there was nothing to pause yet.
+  bool _pauseWhenStarted = false;
+
   /// Current snapshot (mirrors `state.value`).
   PlayerState get state => _state;
 
@@ -584,6 +589,7 @@ class PlayerController implements PlayerEngineListener {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _engine.removeListener(this);
     _playToken++;
     _sleepTimer?.cancel();
     _sleepTimer = null;
@@ -598,11 +604,13 @@ class PlayerController implements PlayerEngineListener {
 
   @override
   void onFinished() {
+    if (_disposed) return;
     unawaited(_onTrackFinished());
   }
 
   @override
   void onAdvanced() {
+    if (_disposed) return;
     // The queued entry took over inside the player: adopt it here rather
     // than opening the stream again, which would cost the very gap the
     // window exists to avoid.
@@ -611,6 +619,7 @@ class PlayerController implements PlayerEngineListener {
 
   @override
   void onError(String message) {
+    if (_disposed) return;
     unawaited(handleEngineError(message));
   }
 
@@ -1673,6 +1682,20 @@ class PlayerController implements PlayerEngineListener {
     _sleepTimer = null;
     if (_disposed || _state.sleepTimerMode != SleepTimerMode.duration) return;
     _clearSleepTimer();
+    // A stream still opening has no pause to take yet: remember the
+    // request so the start path honours it.
+    if (_state.loading) {
+      _pauseWhenStarted = true;
+    } else {
+      pause();
+    }
+  }
+
+  /// Honours a pause the sleep timer asked for while the stream was still
+  /// opening, once that stream is up.
+  void _pauseIfAsked() {
+    if (!_pauseWhenStarted) return;
+    _pauseWhenStarted = false;
     pause();
   }
 
@@ -2109,6 +2132,7 @@ class PlayerController implements PlayerEngineListener {
     // replaced or cleared when the next row is no longer the queued one.
     if (token == _playToken) _syncWindow();
     _startTicker(freshStart: true);
+    _pauseIfAsked();
     // Schedule the next-track prefetch to fire 10s before this track ends,
     // so the signed URL is fresh at handoff instead of expiring while
     // waiting. If already within the lead window, resolves immediately.
@@ -2184,6 +2208,7 @@ class PlayerController implements PlayerEngineListener {
       }
     }
     _startTicker(freshStart: true);
+    _pauseIfAsked();
     unawaited(_engine.promoteNext().catchError((Object _) {}));
     saveSession();
     if (stopAfter) {
@@ -2226,14 +2251,15 @@ class PlayerController implements PlayerEngineListener {
     _prefetchedStreams.clear();
   }
 
-  /// Cancels the prefetch lead timer (the cached streams are cleared by
-  /// [_clearPrefetch]).
+  /// Cancels the prefetch lead timer. What was already resolved stays: the
+  /// queue edit or seek that brought us here did not make those streams
+  /// wrong, and re-resolving them on every call defeated the lookahead.
+  /// [_clearPrefetch] is the one that drops them.
   void _cancelPrefetchTimer() {
     final timer = _prefetchTimer;
     _prefetchTimer = null;
     timer?.cancel();
     _prefetchGen++;
-    _prefetchedStreams.clear();
   }
 
   /// Returns the lead time before track end at which prefetching should
@@ -2279,19 +2305,25 @@ class PlayerController implements PlayerEngineListener {
         toPrefetch.add(vid);
       }
     }
-    if (toPrefetch.isEmpty) return;
 
     final gen = ++_prefetchGen;
-    final immediateNext = toPrefetch.first;
+    // The row that will actually take over, prefetched or not: its URL is
+    // the one that must be fresh at handoff.
+    final immediateNext = s.index + 1 < s.queue.length
+        ? s.queue[s.index + 1].videoId
+        : null;
+    if (toPrefetch.isNotEmpty) {
+      // Resolve the lookahead tracks one at a time. A burst of concurrent
+      // player/watch requests gets connections dropped by the edge; the
+      // first track is resolved first, so pressing next is still instant.
+      unawaited(_prefetchSequential(toPrefetch, gen));
+    }
 
-    // Resolve the lookahead tracks one at a time. A burst of concurrent
-    // player/watch requests gets connections dropped by the edge; the
-    // first track is resolved first, so pressing next is still instant.
-    unawaited(_prefetchSequential(toPrefetch, gen));
-
-    // Schedule the immediate next track close to handoff.
+    // Schedule the immediate next track close to handoff. This runs even
+    // when the lookahead list is already fully resolved: the point of the
+    // timer is the pre-handoff refresh.
     final duration = s.durationMs;
-    if (duration <= 0) return;
+    if (duration <= 0 || immediateNext == null) return;
     final remaining = duration - s.positionMs;
     final leadTime = _prefetchLeadTimeFor(duration);
     if (remaining <= leadTime.inMilliseconds) return;
@@ -2394,6 +2426,9 @@ class PlayerController implements PlayerEngineListener {
       if (_disposed || token != _playToken || _state.current?.videoId != key) {
         return;
       }
+      // The listener resumed during the pause: their play wins over the
+      // advance this gap was about to make.
+      if (_state.playing) return;
     }
     next(manual: false);
   }

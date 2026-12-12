@@ -1092,6 +1092,7 @@ class StreamResolver {
       // into a handful of homepage downloads. One refresh per resolve.
       if (refresh && visitorBudget != null && !visitorBudget.take()) break;
       final requestVisitor = await _visitorData(refresh);
+      var transportFailed = false;
       try {
         res = await _playerRequest(
           videoId,
@@ -1102,6 +1103,7 @@ class StreamResolver {
           userAgent: userAgent,
         );
       } on Object catch (error) {
+        transportFailed = true;
         _noteTransportFailure(error);
         _log.w(
           'Player request failed for $videoId via '
@@ -1123,7 +1125,13 @@ class StreamResolver {
       }
       if (status == 'OK') break;
       res = null;
-      if (refresh || _gateStatuses.contains(status)) break;
+      // A refresh is for a visitor YouTube refused, not for a connection
+      // that never answered: a new visitor cannot fix the network, and the
+      // one refresh a resolve gets is worth keeping for a client where it
+      // might help.
+      if (refresh || transportFailed || _gateStatuses.contains(status)) {
+        break;
+      }
     }
     if (res == null) return null;
     final stream = client.useCipherFallback
@@ -1274,53 +1282,15 @@ class StreamResolver {
     }
   }
 
-  /// Picks the highest-bitrate direct audio URL from a player response.
-  ResolvedStream? _streamFrom(dynamic res) {
-    final length = _lengthOf(res);
-    final direct = <ResolvedStream>[];
-    for (final key in ['adaptiveFormats', 'formats']) {
-      final formats = nav(res, ['streamingData', key]);
-      if (formats is! List) continue;
-      for (final format in formats) {
-        if (format is! Map) continue;
-        final mime = str(format['mimeType']) ?? '';
-        if (!mime.startsWith('audio/')) continue;
-        final url = str(format['url']);
-        if (url == null || url.isEmpty) continue;
-        final bitrate = format['bitrate'] is int ? format['bitrate'] as int : 0;
-        direct.add(
-          ResolvedStream(
-            url: url,
-            bitrate: bitrate,
-            codec: _codecOf(mime),
-            durationSec: length ?? 0,
-            loudnessDb: _loudnessOf(res, format),
-          ),
-        );
-      }
-    }
-
-    return _bestStream(direct) ?? _hlsStream(res, length);
-  }
-
-  /// Same as [_streamFrom], but solves `signatureCipher` formats with the
-  /// JS challenge solver. Direct URLs are still preferred when present.
+  /// The audio formats of a player response, split into the ones that carry
+  /// a direct URL and the ones that only carry a `signatureCipher`.
   ///
-  /// Age-restricted music is answered by WEB_REMIX with cipher-only
-  /// formats: each carries `s` (the signature challenge), `sp` (the
-  /// query name for the solved signature, usually `sig`) and the base
-  /// `url`. The URL's `n` parameter is the throttling challenge. All
-  /// challenges are solved in one solver call; the resulting URLs are
-  /// ranked by bitrate. A solver failure fails closed (the formats are
-  /// skipped, not handed to the player encrypted).
-  ///
-  /// [challenges] is only awaited when the response actually asks for a
-  /// challenge: it may have to fetch the player script (or the pre-solved
-  /// copy of it), and a response that needs neither must not pay for it.
-  Future<ResolvedStream?> _streamFromWithCiphers(
+  /// One walk for both consumers: the direct path takes only the URL list,
+  /// the cipher path takes both, and a change to format selection (a new
+  /// field, a different mime rule) is made once instead of twice.
+  ({List<ResolvedStream> direct, List<_CipherFormat> ciphered}) _audioFormats(
     dynamic res,
-    Future<_ChallengeSource?> Function()? challenges,
-  ) async {
+  ) {
     final length = _lengthOf(res);
     final direct = <ResolvedStream>[];
     final ciphered = <_CipherFormat>[];
@@ -1370,6 +1340,40 @@ class StreamResolver {
         );
       }
     }
+
+    return (direct: direct, ciphered: ciphered);
+  }
+
+  /// Picks the highest-bitrate direct audio URL from a player response.
+  ResolvedStream? _streamFrom(dynamic res) {
+    final length = _lengthOf(res);
+    final formats = _audioFormats(res);
+
+    return _bestStream(formats.direct) ?? _hlsStream(res, length);
+  }
+
+  /// Same as [_streamFrom], but solves `signatureCipher` formats with the
+  /// JS challenge solver. Direct URLs are still preferred when present.
+  ///
+  /// Age-restricted music is answered by WEB_REMIX with cipher-only
+  /// formats: each carries `s` (the signature challenge), `sp` (the
+  /// query name for the solved signature, usually `sig`) and the base
+  /// `url`. The URL's `n` parameter is the throttling challenge. All
+  /// challenges are solved in one solver call; the resulting URLs are
+  /// ranked by bitrate. A solver failure fails closed (the formats are
+  /// skipped, not handed to the player encrypted).
+  ///
+  /// [challenges] is only awaited when the response actually asks for a
+  /// challenge: it may have to fetch the player script (or the pre-solved
+  /// copy of it), and a response that needs neither must not pay for it.
+  Future<ResolvedStream?> _streamFromWithCiphers(
+    dynamic res,
+    Future<_ChallengeSource?> Function()? challenges,
+  ) async {
+    final length = _lengthOf(res);
+    final formats = _audioFormats(res);
+    final direct = formats.direct;
+    final ciphered = formats.ciphered;
 
     // Throttling challenges from both the ciphered and the direct URLs:
     // the solver call is already happening, so fixing `n` is free.

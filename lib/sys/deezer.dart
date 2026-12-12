@@ -22,7 +22,6 @@ class DeezerAlbum {
   const DeezerAlbum({
     this.id = '',
     this.title = '',
-    this.artist = '',
     this.releaseDate = '',
     this.label = '',
     this.genres = const [],
@@ -33,9 +32,6 @@ class DeezerAlbum {
 
   /// Album title as Deezer spells it.
   final String title;
-
-  /// The album's credited artist.
-  final String artist;
 
   /// Release date as `YYYY-MM-DD`, empty when Deezer does not date it.
   final String releaseDate;
@@ -149,7 +145,6 @@ class DeezerService {
     if (body == null) return null;
     final title = '${body['title'] ?? ''}'.trim();
     if (title.isEmpty) return null;
-    final artist = body['artist'];
     final genres = <String>[];
     final rawGenres = body['genres'];
     if (rawGenres is Map) {
@@ -166,7 +161,6 @@ class DeezerService {
     return DeezerAlbum(
       id: id,
       title: title,
-      artist: artist is Map ? '${artist['name'] ?? ''}'.trim() : '',
       releaseDate: '${body['release_date'] ?? ''}'.trim(),
       label: '${body['label'] ?? ''}'.trim(),
       genres: genres.take(_genreCap).toList(),

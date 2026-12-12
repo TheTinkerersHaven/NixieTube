@@ -28,7 +28,8 @@ import 'package:nixietube/sys/log.dart';
 import 'package:nixietube/sys/media_session.dart';
 import 'package:nixietube/sys/mpris.dart';
 import 'package:nixietube/sys/musicbrainz.dart';
-import 'package:nixietube/sys/paths.dart' show initPlatformPaths;
+import 'package:nixietube/sys/paths.dart'
+    show downloadsDirPath, initPlatformPaths;
 import 'package:nixietube/sys/platform_features.dart';
 import 'package:nixietube/sys/sleep_inhibit.dart';
 import 'package:nixietube/sys/sys_config.dart';
@@ -194,6 +195,9 @@ void main(List<String> args) async {
     resolveUrl: freshRawUrl,
     isEnabled: () => config.audioCacheEnabled,
     maxBytes: () => config.audioCacheMb * 1024 * 1024,
+    // Explicit downloads live outside the cache: a cache cleaner or the
+    // size trim must not take a song the user asked to keep.
+    downloadsDirPath: downloadsDirPath(),
   );
   StreamProxy.instance.cache = audioCache;
   // When the media edge's per-URL budget runs out mid-stream, the

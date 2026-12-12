@@ -193,6 +193,24 @@ const _typeLabels = {
   'Channel',
 };
 
+/// [_typeLabels] already canonicalised, so the byline filter compares a
+/// string instead of re-normalising twelve labels for every run.
+final _canonicalTypeLabels = {
+  for (final label in _typeLabels) canonicalMetadata(label),
+};
+
+/// Patterns the row parsers reuse: the VM does not intern RegExp, so
+/// building one per run is per-row work on a 5000-row playlist.
+final _yearRe = RegExp(r'(19|20)\d{2}');
+final _exactDurationRe = RegExp(r'^\d{1,3}:\d{2}(:\d{2})?$');
+final _countNounRe = RegExp(
+  r'\b(views|plays|likes|subscribers|followers|listeners|streams)\b',
+  caseSensitive: false,
+);
+final _viewsCountRe = RegExp(r'([\d.,]+)\s*([KMBkmb]?)');
+final _groupingSeparatorRe = RegExp('[.,]');
+final _trailingPunctuationRe = RegExp(r'[,;:]+$');
+
 final _skipWordsRe = RegExp(
   r'\b(views|plays|subscribers|followers|listeners)\b',
   caseSensitive: false,
@@ -232,16 +250,13 @@ bool isBylineNoise(String value) {
       v == 'unlisted playlist') {
     return true;
   }
-  if (_typeLabels.any((t) => canonicalMetadata(t) == v)) return true;
-  if (RegExp(r'(19|20)\d{2}').hasMatch(v) && v.length == _yearLength) {
+  if (_canonicalTypeLabels.contains(v)) return true;
+  if (_yearRe.hasMatch(v) && v.length == _yearLength) {
     return true;
   }
-  if (RegExp(r'^\d{1,3}:\d{2}(:\d{2})?$').hasMatch(v)) return true;
+  if (_exactDurationRe.hasMatch(v)) return true;
 
-  return RegExp(
-    r'\b(views|plays|likes|subscribers|followers|listeners|streams)\b',
-    caseSensitive: false,
-  ).hasMatch(value);
+  return _countNounRe.hasMatch(value);
 }
 
 /// Single-token joiners between linked artists ("A x B"): never an artist
@@ -575,7 +590,7 @@ _readRowCredits(
       final credit = text
           .replaceAll(_creditStripRe, '')
           .trim()
-          .replaceAll(RegExp(r'[,;:]+$'), '');
+          .replaceAll(_trailingPunctuationRe, '');
       if (_isArtistCredit(credit, segmentIdx, segments)) {
         artists.add(ArtistRef(credit));
       } else {
@@ -1423,7 +1438,7 @@ const _maxViewsBonus = 90;
 /// match advantage.
 int _viewsBonus(String views) {
   if (views.isEmpty) return 0;
-  final m = RegExp(r'([\d.,]+)\s*([KMBkmb]?)').firstMatch(views.trim());
+  final m = _viewsCountRe.firstMatch(views.trim());
   if (m == null) return 0;
   final suffix = (m.group(2) ?? '').toUpperCase();
   final raw = m.group(1) ?? '';
@@ -1432,7 +1447,7 @@ int _viewsBonus(String views) {
   // count is the only case with a fractional part ("4.5K", "4,5 M"),
   // which is what makes the reading unambiguous.
   final numStr = suffix.isEmpty
-      ? raw.replaceAll(RegExp('[.,]'), '')
+      ? raw.replaceAll(_groupingSeparatorRe, '')
       : raw.replaceAll(',', '.');
   final value = double.tryParse(numStr);
   if (value == null || value <= 0) return 0;
@@ -1510,24 +1525,23 @@ List<SongItem> rankSearchSongs(
     return points + _viewsBonus(s.track.views);
   }
 
-  final ranked = songs.toList();
-  // Ties keep YouTube's order: [List.sort] is not stable, so the source
-  // index is the tie-break rather than the sort's own discretion.
-  final sourceIndex = {for (var i = 0; i < ranked.length; i++) ranked[i]: i};
+  // Score once per song: the comparator used to recompute both sides on
+  // every comparison (~2·n·log n score calls) instead of n.
+  final source = songs.toList();
+  final ranked = [
+    for (var i = 0; i < source.length; i++)
+      (song: source[i], points: score(source[i]), index: i),
+  ];
   ranked.sort((a, b) {
-    final byScore = score(b).compareTo(score(a));
+    final byScore = b.points.compareTo(a.points);
     if (byScore != 0) return byScore;
 
-    final ai = sourceIndex[a];
-    final bi = sourceIndex[b];
-    if (ai == null || bi == null) {
-      throw StateError('song missing from the sort order');
-    }
-
-    return ai.compareTo(bi);
+    // Ties keep YouTube's order: [List.sort] is not stable, so the source
+    // index is the tie-break rather than the sort's own discretion.
+    return a.index.compareTo(b.index);
   });
 
-  return ranked;
+  return [for (final entry in ranked) entry.song];
 }
 
 /// Builds an album detail from a `browse` response, or null when the header
@@ -2103,8 +2117,8 @@ List<Thumbnail> playlistArtworkThumbs(dynamic res) {
   return thumbs;
 }
 
-/// Watch-next panel tracks from a `next` response.
-List<Track> panelsOf(dynamic res) {
+/// The panel entries of a `next` response's queue, in order.
+List<dynamic> _panelEntries(dynamic res) {
   final tabs = nav(res, const [
     'contents',
     'singleColumnMusicWatchNextResultsRenderer',
@@ -2112,7 +2126,7 @@ List<Track> panelsOf(dynamic res) {
     'watchNextTabbedResultsRenderer',
     'tabs',
   ]);
-  if (tabs is! List || tabs.isEmpty) return [];
+  if (tabs is! List || tabs.isEmpty) return const [];
   final panels = nav(tabs.first, const [
     'tabRenderer',
     'content',
@@ -2121,14 +2135,35 @@ List<Track> panelsOf(dynamic res) {
     'playlistPanelRenderer',
     'contents',
   ]);
-  if (panels is! List) return [];
+
+  return panels is List ? panels : const [];
+}
+
+/// Watch-next panel tracks from a `next` response.
+List<Track> panelsOf(dynamic res) {
   final out = <Track>[];
-  for (final p in panels) {
+  for (final p in _panelEntries(res)) {
     final t = parsePanelVideo(nav(p, const ['playlistPanelVideoRenderer']));
     if (t != null) out.add(t);
   }
 
   return out;
+}
+
+/// The watch-next panel entry for [videoId], parsed on its own: the queue
+/// holds hundreds of rows and enrichment wants one of them.
+Track? panelFor(dynamic res, String videoId) {
+  for (final p in _panelEntries(res)) {
+    final node = nav(p, const ['playlistPanelVideoRenderer']);
+    final id = str(
+      nav(node, const ['navigationEndpoint', 'watchEndpoint', 'videoId']),
+    );
+    if (id != videoId) continue;
+
+    return parsePanelVideo(node);
+  }
+
+  return null;
 }
 
 /// Visits every `musicResponsiveListItemRenderer` in [res], depth-first
@@ -2170,18 +2205,8 @@ void _walkListItems(
 /// first, deduplicated by video id. Unparseable entries are skipped.
 /// Stops after [maxItems] entries. Used for the quick-picks pool so
 /// heavy rotation from other sessions can surface on this device.
-List<Track> parseHistoryTracks(dynamic res, {int maxItems = 500}) {
-  final tracks = <Track>[];
-  final seen = <String>{};
-  _walkListItems(res, maxItems, (item) {
-    final t = parseListItem(item);
-    if (t == null || t.videoId.isEmpty || !seen.add(t.videoId)) return;
-    final duration = parseRowDuration(item);
-    tracks.add(duration > 0 ? t.copyWith(durationSec: duration) : t);
-  });
-
-  return tracks;
-}
+List<Track> parseHistoryTracks(dynamic res, {int maxItems = 500}) =>
+    parseHistory(res, maxItems: maxItems).tracks;
 
 /// Play counts from a `FEmusic_history` browse response: the history
 /// page lists every play (repeats appear multiple times across the
@@ -2189,14 +2214,30 @@ List<Track> parseHistoryTracks(dynamic res, {int maxItems = 500}) {
 /// ids are counted as-is. Stops after [maxItems] entries. Empty when
 /// signed out (the "Sign in" wall carries no items) or on any
 /// unexpected shape — callers keep existing counts then.
-Map<String, int> parseHistoryCounts(dynamic res, {int maxItems = 500}) {
+Map<String, int> parseHistoryCounts(dynamic res, {int maxItems = 500}) =>
+    parseHistory(res, maxItems: maxItems).counts;
+
+/// Both halves of the history page in one walk: the per-video play counts
+/// (the history lists every play, so repeats are counted as-is) and the
+/// first-seen track rows. The two halves used to walk the whole document
+/// separately.
+({Map<String, int> counts, List<Track> tracks}) parseHistory(
+  dynamic res, {
+  int maxItems = 500,
+}) {
   final counts = <String, int>{};
+  final tracks = <Track>[];
+  final seen = <String>{};
   _walkListItems(res, maxItems, (item) {
     final id = str(nav(item, const ['playlistItemData', 'videoId']));
     if (id != null && id.isNotEmpty) {
       counts[id] = (counts[id] ?? 0) + 1;
     }
+    final t = parseListItem(item);
+    if (t == null || t.videoId.isEmpty || !seen.add(t.videoId)) return;
+    final duration = parseRowDuration(item);
+    tracks.add(duration > 0 ? t.copyWith(durationSec: duration) : t);
   });
 
-  return counts;
+  return (counts: counts, tracks: tracks);
 }

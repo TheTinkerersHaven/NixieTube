@@ -258,7 +258,6 @@ void main() {
       final track = await facts.trackFacts(_track);
       expect(track.about, 'A producer from Chapel Hill.');
       expect(track.aboutSource, FactsSource.theAudioDb);
-      expect(track.aboutUrl, isEmpty);
     },
   );
 

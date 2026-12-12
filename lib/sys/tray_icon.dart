@@ -228,12 +228,21 @@ Future<Uint8List> renderTrayIcon({
   );
   final picture = recorder.endRecording();
   final image = await picture.toImage(size, size);
-  final bytes = await image.toByteData(format: ImageByteFormat.png);
+  picture.dispose();
+  Uint8List? png;
+  try {
+    final data = await image.toByteData(format: ImageByteFormat.png);
+    png = data?.buffer.asUint8List();
+  } finally {
+    // The encoded bytes are all the tray needs; the decoded image is
+    // native memory that would otherwise wait for the GC.
+    image.dispose();
+  }
   // A PNG encode failure leaves the tray with nothing to draw: fail
   // loudly instead of installing an empty icon.
-  if (bytes == null) {
+  if (png == null) {
     throw StateError('the tray icon could not be encoded as PNG');
   }
 
-  return bytes.buffer.asUint8List();
+  return png;
 }

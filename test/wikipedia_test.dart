@@ -50,7 +50,6 @@ void main() {
       expect(summary?.title, 'Porter Robinson');
       expect(summary?.extract, 'An American producer.');
       expect(summary?.url, 'https://en.wikipedia.org/wiki/Porter_Robinson');
-      expect(summary?.thumbnail, 'https://upload.wikimedia.org/porter.png');
       // The same article is not asked for twice.
       await wikipedia.summary('Porter Robinson');
       expect(calls, 1);

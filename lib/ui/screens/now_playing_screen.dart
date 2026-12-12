@@ -60,13 +60,19 @@ const double _artistLineSize = 15;
 const double _artistLineOpacity = 0.8;
 const double _releaseLineSize = 12.5;
 const double _releaseLineOpacity = 0.72;
+const double _albumIconOpacity = 0.65;
 const double _coverToIdentityGap = 18;
-const double _titleToArtistGap = 3;
-const double _artistToAlbumGap = 10;
+const double _titleToArtistGap = 4;
+const double _artistToAlbumGap = 7;
 const double _albumLineIconSize = 13;
+const double _albumLineIconGap = 5;
 const double _creditDotGap = 6;
-const double _releaseLineTracking = 0.1;
-const double _titleLineHeight = 1.25;
+const double _releaseLineTracking = 0.0;
+
+/// One line of text under the title: the artists' and the release's own
+/// line heights.
+const double _artistLineHeight = 1.25;
+const double _releaseLineHeight = 1.2;
 
 /// Width of the right-edge fade on a line that runs past its column.
 const double _lineFadeWidth = 28;
@@ -360,6 +366,7 @@ class LyricsProviderButton extends StatelessWidget {
     super.key,
     required this.state,
     this.height = 40,
+    this.tonal = true,
   });
 
   /// The app state whose lyric provider the label names, and which the
@@ -369,6 +376,11 @@ class LyricsProviderButton extends StatelessWidget {
   /// Height of the button's container. The desktop header locks every
   /// control to one height; the lyrics sheet lets it sit lighter.
   final double height;
+
+  /// Whether the control wears its tonal pill. The desktop header wants one
+  /// (it closes a row of filled circles); over the phone's lyrics the label
+  /// alone is enough.
+  final bool tonal;
 
   @override
   Widget build(BuildContext context) {
@@ -386,7 +398,8 @@ class LyricsProviderButton extends StatelessWidget {
           icon: const Icon(Icons.tune_rounded, size: 18),
           // A tonal pill rather than a bare label: borderless icon+text
           // floats unanchored beside the filled circles, and the header's
-          // controls have to read as one set of buttons.
+          // controls have to read as one set of buttons. The phone's sheet
+          // asks for the bare label instead, with no pill around it.
           label: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 140),
             child: Text(
@@ -397,9 +410,9 @@ class LyricsProviderButton extends StatelessWidget {
           ),
           style: TextButton.styleFrom(
             foregroundColor: scheme.onSurfaceVariant,
-            backgroundColor: nowPlayingGlass(),
-            side: nowPlayingGlassEdge(),
-            padding: const EdgeInsets.symmetric(horizontal: 16),
+            backgroundColor: tonal ? nowPlayingGlass() : Colors.transparent,
+            side: tonal ? nowPlayingGlassEdge() : BorderSide.none,
+            padding: EdgeInsets.symmetric(horizontal: tonal ? 16 : 8),
             minimumSize: Size.zero,
             shape: const StadiumBorder(),
             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -425,8 +438,9 @@ class _StageIdentity extends StatelessWidget {
     final scheme = theme.colorScheme;
     final artistStyle = theme.textTheme.bodyMedium?.copyWith(
       fontSize: _artistLineSize,
-      fontWeight: FontWeight.w500,
-      height: _titleLineHeight,
+      fontWeight: FontWeight.w400,
+      height: _artistLineHeight,
+      letterSpacing: 0,
       color: scheme.onSurface.withValues(alpha: _artistLineOpacity),
     );
 
@@ -471,7 +485,8 @@ class _StageIdentity extends StatelessWidget {
     ];
     final albumStyle = theme.textTheme.bodySmall?.copyWith(
       fontSize: _releaseLineSize,
-      fontWeight: FontWeight.w500,
+      fontWeight: FontWeight.w400,
+      height: _releaseLineHeight,
       letterSpacing: _releaseLineTracking,
       color: scheme.onSurfaceVariant.withValues(alpha: _releaseLineOpacity),
     );
@@ -568,10 +583,10 @@ class _StageIdentity extends StatelessWidget {
                                 Icons.album_outlined,
                                 size: _albumLineIconSize,
                                 color: scheme.onSurfaceVariant.withValues(
-                                  alpha: _releaseLineOpacity,
+                                  alpha: _albumIconOpacity,
                                 ),
                               ),
-                              const SizedBox(width: 6),
+                              const SizedBox(width: _albumLineIconGap),
                               _LinkText(
                                 album.name,
                                 style: albumStyle,
@@ -697,6 +712,10 @@ class _RenderMeasure extends RenderProxyBox {
 
   ValueChanged<double> _onWidth;
 
+  /// The width last handed to [_onWidth]: a relayout at the same width has
+  /// nothing new to report, so it schedules no callback.
+  double? _reported;
+
   set onWidth(ValueChanged<double> value) {
     if (_onWidth == value) return;
     _onWidth = value;
@@ -709,7 +728,8 @@ class _RenderMeasure extends RenderProxyBox {
     // The unconstrained width the child took, which is the same number the
     // viewport then clips.
     final width = child?.size.width ?? 0;
-    if (width.isFinite) {
+    if (width.isFinite && width != _reported) {
+      _reported = width;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _onWidth(width);
       });
@@ -735,8 +755,8 @@ class _LinkText extends StatelessWidget {
       // and album share one left axis with the cover, and the dot between
       // two credits is spaced by its own padding alone.
       child: Padding(
-        padding: const EdgeInsets.only(top: 2, bottom: 2),
-        child: Text(label, style: style, textAlign: TextAlign.start),
+        padding: const EdgeInsets.symmetric(vertical: 2),
+        child: Text(label, style: style),
       ),
     );
   }
@@ -1316,7 +1336,7 @@ class _LyricsTab extends StatelessWidget {
         Row(
           children: [
             const Spacer(),
-            LyricsProviderButton(state: state),
+            LyricsProviderButton(state: state, tonal: false),
             Expanded(
               child: Align(
                 alignment: Alignment.centerRight,

@@ -8,21 +8,12 @@ import 'dart:async';
 import 'dart:convert' show jsonEncode;
 
 import 'package:dio/dio.dart';
-import 'package:flutter/foundation.dart' show ChangeNotifier;
 
 import 'package:nixietube/core/models/models.dart' show Track;
-import 'package:nixietube/core/player/player_state.dart' show PlayerState;
 import 'package:nixietube/sys/http_client.dart' show newResilientClient;
 import 'package:nixietube/sys/lastfm.dart'
-    show
-        ScrobbleProgress,
-        cleanScrobbleTitle,
-        lastfmArtistName,
-        maxScrobbleAttempts,
-        minScrobbleDurationSec,
-        scrobbleCapSec,
-        scrobbleRetryDelayMs,
-        seekBackToleranceMs;
+    show cleanScrobbleTitle, lastfmArtistName;
+import 'package:nixietube/sys/scrobble_session.dart';
 import 'package:nixietube/sys/sys_config.dart' show SysConfig;
 import 'package:nixietube/sys/version.dart' show appVersion;
 
@@ -41,8 +32,9 @@ const _listenBrainzUserAgent =
 ///
 /// The user token comes from Settings (stored in the secret store); all
 /// network use is opt-in via `SysConfig.listenbrainzEnabled`. A
-/// [ChangeNotifier] so the Settings card can watch [status].
-class ListenBrainzService extends ChangeNotifier {
+/// [ScrobbleSession] (a ChangeNotifier) so the Settings card can watch
+/// [status].
+class ListenBrainzService extends ScrobbleSession {
   /// Creates the client over [config] and reads its status from it at
   /// once; `dio` is the seam a test hands its own client to.
   ListenBrainzService({required this.config, Dio? dio})
@@ -54,30 +46,41 @@ class ListenBrainzService extends ChangeNotifier {
   /// only to clear the token on sign-out.
   final SysConfig config;
   final Dio _dio;
-  final ScrobbleProgress _progress = ScrobbleProgress();
 
   String _status = 'disabled';
 
-  /// Watches one player emission: now-playing on each new track, one
-  /// scrobble per play once the standard threshold passes.
-  /// The newest emission waiting to be handled; see the Last.fm service for
-  /// why only the latest is kept.
-  PlayerState? _pending;
-
-  /// Set while [_drain] runs: every emission arriving meanwhile shares it, so
-  /// two emissions can never both send the same play.
-  Completer<void>? _drain;
+  /// Set once the host disposed this service: an in-flight submission
+  /// that completes afterwards must not notify.
+  bool _disposed = false;
 
   /// Short status for the Settings card: `disabled`, `token needed` or
   /// `token set`.
   String get status => _status;
 
+  @override
+  bool get readyToSend => ready();
+
   /// True when the toggle is on and a token is present.
   bool ready() =>
       config.listenbrainzEnabled && config.listenbrainzToken.trim().isNotEmpty;
 
+  @override
+  Future<void> announce(Track track) async {
+    await _submit('playing_now', [_metadata(track)]);
+  }
+
+  @override
+  Future<bool> submit(
+    Track track, {
+    required int timestampSec,
+    required int durationSec,
+  }) => _submit('single', [_metadata(track, listenedAtSec: timestampSec)]);
+
   /// Recomputes [status] from the current settings.
   void refreshStatus() {
+    // A submission can complete after teardown: notifying then asserts in
+    // debug.
+    if (_disposed) return;
     final next = !config.listenbrainzEnabled
         ? 'disabled'
         : config.listenbrainzToken.trim().isEmpty
@@ -94,120 +97,11 @@ class ListenBrainzService extends ChangeNotifier {
     refreshStatus();
   }
 
-  /// Hands one player emission over to be handled: a now-playing update
-  /// on a new track, one scrobble per play once the threshold is passed.
-  ///
-  /// Only the newest emission is kept while an earlier one is still being
-  /// handled, and the returned future completes once that queue has
-  /// drained, so two emissions can never send the same play twice.
-  Future<void> update(PlayerState s) {
-    _pending = s;
-    final running = _drain;
-    if (running != null) return running.future;
-    final completer = Completer<void>();
-    _drain = completer;
-    unawaited(_drainStates(completer));
-
-    return completer.future;
-  }
-
   @override
   void dispose() {
+    _disposed = true;
     _dio.close();
     super.dispose();
-  }
-
-  Future<void> _drainStates(Completer<void> completer) async {
-    try {
-      while (true) {
-        final next = _pending;
-        if (next == null) return;
-        _pending = null;
-        try {
-          await _handleState(next, _progress);
-        } on Object catch (_) {
-          // One failed emission must not stall the ones behind it.
-        }
-      }
-    } finally {
-      if (identical(_drain, completer)) _drain = null;
-      if (!completer.isCompleted) completer.complete();
-    }
-  }
-
-  Future<void> _handleState(PlayerState s, ScrobbleProgress progress) async {
-    final track = s.current;
-    final videoId = track?.videoId;
-    final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    if (videoId == null || videoId != progress.videoId) {
-      progress.restart(videoId, nowSec);
-      // A restored session emits its track paused: announcing it would show
-      // "now playing" for a song the user never started.
-      if (videoId != null && track != null && ready() && s.playing) {
-        progress.announced = true;
-        await _submit('playing_now', [_metadata(track)]);
-      }
-
-      return;
-    }
-    if (track == null) {
-      progress.lastPositionMs = s.positionMs;
-
-      return;
-    }
-    // A restarted track is a new play even after the previous one was
-    // submitted, so this runs before the submitted latch.
-    if (s.positionMs < progress.lastPositionMs - seekBackToleranceMs) {
-      progress.restart(videoId, nowSec);
-      if (ready() && s.playing) {
-        progress.announced = true;
-        await _submit('playing_now', [_metadata(track)]);
-      }
-      progress.lastPositionMs = s.positionMs;
-
-      return;
-    }
-    // The restored session came in paused, so its announcement waits for
-    // the first audible emission here.
-    if (ready() && s.playing && !progress.announced) {
-      progress.announced = true;
-      await _submit('playing_now', [_metadata(track)]);
-    }
-    if (ready() && !progress.scrobbled) {
-      await _handleProgress(s, track, progress);
-    }
-    progress.lastPositionMs = s.positionMs;
-  }
-
-  Future<void> _handleProgress(
-    PlayerState s,
-    Track track,
-    ScrobbleProgress progress,
-  ) async {
-    var durationSec = track.durationSec;
-    if (durationSec <= 0) {
-      final fromState = s.durationMs ~/ 1000;
-      durationSec = fromState > 0 ? fromState : 0;
-    }
-    if (durationSec <= 0) return;
-    if (durationSec <= minScrobbleDurationSec) return;
-    final half = durationSec * 1000 ~/ 2;
-    final thresholdMs = half < scrobbleCapSec * 1000
-        ? half
-        : scrobbleCapSec * 1000;
-    if (!s.playing || s.positionMs < thresholdMs) return;
-    if (progress.failures >= maxScrobbleAttempts) return;
-    if (s.positionMs < progress.retryAtMs) return;
-    final ok = await _submit('single', [
-      _metadata(track, listenedAtSec: progress.startEpochSec),
-    ]);
-    if (ok) {
-      progress.scrobbled = true;
-
-      return;
-    }
-    progress.failures++;
-    progress.retryAtMs = s.positionMs + scrobbleRetryDelayMs;
   }
 
   /// Submits one listen (now-playing or scrobble) and reports success.

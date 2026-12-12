@@ -273,6 +273,11 @@ class FakeEngine implements PlayerEngine {
     listeners.add(listener);
   }
 
+  @override
+  void removeListener(PlayerEngineListener listener) {
+    listeners.remove(listener);
+  }
+
   void finish() {
     for (final l in List.of(listeners)) {
       l.onFinished();

@@ -831,7 +831,7 @@ void main() {
   group('stage identity', () {
     /// The title's size, as the stage sets it: the same number the style
     /// carries, pinned so a quiet change to the scale shows up here.
-    const titleSize = 24.0;
+    const titleSize = 23.0;
 
     /// The ceiling a line that fits stays well under, as a share of the
     /// window the test opens: a quarter of it, while the column itself is

@@ -18,6 +18,12 @@ const double _segmentSpacing = 2.0;
 /// Narrowest a stretched segment gets before its label starts to squeeze.
 const double _minSegmentWidth = 88.0;
 
+/// The Subscribe segment's share of the group when it carries the count:
+/// icon, action and short count together need roughly half again the room
+/// of Shuffle or Radio, so it takes that share and the rest split what's
+/// left.
+const double _subscribeSegmentShare = 0.46;
+
 /// Subscribe (when signed in), Shuffle and Radio in one connected M3E
 /// button group.
 ///
@@ -43,8 +49,9 @@ class ArtistActionGroup extends StatelessWidget {
   final bool fillWidth;
 
   /// The subscriber count in YouTube's short form ("1.2M"), drawn after the
-  /// Subscribe action. Empty when the host shows the count beside the artist
-  /// name instead (the phone hero does).
+  /// Subscribe action. Empty when there is no Subscribe segment to carry it
+  /// (signed out), where the host shows the count under the artist name
+  /// instead.
   final String subscriberCount;
 
   /// Name read out for the group as a whole, ahead of its segments.
@@ -73,11 +80,10 @@ class ArtistActionGroup extends StatelessWidget {
 
     void radio() => unawaited(_startArtistRadio(context, state, artist));
 
-    // The Subscribe segment is a third of the group, so the count rides
-    // beside the action in its short form and a smaller size: the full
-    // "1.24M subscribers" would be clipped. The phone hero passes no count
-    // (it shows it under the name), and a signed-out group has no Subscribe
-    // segment to carry it.
+    // The count rides beside the action in its short form and a smaller
+    // size, on phones as on wide windows: the full "1.24M subscribers"
+    // would be clipped, so only the number-and-unit token goes in. A
+    // signed-out group has no Subscribe segment to carry it either way.
     final action = subscribed ? 'Subscribed' : 'Subscribe';
     final withCount = subscriberCount.isNotEmpty;
     Widget label() {
@@ -96,10 +102,7 @@ class ArtistActionGroup extends StatelessWidget {
           children: [
             TextSpan(
               text: ' $subscriberCount',
-              style: const TextStyle(
-                fontSize: 10,
-                fontWeight: FontWeight.w400,
-              ),
+              style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w400),
             ),
           ],
         ),
@@ -109,14 +112,17 @@ class ArtistActionGroup extends StatelessWidget {
       );
     }
 
-    List<M3EToggleButtonGroupAction> actions(double? width) => [
+    List<M3EToggleButtonGroupAction> actions(
+      double? subscribeWidth,
+      double? otherWidth,
+    ) => [
       if (channelId != null)
         M3EToggleButtonGroupAction(
           icon: Icon(subscribed ? Icons.check_rounded : Icons.add_rounded),
           label: label(),
           tooltip: subscribed ? 'Subscribed' : 'Subscribe',
           semanticLabel: subscribed ? 'Subscribed' : 'Subscribe',
-          width: width,
+          width: subscribeWidth,
           decoration: M3EToggleButtonDecoration(
             backgroundColor: WidgetStateProperty.all(
               subscribed ? scheme.primaryContainer : scheme.primary,
@@ -136,7 +142,7 @@ class ArtistActionGroup extends StatelessWidget {
         ),
         tooltip: 'Shuffle',
         semanticLabel: 'Shuffle',
-        width: width,
+        width: otherWidth,
         enabled: hasSongs,
       ),
       M3EToggleButtonGroupAction(
@@ -149,41 +155,59 @@ class ArtistActionGroup extends StatelessWidget {
         ),
         tooltip: 'Play radio',
         semanticLabel: 'Play radio',
-        width: width,
+        width: otherWidth,
         enabled: hasSongs,
       ),
     ];
 
-    Widget group(double? width) => M3EToggleButtonGroup(
-      type: M3EButtonGroupType.connected,
-      spacing: _segmentSpacing,
-      semanticLabel: semanticLabel,
-      overflow: M3EButtonGroupOverflow.none,
-      onSelectedIndexChanged: (i) {
-        if (i == null) return;
-        final lead = channelId == null ? -1 : 0;
-        if (i == lead && channelId != null) {
-          unawaited(state.toggleSubscribe(channelId));
-        } else if (i == lead + 1) {
-          shuffle();
-        } else if (i == lead + 2) {
-          radio();
-        }
-      },
-      actions: actions(width),
-      decoration: toggleButtonGroupDecoration(scheme),
-    );
+    Widget group(double? subscribeWidth, double? otherWidth) =>
+        M3EToggleButtonGroup(
+          type: M3EButtonGroupType.connected,
+          spacing: _segmentSpacing,
+          semanticLabel: semanticLabel,
+          overflow: M3EButtonGroupOverflow.none,
+          onSelectedIndexChanged: (i) {
+            if (i == null) return;
+            final lead = channelId == null ? -1 : 0;
+            if (i == lead && channelId != null) {
+              unawaited(state.toggleSubscribe(channelId));
+            } else if (i == lead + 1) {
+              shuffle();
+            } else if (i == lead + 2) {
+              radio();
+            }
+          },
+          actions: actions(subscribeWidth, otherWidth),
+          decoration: toggleButtonGroupDecoration(scheme),
+        );
 
     // Content-width segments keep the wide hero's name row from stretching
     // a three-button group over the whole window.
-    if (!fillWidth) return group(null);
+    if (!fillWidth) return group(null, null);
 
     return LayoutBuilder(
       builder: (context, c) {
-        final segment = ((c.maxWidth - _segmentSpacing * (count - 1)) / count)
-            .clamp(_minSegmentWidth, double.infinity);
+        final available = c.maxWidth - _segmentSpacing * (count - 1);
+        if (withCount && channelId != null) {
+          // The Subscribe segment takes its larger share (see
+          // [_subscribeSegmentShare]); Shuffle and Radio split the rest.
+          final subscribe = (available * _subscribeSegmentShare).clamp(
+            _minSegmentWidth,
+            double.infinity,
+          );
+          final other = ((available - subscribe) / (count - 1)).clamp(
+            _minSegmentWidth,
+            double.infinity,
+          );
 
-        return group(segment);
+          return group(subscribe, other);
+        }
+        final segment = (available / count).clamp(
+          _minSegmentWidth,
+          double.infinity,
+        );
+
+        return group(segment, segment);
       },
     );
   }

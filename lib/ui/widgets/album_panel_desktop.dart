@@ -318,17 +318,15 @@ class AlbumPlaylistViewDesktop extends StatelessWidget {
                         itemCount: sortedTracks.length,
                         itemBuilder: (context, i) {
                           final t = sortedTracks[i];
-                          var idx = sortedTracks.indexWhere(
-                            (e) => e.videoId == t.videoId,
-                          );
-                          if (idx < 0) idx = 0;
                           final remove = onRemoveTrack;
 
                           return TrackRow(
                             track: t,
                             index: numbered ? i + 1 : null,
                             playing: t.videoId == playingId,
-                            onPlay: () => state.playSongs(sortedTracks, idx),
+                            // The row's own position: scanning the list for
+                            // it was an O(n) lookup per row, O(n²) a page.
+                            onPlay: () => state.playSongs(sortedTracks, i),
                             rateable: account != null,
                             showPlaylists: true,
                             showViews: showViews,

@@ -69,8 +69,8 @@ double artistTitleHeight(BuildContext context) =>
 /// The Now Playing title's size and tracking: big enough to anchor the left
 /// column above the lyric line it sits beside, tighter than the type scale's
 /// default so a long title still fits one line.
-const double _nowPlayingTitleSize = 24.0;
-const double _nowPlayingTitleTracking = -0.4;
+const double _nowPlayingTitleSize = 23.0;
+const double _nowPlayingTitleTracking = -0.15;
 
 /// The style a hero title is set in: the Now Playing track title's own
 /// weight and width (a wide, rounded cut of Google Sans Flex), which an
@@ -78,9 +78,10 @@ const double _nowPlayingTitleTracking = -0.4;
 TextStyle nowPlayingTitleStyle(BuildContext context) =>
     _requiredStyle(Theme.of(context).textTheme.headlineLarge).copyWith(
       fontSize: _nowPlayingTitleSize,
-      fontWeight: FontWeight.w700,
+      fontWeight: FontWeight.w600,
       letterSpacing: _nowPlayingTitleTracking,
       height: _heroTitleLineHeight,
+      color: Theme.of(context).colorScheme.onSurface,
       fontVariations: const [
         FontVariation('ROND', 50),
         FontVariation('wdth', 105),

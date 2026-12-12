@@ -273,6 +273,39 @@ void main() {
         expect(File('${dir.path}/second.audio').existsSync(), isTrue);
       },
     );
+
+    test('a download lives outside the trimmed cache', () async {
+      final cacheDir = await Directory.systemTemp.createTemp('nt-cache-audio');
+      addTearDown(() => cacheDir.delete(recursive: true));
+      final downloadsDir = await Directory.systemTemp.createTemp('nt-cache-dl');
+      addTearDown(() => downloadsDir.delete(recursive: true));
+      // A cap smaller than one track, so the cache entry has to go.
+      const tinyCapBytes = 10;
+      final cache = AudioCache(
+        dirPath: cacheDir.path,
+        downloadsDirPath: downloadsDir.path,
+        maxBytes: () => tinyCapBytes,
+        resolveUrl: (videoId) async => null,
+      );
+      final downloaded = File('${downloadsDir.path}/kept.audio')
+        ..writeAsBytesSync(List.filled(_trimFileBytes, 1));
+      File(
+        '${cacheDir.path}/cached.audio',
+      ).writeAsBytesSync(List.filled(_trimFileBytes, 1));
+
+      // The cap is tiny, so the cache entry goes...
+      await cache.trim();
+      expect(File('${cacheDir.path}/cached.audio').existsSync(), isFalse);
+      // ...and the download is never a candidate for eviction.
+      expect(downloaded.existsSync(), isTrue);
+      expect(cache.isCached('kept'), isTrue);
+      expect(cache.completeFile('kept')?.path, downloaded.path);
+      expect(cache.usage().count, 1);
+
+      // Only the user's own removal takes it.
+      cache.removeDownload('kept');
+      expect(downloaded.existsSync(), isFalse);
+    });
   });
 
   group('AudioCache captured prefix', () {

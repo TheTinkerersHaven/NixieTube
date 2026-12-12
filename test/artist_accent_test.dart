@@ -34,6 +34,7 @@ const _artist = ArtistDetail(
   topSongs: [Track(videoId: 'v1', title: 'Song', durationSec: 120)],
   albums: [],
   subscribers: '1.24M subscribers',
+  subscriberCount: '1.24M',
 );
 
 /// Artwork store that answers the banner's palette without touching the

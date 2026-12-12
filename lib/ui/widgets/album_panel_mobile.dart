@@ -297,15 +297,15 @@ class AlbumPlaylistViewMobile extends StatelessWidget {
       itemBuilder: (context, i) {
         if (i == 0) return header;
         final t = sortedTracks[i - 1];
-        var idx = sortedTracks.indexWhere((e) => e.videoId == t.videoId);
-        if (idx < 0) idx = 0;
 
         return TrackRow(
           track: t,
           index: numbered ? i : null,
           albumRows: isAlbum,
           playing: t.videoId == playingId,
-          onPlay: () => state.playSongs(sortedTracks, idx, sourceName: title),
+          // The row's own position: scanning the list for it was an O(n)
+          // lookup per row, O(n²) a page.
+          onPlay: () => state.playSongs(sortedTracks, i - 1, sourceName: title),
           rateable: account != null,
           showPlaylists: true,
           showViews: showViews,

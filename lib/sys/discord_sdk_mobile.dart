@@ -77,8 +77,22 @@ class DiscordSdkPresence extends DiscordPresenceBase {
   bool _started = false;
   Timer? _retryTimer;
   int _nonce = 0;
-  String? _lastFrame;
+
+  /// The frame content last sent, without its nonce: every frame carries a
+  /// fresh nonce, so comparing whole frames never deduped anything and the
+  /// 2 Hz player emissions kept pushing SET_ACTIVITY frames (which Discord
+  /// rate-limits, and which wake the app for nothing). Null forces a push.
+  String? _lastSent;
+
+  /// Set once the host disposed this service: an in-flight handshake that
+  /// completes afterwards must not notify.
+  bool _disposed = false;
+
   DateTime? _pausedAt;
+
+  /// The track [_pausedAt] belongs to: a new track starts its pause clock
+  /// over instead of inheriting the last one's.
+  String? _pausedVideoId;
   PlayerState? _last;
 
   /// Handshakes tried in this run, so only the first one is immediate.
@@ -128,9 +142,17 @@ class DiscordSdkPresence extends DiscordPresenceBase {
     }
     final track = s.current;
     if (track == null) {
+      _pausedAt = null;
+      _pausedVideoId = null;
       await _send(null);
 
       return;
+    }
+    // A pause clock belongs to its track: carrying it over hid a new track
+    // the moment it started, because the old track's pause was long past.
+    if (_pausedVideoId != track.videoId) {
+      _pausedVideoId = track.videoId;
+      _pausedAt = null;
     }
     final pausedAt = _pausedAt;
     if (s.playing) {
@@ -156,7 +178,7 @@ class DiscordSdkPresence extends DiscordPresenceBase {
     if (_enabled == value) return;
     _enabled = value;
     if (!value) {
-      _lastFrame = null;
+      _lastSent = null;
       unawaited(_send(null));
       unawaited(_methodChannel.invokeMethod('disconnect'));
       _connected = false;
@@ -172,7 +194,7 @@ class DiscordSdkPresence extends DiscordPresenceBase {
   void setAppId(String value) {
     if (_appId == value) return;
     _appId = value;
-    _lastFrame = null;
+    _lastSent = null;
     unawaited(_methodChannel.invokeMethod('disconnect'));
     _connected = false;
     if (_enabled) unawaited(_connect());
@@ -181,7 +203,7 @@ class DiscordSdkPresence extends DiscordPresenceBase {
   @override
   void setStatusText(DiscordStatusText mode) {
     _statusText = mode;
-    _lastFrame = null; // re-push with the new status line
+    _lastSent = null; // re-push with the new status line
     notifyListeners();
     final last = _last;
     if (_enabled && _connected && last != null) unawaited(update(last));
@@ -194,7 +216,7 @@ class DiscordSdkPresence extends DiscordPresenceBase {
 
   @override
   Future<void> shutdown() async {
-    _lastFrame = null;
+    _lastSent = null;
     await _send(null);
     await _methodChannel.invokeMethod('disconnect');
     _connected = false;
@@ -202,6 +224,7 @@ class DiscordSdkPresence extends DiscordPresenceBase {
 
   @override
   void dispose() {
+    _disposed = true;
     _retryTimer?.cancel();
     _eventsChannel.setMethodCallHandler(null);
     unawaited(_methodChannel.invokeMethod('disconnect'));
@@ -209,6 +232,9 @@ class DiscordSdkPresence extends DiscordPresenceBase {
   }
 
   void _setStatus(String value) {
+    // An in-flight handshake can complete after teardown: notifying then
+    // asserts in debug.
+    if (_disposed) return;
     if (_status != value) {
       _status = value;
       notifyListeners();
@@ -278,17 +304,24 @@ class DiscordSdkPresence extends DiscordPresenceBase {
   }
 
   Future<void> _send(DiscordActivity? activity) async {
+    final content = setActivityFrameJson(
+      processId: pid,
+      activity: activity,
+      nonce: '',
+    );
+    if (content == _lastSent) return;
+    _lastSent = content;
     final frame = setActivityFrameJson(
       processId: pid,
       activity: activity,
       nonce: '$pid-${_nonce++}',
     );
-    if (frame == _lastFrame) return;
-    _lastFrame = frame;
     try {
       await _methodChannel.invokeMethod('sendFrame', {'json': frame});
     } on Object catch (e) {
       _log.w('sendFrame failed: $e');
+      // The frame never left: let the next emission try again.
+      _lastSent = null;
     }
   }
 }

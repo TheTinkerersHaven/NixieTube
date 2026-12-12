@@ -122,6 +122,28 @@ String cacheDirPath() {
   return '$base/nixietube';
 }
 
+/// Application data dir for what the user keeps across cache wipes:
+/// explicit downloads (`~/.local/share/nixietube/downloads` on desktop,
+/// `downloads` inside the app sandbox on mobile), created on access.
+Directory downloadsDir() =>
+    Directory(downloadsDirPath())..createSync(recursive: true);
+
+/// [downloadsDir]'s path, resolved without creating the directory.
+///
+/// The persistent root, not the cache one: a song the user downloaded is
+/// theirs, and a cache cleaner (or Android trimming the cache) must not take
+/// it. [cacheDirPath] holds only what can be fetched again.
+String downloadsDirPath() {
+  final root = _mobileSupportRoot;
+  if (root != null) return '$root/downloads';
+  final configured = Platform.environment['XDG_DATA_HOME'];
+  final base = (configured != null && configured.isNotEmpty)
+      ? configured
+      : '${Platform.environment['HOME'] ?? '.'}/.local/share';
+
+  return '$base/nixietube/downloads';
+}
+
 /// Application log dir (`~/.cache/nixietube/logs` on desktop, `logs`
 /// beside the settings on mobile), created on access.
 ///

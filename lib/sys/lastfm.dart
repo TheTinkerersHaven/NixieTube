@@ -10,12 +10,11 @@ import 'dart:convert' show jsonDecode, utf8;
 
 import 'package:crypto/crypto.dart' show md5;
 import 'package:dio/dio.dart';
-import 'package:flutter/foundation.dart' show ChangeNotifier;
 
 import 'package:nixietube/core/models/models.dart' show Track;
-import 'package:nixietube/core/player/player_state.dart' show PlayerState;
 import 'package:nixietube/sys/http_client.dart' show newResilientClient;
 import 'package:nixietube/sys/log.dart' show TaggedLog;
+import 'package:nixietube/sys/scrobble_session.dart';
 import 'package:nixietube/sys/sys_config.dart' show SysConfig;
 
 /// Last.fm API endpoint for all signed calls.
@@ -38,67 +37,16 @@ const defaultLastfmApiKey = '38d8a6ea0a40c47f428cbe7b887480f4';
 /// reason and overridden by the Settings field.
 const defaultLastfmSecret = '0dc85259b68c9164d18b490b04812857';
 
-/// Minimum track length worth scrobbling, in seconds (Last.fm rule).
-const minScrobbleDurationSec = 30;
-
-/// Scrobble once playback passes this many seconds regardless of track length.
-const scrobbleCapSec = 240;
-
-/// Backward seek that counts as a restarted play rather than a position update.
-const seekBackToleranceMs = 2000;
-
-/// How many times one play may try to submit a scrobble before giving up.
-const maxScrobbleAttempts = 3;
-
-/// Playback that must pass before a refused scrobble is tried again. The
-/// threshold stays true for the rest of the track, so retrying on every
-/// emission would send one request every 500 ms for as long as it plays.
-const scrobbleRetryDelayMs = 20000;
-
 /// Max characters of an error message kept in status text.
 const _errorSnippetLen = 80;
 
 /// User-Agent sent with Last.fm API calls.
 const _lastfmUserAgent = 'NixieTube/1.0';
 
-/// One play's scrobble bookkeeping, reset on every new track or restart.
-class ScrobbleProgress {
-  /// The track this bookkeeping belongs to, or null before anything played.
-  String? videoId;
-
-  /// The play's start as Unix seconds, which is the timestamp the scrobble
-  /// reports.
-  int startEpochSec = 0;
-
-  /// The position the engine last reported, in milliseconds, which is what a
-  /// backwards jump is measured against.
-  int lastPositionMs = 0;
-
-  /// Whether the scrobble for this play has already been accepted.
-  bool scrobbled = false;
-
-  /// Submissions this play has already failed.
-  int failures = 0;
-
-  /// Position the next submission may be tried at, after a failure.
-  int retryAtMs = 0;
-
-  /// Whether "now playing" has gone out for this play. A restored session
-  /// emits its track paused, so the announcement waits for the first
-  /// audible emission instead of being lost.
-  bool announced = false;
-
-  /// Starts the bookkeeping over: a new track, or the same one restarted.
-  void restart(String? videoId, int startEpochSec) {
-    this.videoId = videoId;
-    this.startEpochSec = startEpochSec;
-    lastPositionMs = 0;
-    scrobbled = false;
-    failures = 0;
-    retryAtMs = 0;
-    announced = false;
-  }
-}
+/// The HTTP status range a Last.fm API answer has to fall in; anything
+/// outside it is reported as an error instead of being read as a reply.
+const _httpOkMin = 200;
+const _httpOkMax = 300;
 
 /// Primary artist name: only the first artist goes to the scrobbler. Falls
 /// back to the joined credit line (which is empty for an unlinked track).
@@ -155,8 +103,9 @@ String cleanInfoTitle(String title) {
 /// [defaultLastfmApiKey]/[defaultLastfmSecret] when the fields are left
 /// empty; the session key persists in [SysConfig] after the browser
 /// approval. All network use is opt-in via `SysConfig.lastfmEnabled`.
-/// A [ChangeNotifier] so the Settings card can watch [status].
-class LastFmService extends ChangeNotifier {
+/// A [ScrobbleSession] (a ChangeNotifier) so the Settings card can watch
+/// [status].
+class LastFmService extends ScrobbleSession {
   /// Creates the client over the persisted settings, taking `dio` only as the
   /// seam a test uses instead of the shared resilient client, and reads the
   /// stored status straight away so the Settings card has one to show.
@@ -169,21 +118,11 @@ class LastFmService extends ChangeNotifier {
   late final SysConfig _config;
   late final Dio _dio;
 
-  final ScrobbleProgress _progress = ScrobbleProgress();
-
   String _status = 'disabled';
 
-  /// The newest emission waiting to be handled.
-  ///
-  /// Emissions arrive twice a second and each one may wait on an HTTP round
-  /// trip, so only the latest is kept: serialising them one by one let a
-  /// stalled request build a backlog of positions (and delayed the
-  /// scrobble behind it by the whole stall).
-  PlayerState? _pending;
-
-  /// Set while [_drain] is running; every emission that arrives meanwhile
-  /// shares it, so two emissions can never both send the same play.
-  Completer<void>? _drain;
+  /// Set once the host disposed this service: an in-flight signed request
+  /// that completes afterwards must not notify.
+  bool _disposed = false;
 
   /// Human-readable state: "disabled", "signed in as …", "signed out",
   /// or "error: …".
@@ -191,6 +130,9 @@ class LastFmService extends ChangeNotifier {
 
   /// Currently linked Last.fm username, or empty when logged out.
   String get username => _config.lastfmUsername;
+
+  @override
+  bool get readyToSend => ready();
 
   /// Effective API key: the Settings value, or the bundled shared
   /// credentials when the field is empty.
@@ -343,27 +285,41 @@ class LastFmService extends ChangeNotifier {
     return ok;
   }
 
-  /// Watches one player emission: now-playing on each new track, one scrobble
-  /// per play once the standard threshold passes. Awaitable for tests; the
-  /// playback watcher drives it fire-and-forget per emission.
-  Future<void> update(PlayerState s) {
-    _pending = s;
-    final running = _drain;
-    if (running != null) return running.future;
-    final completer = Completer<void>();
-    _drain = completer;
-    unawaited(_drainStates(completer));
+  @override
+  Future<void> announce(Track track) => _pushNowPlaying(track);
 
-    return completer.future;
+  @override
+  Future<bool> submit(
+    Track track, {
+    required int timestampSec,
+    required int durationSec,
+  }) => scrobble(
+    artist: lastfmArtistName(track),
+    track: cleanScrobbleTitle(track.title),
+    timestampSec: timestampSec,
+    album: track.album?.name,
+    durationSec: durationSec,
+  );
+
+  @override
+  void onScrobbleFailed(Track track, int failures) {
+    _log.d(
+      'scrobble attempt $failures failed for ${track.videoId}; retrying '
+      'after ${scrobbleRetryDelayMs ~/ 1000}s of playback',
+    );
   }
 
   @override
   void dispose() {
+    _disposed = true;
     _dio.close();
     super.dispose();
   }
 
   void _setStatus(String value) {
+    // A signed request can complete after teardown: notifying then asserts
+    // in debug.
+    if (_disposed) return;
     if (_status != value) {
       _status = value;
       notifyListeners();
@@ -489,114 +445,15 @@ class LastFmService extends ChangeNotifier {
       ),
     );
     final decoded = _decodeBody(res.data);
+    // A non-2xx answer is not an answer from Last.fm's API. The shared
+    // client accepts every status, so without this a gateway or
+    // maintenance page would decode as "no error field" and a scrobble
+    // would be marked sent that never was.
+    final status = res.statusCode ?? 0;
+    if (status < _httpOkMin || status >= _httpOkMax) {
+      return {'error': status, 'message': 'HTTP $status'};
+    }
 
     return decoded ?? const {};
-  }
-
-  Future<void> _drainStates(Completer<void> completer) async {
-    try {
-      while (true) {
-        final next = _pending;
-        if (next == null) return;
-        _pending = null;
-        try {
-          await _handleState(next, _progress);
-        } on Object catch (_) {
-          // One failed emission must not stall the ones behind it.
-        }
-      }
-    } finally {
-      if (identical(_drain, completer)) _drain = null;
-      if (!completer.isCompleted) completer.complete();
-    }
-  }
-
-  /// Routes one player emission to a track start or a progress update.
-  Future<void> _handleState(PlayerState s, ScrobbleProgress progress) async {
-    final track = s.current;
-    final videoId = track?.videoId;
-    final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    if (videoId == null || videoId != progress.videoId) {
-      progress.restart(videoId, nowSec);
-      // A restored session emits the track it was left on with the player
-      // paused: announcing it would show "now playing" on the profile for a
-      // song the user never started.
-      if (videoId != null && track != null && ready() && s.playing) {
-        progress.announced = true;
-        await _pushNowPlaying(track);
-      }
-
-      return;
-    }
-    if (track == null) {
-      progress.lastPositionMs = s.positionMs;
-
-      return;
-    }
-    // The same track can start over (repeat-one, a seek to the top, the
-    // first row again), which is a new play even when the previous one was
-    // already scrobbled: this has to run before the scrobbled latch.
-    if (s.positionMs < progress.lastPositionMs - seekBackToleranceMs) {
-      progress.restart(videoId, nowSec);
-      if (ready() && s.playing) {
-        progress.announced = true;
-        await _pushNowPlaying(track);
-      }
-      progress.lastPositionMs = s.positionMs;
-
-      return;
-    }
-    // The first audible emission of a restored session announces the
-    // track: the restore itself came in paused, so nothing was sent then,
-    // and without this the song you resumed was never shown as playing.
-    if (ready() && s.playing && !progress.announced) {
-      progress.announced = true;
-      await _pushNowPlaying(track);
-    }
-    if (ready() && !progress.scrobbled) {
-      await _handleProgress(s, track, progress);
-    }
-    progress.lastPositionMs = s.positionMs;
-  }
-
-  /// Scrobbles once playback passes the threshold.
-  Future<void> _handleProgress(
-    PlayerState s,
-    Track track,
-    ScrobbleProgress progress,
-  ) async {
-    var durationSec = track.durationSec;
-    if (durationSec <= 0) {
-      final fromState = s.durationMs ~/ 1000;
-      durationSec = fromState > 0 ? fromState : 0;
-    }
-    if (durationSec <= 0) return;
-    if (durationSec <= minScrobbleDurationSec) return;
-    final half = durationSec * 1000 ~/ 2;
-    final thresholdMs = half < scrobbleCapSec * 1000
-        ? half
-        : scrobbleCapSec * 1000;
-    if (!s.playing || s.positionMs < thresholdMs) return;
-    if (progress.failures >= maxScrobbleAttempts) return;
-    if (s.positionMs < progress.retryAtMs) return;
-    final ok = await scrobble(
-      artist: lastfmArtistName(track),
-      track: cleanScrobbleTitle(track.title),
-      timestampSec: progress.startEpochSec,
-      album: track.album?.name,
-      durationSec: durationSec,
-    );
-    if (ok) {
-      progress.scrobbled = true;
-
-      return;
-    }
-    progress.failures++;
-    progress.retryAtMs = s.positionMs + scrobbleRetryDelayMs;
-    _log.d(
-      'scrobble attempt ${progress.failures} failed for '
-      '${track.videoId}; retrying after '
-      '${scrobbleRetryDelayMs ~/ 1000}s of playback',
-    );
   }
 }

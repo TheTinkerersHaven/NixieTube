@@ -52,6 +52,10 @@ class _Engine implements PlayerEngine {
   void addListener(PlayerEngineListener listener) => listeners.add(listener);
 
   @override
+  void removeListener(PlayerEngineListener listener) =>
+      listeners.remove(listener);
+
+  @override
   Future<String?> play(String url, {String? nextUrl}) async {
     played.add(url);
     queued = nextUrl;

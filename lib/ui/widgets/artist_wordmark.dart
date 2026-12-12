@@ -164,7 +164,8 @@ class _ArtistWordmarkState extends State<ArtistWordmark> {
     Widget image = Image.memory(
       cutout.png,
       fit: BoxFit.contain,
-      alignment: widget.compact ? Alignment.bottomCenter : Alignment.bottomLeft,    // stop putting this back to center and centerLeft!
+      // stop putting this back to center and centerLeft!
+      alignment: widget.compact ? Alignment.bottomCenter : Alignment.bottomLeft,
       filterQuality: FilterQuality.high,
       gaplessPlayback: true,
       semanticLabel: widget.name,

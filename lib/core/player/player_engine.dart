@@ -79,4 +79,8 @@ abstract interface class PlayerEngine {
 
   /// Subscribes a playback listener.
   void addListener(PlayerEngineListener listener);
+
+  /// Unsubscribes a playback listener, so a disposed controller is no
+  /// longer reachable from the engine.
+  void removeListener(PlayerEngineListener listener);
 }

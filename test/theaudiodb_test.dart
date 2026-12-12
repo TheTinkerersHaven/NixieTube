@@ -43,10 +43,6 @@ void main() {
     if (artist == null) fail('the artist should be found');
     expect(artist.name, 'Porter Robinson');
     expect(artist.biography, 'A producer from Chapel Hill.');
-    expect(artist.genre, 'Electronic');
-    expect(artist.style, 'Electro house');
-    expect(artist.formedYear, '2010');
-    expect(artist.label, 'Mom + Pop');
     expect(artist.logo, _logoUrl);
 
     // The same name is not asked for twice.

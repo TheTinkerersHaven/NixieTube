@@ -56,6 +56,9 @@ class FakeEngine implements PlayerEngine {
   Future<void> release() async {}
   @override
   void addListener(PlayerEngineListener listener) {}
+
+  @override
+  void removeListener(PlayerEngineListener listener) {}
 }
 
 /// A minimal [InnerTube] that never hits the network. Override the

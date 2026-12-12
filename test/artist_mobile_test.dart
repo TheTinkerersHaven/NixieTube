@@ -69,6 +69,7 @@ const _artist = ArtistDetail(
   relatedPlaylists: [_railItem],
   similarArtists: [_railItem],
   subscribers: '1.24M subscribers',
+  subscriberCount: '1.24M',
   songsPlaylistId: 'VLtopSongs',
 );
 
@@ -142,8 +143,10 @@ void main() {
     expect(find.byType(DetailHeader), findsNothing);
     expect(find.byType(ArtistPanelMobile), findsOneWidget);
 
-    // The hero carries the name and the raw subscriber count.
-    expect(find.text('1.24M subscribers'), findsOneWidget);
+    // The count rides inside the panel's Subscribe segment; the hero
+    // carries only the name.
+    expect(find.text('1.24M subscribers'), findsNothing);
+    expect(find.text('Subscribe 1.24M', findRichText: true), findsWidgets);
 
     // Subscribe, Shuffle and Radio live in a single connected M3E button
     // group below the hero (no duplicate Subscribe pill in the hero), and
@@ -178,7 +181,7 @@ void main() {
       findsWidgets,
     );
     expect(find.text('Play all'), findsWidgets);
-    expect(find.text('Subscribe'), findsWidgets);
+    expect(find.text('Subscribe 1.24M', findRichText: true), findsWidgets);
 
     // Top-song rows keep their cover thumbnail and the fixed index.
     expect(
@@ -203,22 +206,15 @@ void main() {
       of: find.byType(SliverAppBar),
       matching: find.text(text),
     );
-    // No subscribe pill on phones, so the name leads the hero: it sits in
-    // the middle of the banner with the subscriber count under it.
+    // No subscribe pill on phones, so the name leads the hero alone: it
+    // sits in the middle of the banner (the count rides in the panel's
+    // Subscribe segment below it).
     expect(
       tester.widget<Text>(heroText('Test Artist')).textAlign,
       TextAlign.center,
     );
     expect(
       tester.getRect(heroText('Test Artist')).center.dx,
-      closeTo(_phoneCenterX, _tolerance),
-    );
-    expect(
-      tester.widget<Text>(heroText('1.24M subscribers')).textAlign,
-      TextAlign.center,
-    );
-    expect(
-      tester.getRect(heroText('1.24M subscribers')).center.dx,
       closeTo(_phoneCenterX, _tolerance),
     );
   });

@@ -29,11 +29,7 @@ class Thumbnail {
   /// Height in pixels, or 0 when the response gave none.
   final int height;
 
-  /// Shift building a height ceiling `clamp` needs but can never reach.
-  static const int _heightCeilingShift = 31;
-
   static final RegExp _squareSizeRe = RegExp(r'=w(\d+)-h(\d+)(?:\D|$)');
-  static final RegExp _whSizeRe = RegExp(r'=w(\d+)-h(\d+)');
 
   /// True when the thumbnail is square, using explicit dimensions or the
   /// Google `=w{W}-h{H}` URL sizing suffix as fallback.
@@ -49,29 +45,6 @@ class Thumbnail {
 
   @override
   int get hashCode => Object.hash(url, width, height);
-
-  /// Returns a copy requesting a larger rendition from Google image
-  /// servers. Never downscales or distorts.
-  Thumbnail upscaledTo(int targetWidth) {
-    if (targetWidth <= 0 || (width > 0 && width >= targetWidth)) return this;
-    if (width > 0 && height > 0 && _whSizeRe.hasMatch(url)) {
-      final newH = (targetWidth * height ~/ width).clamp(
-        1,
-        1 << _heightCeilingShift,
-      );
-
-      return Thumbnail(
-        url.replaceFirst(_whSizeRe, '=w$targetWidth-h$newH'),
-        width: width,
-        height: height,
-      );
-    }
-    if (!_whSizeRe.hasMatch(url)) {
-      return Thumbnail('$url=w$targetWidth', width: width, height: height);
-    }
-
-    return this;
-  }
 
   @override
   bool operator ==(Object other) =>

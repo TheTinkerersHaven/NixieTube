@@ -251,7 +251,7 @@ void main() {
       );
       final tube = InnerTube(auth: auth, dio: client);
 
-      final liked = await tube.likedVideos();
+      final liked = await tube.likedVideos() ?? const [];
       // Newest like first, across both pages.
       expect(liked.map((t) => t.title).toList(), ['a', 'b', 'c', 'd']);
       // The playlist page, its sorted shelf and that shelf's next page.
@@ -278,7 +278,7 @@ void main() {
 
       // The sorted reload answered nothing, but the page itself lists the
       // songs: an empty answer must not become an empty liked list.
-      final liked = await tube.likedVideos();
+      final liked = await tube.likedVideos() ?? const [];
       expect(liked.map((t) => t.title).toList(), ['Page song']);
       tube.close();
     });
@@ -290,7 +290,7 @@ void main() {
       );
       final tube = InnerTube(auth: auth, dio: client);
 
-      final liked = await tube.likedVideos(max: 1);
+      final liked = await tube.likedVideos(max: 1) ?? const [];
       expect(liked.map((t) => t.title).toList(), ['a']);
       tube.close();
     });
@@ -304,7 +304,7 @@ void main() {
       );
       final tube = InnerTube(auth: auth, dio: client);
 
-      final liked = await tube.likedVideos(max: 2);
+      final liked = await tube.likedVideos(max: 2) ?? const [];
       expect(liked.length, 2);
       expect(server.calls, 2);
       tube.close();
@@ -324,7 +324,7 @@ void main() {
       });
       final tube = InnerTube(auth: auth, dio: client);
 
-      final liked = await tube.likedVideos(max: 1);
+      final liked = await tube.likedVideos(max: 1) ?? const [];
       expect(liked.map((t) => t.title).toList(), ['Newest']);
       tube.close();
     });
@@ -339,7 +339,7 @@ void main() {
       );
       final tube = InnerTube(auth: auth, dio: client);
 
-      final liked = await tube.likedVideos();
+      final liked = await tube.likedVideos() ?? const [];
       expect(liked.map((t) => t.title).toList(), ['Playlist song']);
       // The playlist header counts every entry, the shelf renders
       // fewer — the app reports the playlist's own count.
@@ -360,7 +360,7 @@ void main() {
       );
       final tube = InnerTube(auth: auth, dio: client);
 
-      final liked = await tube.likedVideos();
+      final liked = await tube.likedVideos() ?? const [];
       expect(liked.map((t) => t.title).toList(), ['Newest', 'Middle', 'Older']);
       tube.close();
     });
@@ -375,7 +375,7 @@ void main() {
       );
       final tube = InnerTube(auth: auth, dio: client);
 
-      final liked = await tube.likedVideos();
+      final liked = await tube.likedVideos() ?? const [];
       expect(liked.map((t) => t.title).toList(), ['Repeat']);
       tube.close();
     });
@@ -408,7 +408,7 @@ void main() {
       });
       final tube = InnerTube(auth: auth, dio: client);
 
-      final liked = await tube.likedVideos(max: 1);
+      final liked = await tube.likedVideos(max: 1) ?? const [];
       expect(liked.single.durationSec, _timedRowDurationSec);
       tube.close();
     });

@@ -51,23 +51,6 @@ class SearchUiState {
 
   /// The failure rendered for the user, or null when the search did not fail.
   String? error;
-
-  /// Creates a copy with optional overrides.
-  SearchUiState copyWith({
-    String? query,
-    bool? loading,
-    Map<String, List<ShelfItem>>? sections,
-    ShelfItem? bestMatch,
-    String? error,
-  }) {
-    return SearchUiState(
-      query: query ?? this.query,
-      loading: loading ?? this.loading,
-      sections: sections ?? this.sections,
-      bestMatch: bestMatch,
-      error: error,
-    );
-  }
 }
 
 /// Search state: the current query, its results and the query history.
