@@ -32,6 +32,7 @@ if (typeof globalThis.self === "undefined") {
 if (typeof globalThis.window === "undefined") {
   globalThis.window = globalThis;
 }
+globalThis.window.location = globalThis.location;
 var _yt_player = {};
 (function (g) {
   "use strict";
@@ -51892,6 +51893,7 @@ var _yt_player = {};
   g.ma = this || self;
   ya = "closure_uid_" + (Math.random() * 1000000000 >>> 0);
   paa = 0;
+  g.Ha(Ia, Error);
   Ia.prototype.name = "CustomError";
   var Fba;
   var Aeb = {
@@ -55758,6 +55760,7 @@ var _yt_player = {};
   g.Nj.prototype.preventDefault = function () {
     this.defaultPrevented = !0;
   };
+  g.Ha(Oj, g.Nj);
   Oj.prototype.init = function (a, b) {
     var c = this.type = a.type, d = a.changedTouches && a.changedTouches.length ? a.changedTouches[0] : null;
     this.target = a.target || a.srcElement;
@@ -55833,6 +55836,7 @@ var _yt_player = {};
     });
   };
   var Zj = "closure_lm_" + (Math.random() * 1000000 | 0), bk = {}, Zia = 0, ck = "__closure_events_fn_" + (Math.random() * 1000000000 >>> 0);
+  g.Ha(g.dk, g.ci);
   g.dk.prototype[Tia] = !0;
   g.G = g.dk.prototype;
   g.G.addEventListener = function (a, b, c, d) {
@@ -55999,7 +56003,9 @@ var _yt_player = {};
     this.J = !1;
   };
   var uja = pe;
+  g.Ha(wk, Ia);
   wk.prototype.name = "cancel";
+  g.Ha(g.xk, g.dk);
   g.G = g.xk.prototype;
   g.G.enabled = !1;
   g.G.ue = null;
@@ -56083,10 +56089,12 @@ var _yt_player = {};
     "\u000b": "\\u000b"
   }, Dja = (/\uffff/).test("￿") ? /[\\"\x00-\x1f\x7f-\uffff]/g : /[\\"\x00-\x1f\x7f-\xff]/g;
   var ihb;
+  g.Ha(Gk, Hja);
   Gk.prototype.j = function () {
     return new XMLHttpRequest();
   };
   ihb = new Gk();
+  g.Ha(g.Hk, g.dk);
   var jhb = /^https?$/i, khb = ["POST", "PUT"], Ija = [];
   g.G = g.Hk.prototype;
   g.G.Da = function () {
@@ -56940,6 +56948,7 @@ var _yt_player = {};
       Object.setPrototypeOf(this, new.target.prototype);
     }
   };
+  g.Ha(g.sl, Hja);
   g.sl.prototype.j = function (a) {
     var b = new tl(this.D, this.B, this.C);
     this.A && b.setCredentialsMode(this.A);
@@ -56949,6 +56958,7 @@ var _yt_player = {};
   g.sl.prototype.setCredentialsMode = function (a) {
     this.A = a;
   };
+  g.Ha(tl, g.dk);
   g.G = tl.prototype;
   g.G.open = function (a, b) {
     if (this.readyState != 0) throw (this.abort(), Error("Error reopening a connection"));
@@ -57157,6 +57167,7 @@ var _yt_player = {};
       this.add(d, c);
     }, this);
   };
+  g.Ha(g.Jl, g.ci);
   var Ehb = [];
   g.G = g.Jl.prototype;
   g.G.listen = function (a, b, c, d) {
@@ -57967,8 +57978,10 @@ var _yt_player = {};
     return a instanceof Error;
   };
   var $la = {};
+  g.Ha(Xl, Ia);
   Xl.prototype.message = "Deferred has already fired";
   Xl.prototype.name = "AlreadyCalledError";
+  g.Ha(bm, Ia);
   bm.prototype.message = "Deferred was canceled";
   bm.prototype.name = "CanceledError";
   ama.prototype.throwError = function () {
@@ -58260,6 +58273,7 @@ var _yt_player = {};
     }
   };
   var tm;
+  g.Ha(g.wm, g.ci);
   g.wm.prototype.start = function () {
     this.stop();
     this.C = !1;
@@ -58280,6 +58294,7 @@ var _yt_player = {};
     this.stop();
     g.wm.Vh.ka.call(this);
   };
+  g.Ha(g.xm, g.ci);
   g.G = g.xm.prototype;
   g.G.A = 0;
   g.G.ka = function () {
@@ -58331,6 +58346,7 @@ var _yt_player = {};
       this.stop();
     }
   };
+  g.Ha(g.Jm, g.dk);
   g.G = g.Jm.prototype;
   g.G.isPlaying = function () {
     return this.Ta == 1;
@@ -58363,6 +58379,7 @@ var _yt_player = {};
     a.innerHTML = rc(b);
     return g.Rd(a.firstChild, "transition") != "";
   });
+  g.Ha(Km, g.Jm);
   g.G = Km.prototype;
   g.G.play = function () {
     if (this.isPlaying()) return !1;
@@ -58467,6 +58484,7 @@ var _yt_player = {};
     } else if (Meb) return (a = Tm(/Android\s+([0-9.]+)/)) ? a : Tm(/Version\/([0-9.]+)/);
     return "";
   })();
+  g.Ha(g.Vm, g.ci);
   g.G = g.Vm.prototype;
   g.G.subscribe = function (a, b, c) {
     var d = this.A[a];
@@ -58547,6 +58565,7 @@ var _yt_player = {};
   g.Wm.prototype.remove = function (a) {
     this.j.remove(a);
   };
+  g.Ha(Xm, g.Wm);
   Xm.prototype.set = function (a, b) {
     Xm.Vh.set.call(this, a, Oma(b));
   };
@@ -58561,6 +58580,7 @@ var _yt_player = {};
     } else a = void 0;
     return a;
   };
+  g.Ha(Ym, Xm);
   Ym.prototype.set = function (a, b, c) {
     if (b = Oma(b)) {
       if (c) {
@@ -58578,6 +58598,8 @@ var _yt_player = {};
     var c = Ym.Vh.A.call(this, a);
     if (c) if (!b && g.Pma(c)) Ym.prototype.remove.call(this, a); else return c;
   };
+  g.Ha(g.$m, Ym);
+  g.Ha(an, Qma);
   an.prototype[Symbol.iterator] = function () {
     return g.Pm(this.uo(!0)).j();
   };
@@ -58585,6 +58607,7 @@ var _yt_player = {};
     var a = Array.from(this);
     for (let b of a) this.remove(b);
   };
+  g.Ha(bn, an);
   g.G = bn.prototype;
   g.G.isAvailable = function () {
     if (this.A === null) {
@@ -58640,6 +58663,9 @@ var _yt_player = {};
     cn(this);
     return this.j.key(a);
   };
+  g.Ha(dn, bn);
+  g.Ha(Rma, bn);
+  g.Ha(en, an);
   en.prototype.set = function (a, b) {
     this.A.set(this.j + a, b);
   };
