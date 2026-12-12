@@ -807,6 +807,7 @@ class ArtistDetail {
     this.songsPlaylistId,
     this.songsPlaylistParams,
     this.subscribers = '',
+    this.subscriberCount = '',
   });
 
   /// The artist's name as the channel spells it.
@@ -843,6 +844,10 @@ class ArtistDetail {
   /// The subscriber count as YouTube words it ("1.2M subscribers"), empty
   /// when the page gave none.
   final String subscribers;
+
+  /// The same count in YouTube's short form ("1.2M"), for places with no
+  /// room for the noun; empty when the page gave none.
+  final String subscriberCount;
 
   /// Largest thumbnail by width, regardless of shape.
   String? get bestArtwork {
@@ -883,6 +888,7 @@ class ArtistDetail {
     songsPlaylistId: songsPlaylistId,
     songsPlaylistParams: songsPlaylistParams,
     subscribers: subscribers,
+    subscriberCount: subscriberCount,
   );
 }
 

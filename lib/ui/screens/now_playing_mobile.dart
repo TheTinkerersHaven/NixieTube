@@ -74,11 +74,6 @@ double _deckBudget(BuildContext context) {
   return _deckBaseDp + (scale - 1) * _deckPerScaleDp;
 }
 
-/// White over the artwork at these alphas: the transport's action pills,
-/// and the layer a press paints under the pointer.
-const _actionPillAlpha = 0.08;
-const _actionLayerAlpha = 0.12;
-
 class _NowPlayingMobileState extends State<NowPlayingMobile> {
   final M3EMenuController _menuController = M3EMenuController();
   RatingStatus? _pendingRating;
@@ -258,8 +253,8 @@ class _NowPlayingMobileState extends State<NowPlayingMobile> {
     final sourceName = context.select<AppState, String>(
       (s) => s.playerState.queueSourceName,
     );
-    final actionPillBg = Colors.white.withValues(alpha: _actionPillAlpha);
-    final actionLayerBg = Colors.white.withValues(alpha: _actionLayerAlpha);
+    final actionPillBg = nowPlayingGlass();
+    final actionLayerBg = nowPlayingGlassLayer();
 
     return GestureDetector(
       behavior: HitTestBehavior.translucent,
@@ -436,8 +431,8 @@ class _NowPlayingMobileState extends State<NowPlayingMobile> {
                                 borderRadius: const BorderRadius.all(
                                   Radius.circular(999),
                                 ),
-                                border: Border.all(
-                                  color: Colors.white.withValues(alpha: 0.1),
+                                border: Border.fromBorderSide(
+                                  nowPlayingGlassEdge(),
                                 ),
                               ),
                               child: Row(
@@ -634,9 +629,7 @@ class _NowPlayingMobileState extends State<NowPlayingMobile> {
                   decoration: BoxDecoration(
                     color: actionPillBg,
                     borderRadius: const BorderRadius.all(Radius.circular(999)),
-                    border: Border.all(
-                      color: Colors.white.withValues(alpha: 0.1),
-                    ),
+                    border: Border.fromBorderSide(nowPlayingGlassEdge()),
                   ),
                   child: Row(
                     children: [

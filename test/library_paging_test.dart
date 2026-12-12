@@ -259,6 +259,30 @@ void main() {
       tube.close();
     });
 
+    test('reads the page when the newest-first reload fails', () async {
+      final client = mockDio((options) async {
+        final body = jsonDecode(options.data as String) as Map<String, dynamic>;
+        if (body['continuation'] == 'sort-newest') {
+          return (
+            200,
+            jsonEncode({
+              'error': {'code': 500},
+            }),
+          );
+        }
+        expect(body['browseId'], 'VLLM');
+
+        return (200, jsonEncode(_playlistPage([('p', 'Page song', 100)])));
+      });
+      final tube = InnerTube(auth: auth, dio: client);
+
+      // The sorted reload answered nothing, but the page itself lists the
+      // songs: an empty answer must not become an empty liked list.
+      final liked = await tube.likedVideos();
+      expect(liked.map((t) => t.title).toList(), ['Page song']);
+      tube.close();
+    });
+
     test('stops when the shelf runs out of tokens', () async {
       final server = _LikedServer(playlist: [('a', 'a', 100)]);
       final client = mockDio(

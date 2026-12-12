@@ -1834,17 +1834,36 @@ ArtistDetail? buildArtist(dynamic res) {
       findFirst(res, 'musicImmersiveHeaderRenderer') ??
       findFirst(res, 'musicVisualHeaderRenderer');
   if (header is! Map) return null;
+  // The header's subscribe button carries the count: `subscribeButtonRenderer`
+  // in current responses (`longSubscriberCountText` words it "1.24M
+  // subscribers", `subscriberCountText` only "1.24M"), and the older
+  // `subscriptionButtonRenderer` in some. Without one of them there is no
+  // count to show.
+  final subscribeButton =
+      findFirst(res, 'subscribeButtonRenderer') ??
+      findFirst(res, 'subscriptionButtonRenderer');
   var subscribers = runsText(
-    nav(findFirst(res, 'subscriptionButtonRenderer'), const ['text', 'runs']),
+    nav(subscribeButton, const ['longSubscriberCountText', 'runs']),
+  );
+  var subscriberCount = runsText(
+    nav(subscribeButton, const ['subscriberCountText', 'runs']),
   );
   if (subscribers.isEmpty) {
+    subscribers = runsText(nav(subscribeButton, const ['text', 'runs']));
+  }
+  if (subscribers.isEmpty) {
     subscribers = runsText(
-      nav(findFirst(res, 'subscriptionButtonRenderer'), const [
-        'longBylineText',
-        'runs',
-      ]),
+      nav(subscribeButton, const ['longBylineText', 'runs']),
     );
   }
+  // The short form is what fits in the button; a page that only words the
+  // long one still gets its leading number-and-unit token.
+  if (subscriberCount.isEmpty) {
+    subscriberCount = subscribers.split(' ').first;
+  }
+  // And the name line falls back the other way when only the short form
+  // came.
+  if (subscribers.isEmpty) subscribers = subscriberCount;
   // Prefer the shelf titled "top songs" (in any locale the word
   // "songs"/"tracks" appears), but fall back to the first shelf whose
   // contents actually parse as tracks — the title match alone misses
@@ -1938,6 +1957,7 @@ ArtistDetail? buildArtist(dynamic res) {
     songsPlaylistId: songsPlaylistId,
     songsPlaylistParams: songsPlaylistParams,
     subscribers: subscribers,
+    subscriberCount: subscriberCount,
   );
 }
 

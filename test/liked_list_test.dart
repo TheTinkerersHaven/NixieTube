@@ -160,6 +160,32 @@ class _GatedLibrary extends _ShortLibrary {
   ];
 }
 
+/// A library double whose liked list answers empty on later loads, the way
+/// a throttled or failed request does.
+class _FlakyLikedLibrary extends _ShortLibrary {
+  int likedCalls = 0;
+
+  @override
+  Future<List<Track>> likedVideos({int max = 2000}) async {
+    likedCalls++;
+    if (likedCalls > 2) return const [];
+
+    return super.likedVideos(max: max);
+  }
+}
+
+/// A library double whose liked list stays on the wire until [gate].
+class _GatedLikedLibrary extends _ShortLibrary {
+  final Completer<void> gate = Completer<void>();
+
+  @override
+  Future<List<Track>> likedVideos({int max = 2000}) async {
+    await gate.future;
+
+    return super.likedVideos(max: max);
+  }
+}
+
 Future<AppState> _boot(
   _ShortLibrary api, {
   bool wait = true,
@@ -239,6 +265,35 @@ void main() {
     // the rail no longer holds its slot open.
     expect(api.playlistsGate.isCompleted, isFalse);
     expect(state.discoverLoading, isFalse);
+  });
+
+  test('an empty liked answer does not wipe the list on screen', () async {
+    final api = _FlakyLikedLibrary();
+    final state = await _boot(api);
+    expect(state.liked, hasLength(3));
+
+    // The next load's request answers empty (a blip, not an empty
+    // account): the playlist still counts 524 songs, so the rows stay,
+    // and the "Liked songs" card with them.
+    await state.loadLibrary();
+    expect(state.liked, hasLength(3));
+    expect(state.playlists.map((p) => p.id), contains('__liked'));
+  });
+
+  test('an open liked page fills when the list lands', () async {
+    final api = _GatedLikedLibrary();
+    final state = await _boot(api, wait: false);
+    // The page is opened while the list is still on the wire: it shows
+    // an empty list...
+    state.openPlaylistById(likedPlaylistId);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(state.detailOf(state.detailItem).playlist?.tracks, isEmpty);
+
+    // ...and the landing list republishes it instead of leaving the page
+    // empty until it is reopened.
+    api.gate.complete();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(state.detailOf(state.detailItem).playlist?.tracks, hasLength(3));
   });
 
   test('the liked playlist page paints its cover, not a mosaic', () async {

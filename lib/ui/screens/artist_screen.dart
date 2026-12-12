@@ -547,6 +547,9 @@ class _HeroIdentityRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    // Whether the wide hero's group has a Subscribe segment to carry the
+    // subscriber count (signed out, it only has Shuffle and Radio).
+    final signedIn = context.select<AppState, bool>((s) => s.account != null);
     // Phones keep the name alone under the banner, centred, and carry the
     // actions in the panel below it; wider layouts keep the name on the
     // gutter keyline and close the row with the action group.
@@ -559,7 +562,13 @@ class _HeroIdentityRow extends StatelessWidget {
         // The artist's wordmark when TheAudioDB has a cut-out one for them,
         // and the name in its place when it does not.
         ArtistWordmark(name: artist.name, compact: compact),
-        if (artist.subscribers.isNotEmpty) ...[
+        // Phones keep the count under the name, above the panel's button
+        // group. A wide hero folds it into the Subscribe segment instead
+        // (see [ArtistActionGroup.subscriberCount]) so the wordmark's
+        // baseline can meet the buttons' — unless there is no Subscribe
+        // segment to carry it (signed out), in which case the name keeps it
+        // rather than dropping the count.
+        if ((compact || !signedIn) && artist.subscribers.isNotEmpty) ...[
           const SizedBox(height: spaceXs),
           Text(
             artist.subscribers,
@@ -581,7 +590,11 @@ class _HeroIdentityRow extends StatelessWidget {
         // right gutter — so the hero's right-hand elements read as a column.
         final group = SizedBox(
           width: _aboutColumnWidth,
-          child: ArtistActionGroup(artist: artist, fillWidth: true),
+          child: ArtistActionGroup(
+            artist: artist,
+            fillWidth: true,
+            subscriberCount: artist.subscriberCount,
+          ),
         );
         // A window too narrow for both puts the group under the name: beside
         // it, the name would ellipsise down to a couple of characters.

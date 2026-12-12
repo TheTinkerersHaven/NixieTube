@@ -2883,13 +2883,25 @@ class InnerTube {
     // The playlist in its "Newest first" order: the server sorts, so
     // even the first page is the newest songs.
     final newestFirst = _sortContinuation(page, 'VLLM_NEWEST_ADDED');
-    final sizes = newestFirst != null
-        ? await _shelfRows(
-            out,
-            () => post('browse', _bodyWith({'continuation': newestFirst})),
-            limit: limit,
-          )
-        : await _shelfRows(out, () async => page, limit: limit);
+    List<int> sizes;
+    if (newestFirst != null) {
+      sizes = await _shelfRows(
+        out,
+        () => post('browse', _bodyWith({'continuation': newestFirst})),
+        limit: limit,
+      );
+      // The sorted reload can answer nothing (a token the server has
+      // dropped, a throttled request) while the page itself still lists
+      // the newest rows: read it rather than report an empty list.
+      if (out.isEmpty) {
+        _log.d(
+          '[liked] the newest-first reload gave no rows, reading the page',
+        );
+        sizes = await _shelfRows(out, () async => page, limit: limit);
+      }
+    } else {
+      sizes = await _shelfRows(out, () async => page, limit: limit);
+    }
     // The shelf renders the entries it can show while the header
     // counts all of them, so the two differ by design. A wider gap
     // means the walk lost rows on the way, and the page sizes say

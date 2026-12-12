@@ -4,6 +4,19 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+/// Android orders installs by versionCode alone, so a build number that
+/// restarts when the version moves on reads as an older app: 0.5.1+10
+/// (code 10) would refuse to update 0.5.0+50 (code 50). Fold the version
+/// name into the code and leave the build number its own four digits:
+/// major * 1e8 + minor * 1e6 + patch * 1e4 + build.
+fun monotonicVersionCode(versionName: String, buildNumber: Int): Int {
+    val parts = versionName.split(".").map { it.toIntOrNull() ?: 0 }
+    return parts.getOrElse(0) { 0 } * 100_000_000 +
+        parts.getOrElse(1) { 0 } * 1_000_000 +
+        parts.getOrElse(2) { 0 } * 10_000 +
+        buildNumber
+}
+
 android {
     namespace = "dev.t2h.nixietube"
     compileSdk = flutter.compileSdkVersion
@@ -21,11 +34,13 @@ android {
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
-        // Uses the version code from pubspec.yaml. When using split APKs, 1000 * ABI_VERSION
-        // is added automatically by Flutter. (https://developer.android.com/studio/build/configure-apk-splits#configure-APK-versions)
+        // The version name is folded into the code so it stays monotonic
+        // across releases (see monotonicVersionCode). When using split
+        // APKs, 1000 * ABI_VERSION is added automatically by Flutter.
+        // (https://developer.android.com/studio/build/configure-apk-splits#configure-APK-versions)
         // You can force using the value of versionCode by specifying the `-P force-version-code-ignoring-abi=true`
         // flag during build.
-        versionCode = flutter.versionCode
+        versionCode = monotonicVersionCode(flutter.versionName, flutter.versionCode)
         versionName = flutter.versionName
     }
 

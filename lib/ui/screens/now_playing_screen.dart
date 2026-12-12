@@ -29,6 +29,28 @@ import 'package:nixietube/ui/widgets/track_row.dart';
 import 'package:provider/provider.dart';
 import 'package:skeletonizer/skeletonizer.dart';
 
+/// The Now Playing glass: a translucent white wash with a hairline edge,
+/// worn over the cover-tinted backdrop instead of an opaque tonal fill.
+///
+/// The phone's action pills and the desktop header's controls share it, so
+/// the two layouts read as one surface. A control layered inside the glass
+/// (a button in the pill) is [nowPlayingGlassLayer].
+Color nowPlayingGlass() => Colors.white.withValues(alpha: _glassFillAlpha);
+
+/// The fill of a control layered inside [nowPlayingGlass].
+Color nowPlayingGlassLayer() =>
+    Colors.white.withValues(alpha: _glassLayerAlpha);
+
+/// The hairline edge that makes the wash read as a pane.
+BorderSide nowPlayingGlassEdge() =>
+    BorderSide(color: Colors.white.withValues(alpha: _glassEdgeAlpha));
+
+/// White over the artwork at these alphas: the wash of a glass control, the
+/// layer a pressed control paints into it, and its hairline edge.
+const double _glassFillAlpha = 0.08;
+const double _glassLayerAlpha = 0.12;
+const double _glassEdgeAlpha = 0.1;
+
 /// Full Now Playing view with cover, transport, and tabs.
 class NowPlayingScreen extends StatelessWidget {
   /// Builds the view, reading the track, its palette and the queue from the
@@ -342,7 +364,8 @@ class LyricsProviderButton extends StatelessWidget {
           ),
           style: TextButton.styleFrom(
             foregroundColor: scheme.onSurfaceVariant,
-            backgroundColor: scheme.surfaceContainerHighest,
+            backgroundColor: nowPlayingGlass(),
+            side: nowPlayingGlassEdge(),
             padding: const EdgeInsets.symmetric(horizontal: 16),
             minimumSize: Size.zero,
             shape: const StadiumBorder(),

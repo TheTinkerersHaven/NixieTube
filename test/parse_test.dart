@@ -1279,4 +1279,61 @@ void main() {
       expect(parseHistoryTracks({'error': 'x'}), isEmpty);
     });
   });
+
+  group('buildArtist', () {
+    Map<String, dynamic> page(Map<String, dynamic> button) => {
+      'contents': {
+        'musicImmersiveHeaderRenderer': {
+          'title': {
+            'runs': [_run('Ivycomb')],
+          },
+          'subscriptionButton': button,
+        },
+      },
+    };
+
+    test('reads the count from the subscribe button', () {
+      final artist = buildArtist(
+        page({
+          'subscribeButtonRenderer': {
+            'subscriberCountText': {
+              'runs': [_run('4.56M')],
+            },
+            'longSubscriberCountText': {
+              'runs': [_run('4.56M subscribers')],
+            },
+          },
+        }),
+      );
+      expect(artist?.subscribers, '4.56M subscribers');
+      expect(artist?.subscriberCount, '4.56M');
+    });
+
+    test('falls back to the short count and the older renderer', () {
+      final short = buildArtist(
+        page({
+          'subscribeButtonRenderer': {
+            'subscriberCountText': {
+              'runs': [_run('4.56M')],
+            },
+          },
+        }),
+      );
+      expect(short?.subscribers, '4.56M');
+      expect(short?.subscriberCount, '4.56M');
+
+      final older = buildArtist(
+        page({
+          'subscriptionButtonRenderer': {
+            'text': {
+              'runs': [_run('1.2M subscribers')],
+            },
+          },
+        }),
+      );
+      expect(older?.subscribers, '1.2M subscribers');
+      // Only the long form came, so the button keeps its leading token.
+      expect(older?.subscriberCount, '1.2M');
+    });
+  });
 }

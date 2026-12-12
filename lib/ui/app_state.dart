@@ -2401,11 +2401,20 @@ class AppState extends ChangeNotifier {
 
           return;
         }
-        _liked = rows;
-        // The playlist's own count, which can exceed the rows the shelf
-        // renders.
-        _likedCount = api.likedCount;
+        // An empty answer is also what a failed or throttled request
+        // returns, so it must not wipe a list already on screen: the
+        // playlist's own count says whether the account really has none.
+        final failed = rows.isEmpty && _liked.isNotEmpty && api.likedCount != 0;
+        if (!failed) {
+          _liked = rows;
+          // The playlist's own count, which can exceed the rows the shelf
+          // renders.
+          _likedCount = api.likedCount;
+        }
         _updateLikedPlaylistEntry();
+        // An open liked page holds a copy of this list, and it may have
+        // been opened before this load landed.
+        _refreshLikedPageTracks();
       } on Object catch (_) {}
       gridSlotLanded();
       _safeNotify();
@@ -2437,6 +2446,7 @@ class AppState extends ChangeNotifier {
           _liked = _stampKnownRatings(_stampTrackMeta(full));
           _likedCount = api.likedCount;
           _updateLikedPlaylistEntry();
+          _refreshLikedPageTracks();
           if (_liked.take(_likedHead).map((t) => t.videoId).join() != head) {
             _safeNotify();
           }
@@ -3641,6 +3651,12 @@ class AppState extends ChangeNotifier {
   Future<void> _loadPlaylistDetail(BrowseItem item, String key, int gen) async {
     final id = playlistIdFrom(item.browseId);
     if (id == likedPlaylistId) {
+      // The page is built from the library's copy. When that copy is empty
+      // (a load that failed, or a session that just came back) ask again;
+      // the load republishes this page when it lands.
+      if (_liked.isEmpty && !_libraryLoading && hasCookieSession) {
+        unawaited(loadLibrary());
+      }
       _publishDetail(
         key,
         DetailUiState(loading: false, playlist: _likedDetail()),

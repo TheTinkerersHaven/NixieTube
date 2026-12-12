@@ -25,12 +25,12 @@ const double _minSegmentWidth = 88.0;
 /// the row ([fillWidth]); the wide hero leaves each segment at its content
 /// width, so the group closes the name row's right edge.
 class ArtistActionGroup extends StatelessWidget {
-  /// Builds the group for `artist`, reading the account and the subscription
-  /// verdict from the app state above it.
+  /// Creates the group for `artist`.
   const ArtistActionGroup({
     super.key,
     required this.artist,
     this.fillWidth = false,
+    this.subscriberCount = '',
     this.semanticLabel = 'Artist actions',
   });
 
@@ -41,6 +41,11 @@ class ArtistActionGroup extends StatelessWidget {
   /// Stretches the segments over the available width instead of sizing each
   /// one to its own label.
   final bool fillWidth;
+
+  /// The subscriber count in YouTube's short form ("1.2M"), drawn after the
+  /// Subscribe action. Empty when the host shows the count beside the artist
+  /// name instead (the phone hero does).
+  final String subscriberCount;
 
   /// Name read out for the group as a whole, ahead of its segments.
   final String semanticLabel;
@@ -68,16 +73,47 @@ class ArtistActionGroup extends StatelessWidget {
 
     void radio() => unawaited(_startArtistRadio(context, state, artist));
 
+    // The Subscribe segment is a third of the group, so the count rides
+    // beside the action in its short form and a smaller size: the full
+    // "1.24M subscribers" would be clipped. The phone hero passes no count
+    // (it shows it under the name), and a signed-out group has no Subscribe
+    // segment to carry it.
+    final action = subscribed ? 'Subscribed' : 'Subscribe';
+    final withCount = subscriberCount.isNotEmpty;
+    Widget label() {
+      if (!withCount) {
+        return Text(
+          action,
+          maxLines: 1,
+          softWrap: false,
+          overflow: TextOverflow.ellipsis,
+        );
+      }
+
+      return Text.rich(
+        TextSpan(
+          text: action,
+          children: [
+            TextSpan(
+              text: ' $subscriberCount',
+              style: const TextStyle(
+                fontSize: 10,
+                fontWeight: FontWeight.w400,
+              ),
+            ),
+          ],
+        ),
+        maxLines: 1,
+        softWrap: false,
+        overflow: TextOverflow.ellipsis,
+      );
+    }
+
     List<M3EToggleButtonGroupAction> actions(double? width) => [
       if (channelId != null)
         M3EToggleButtonGroupAction(
           icon: Icon(subscribed ? Icons.check_rounded : Icons.add_rounded),
-          label: Text(
-            subscribed ? 'Subscribed' : 'Subscribe',
-            maxLines: 1,
-            softWrap: false,
-            overflow: TextOverflow.ellipsis,
-          ),
+          label: label(),
           tooltip: subscribed ? 'Subscribed' : 'Subscribe',
           semanticLabel: subscribed ? 'Subscribed' : 'Subscribe',
           width: width,

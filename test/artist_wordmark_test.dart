@@ -200,7 +200,7 @@ void main() {
     expect(box.width, closeTo(_narrowHostWidth, _boxTolerance));
   });
 
-  testWidgets('a phone layout keeps the name centred', (tester) async {
+  testWidgets('a phone layout keeps the wordmark centred', (tester) async {
     await tester.pumpWidget(
       _host(
         ArtistWordmark(
@@ -213,7 +213,10 @@ void main() {
     await _settle(tester);
 
     final image = tester.widget<Image>(find.byType(Image));
-    expect(image.alignment, Alignment.center);
+    // The hero row sits at the bottom of the banner, so the mark rests on
+    // the baseline the name would, centred across a phone's width; a wide
+    // layout puts it on the left gutter instead.
+    expect(image.alignment, Alignment.bottomCenter);
   });
 
   testWidgets('a monochrome mark is shaded only when it would vanish', (

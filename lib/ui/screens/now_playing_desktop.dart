@@ -81,12 +81,17 @@ M3EToggleButtonDecoration _paneStripDecoration(ColorScheme scheme) {
     backgroundColor: WidgetStateProperty.resolveWith(
       (states) => states.contains(WidgetState.selected)
           ? scheme.primary
-          : scheme.surfaceContainerHighest,
+          : nowPlayingGlass(),
     ),
     foregroundColor: WidgetStateProperty.resolveWith(
       (states) => states.contains(WidgetState.selected)
           ? scheme.onPrimary
           : scheme.onSurfaceVariant,
+    ),
+    side: WidgetStateProperty.resolveWith(
+      (states) => states.contains(WidgetState.selected)
+          ? BorderSide.none
+          : nowPlayingGlassEdge(),
     ),
     // Outer corners full-round, inner seams tight: the connected group's
     // silhouette stays a stadium however the selection moves.
@@ -327,10 +332,11 @@ class _HeaderIconButton extends StatelessWidget {
       tooltip: tooltip,
       onPressed: onPressed,
       style: IconButton.styleFrom(
-        // A step up the tonal ladder from the page: neutral, so the accent
-        // stays on the pane in view alone.
-        backgroundColor: scheme.surfaceContainerHighest,
+        // The mobile view's glass over the cover-tinted wash, with the same
+        // hairline edge: neutral, so the accent stays on the pane in view.
+        backgroundColor: nowPlayingGlass(),
         foregroundColor: scheme.onSurfaceVariant,
+        side: nowPlayingGlassEdge(),
         fixedSize: const Size.square(_headerControlHeight),
         minimumSize: const Size.square(_headerControlHeight),
         padding: EdgeInsets.zero,
@@ -438,8 +444,9 @@ class _NowMenuButton extends StatelessWidget {
         fixedSize: const Size.square(_headerControlHeight),
         padding: EdgeInsets.zero,
         borderRadius: _headerControlHeight / 2,
-        backgroundColor: WidgetStatePropertyAll(scheme.surfaceContainerHighest),
+        backgroundColor: WidgetStatePropertyAll(nowPlayingGlass()),
         foregroundColor: WidgetStatePropertyAll(scheme.onSurfaceVariant),
+        side: WidgetStatePropertyAll(nowPlayingGlassEdge()),
       ),
       onSelected: (action) => unawaited(handleNowMenu(context, action, track)),
       itemBuilder: (context) => [
