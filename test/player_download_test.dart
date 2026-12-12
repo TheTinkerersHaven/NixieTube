@@ -100,6 +100,64 @@ void main() {
     expect(downloads, ['v2']);
   });
 
+  test('a downloaded row opens without a resolve at all', () async {
+    var resolves = 0;
+    final dir = Directory.systemTemp.createTempSync('nt-download');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final player = PlayerController(
+      engine: FakeEngine(),
+      tube: FakeTube(),
+      resolveStream: (id) async {
+        resolves++;
+
+        return ResolvedStream(url: 'https://x/$id', bitrate: _streamBitrate);
+      },
+      cachedUrlFor: (id) async =>
+          id == 'v1' ? 'http://127.0.0.1:9/cached/v1' : null,
+      isCached: (id) => id == 'v1',
+      configDirPath: dir.path,
+    );
+    addTearDown(player.dispose);
+
+    player.playTracks(queue(2));
+    await _until(() => player.state.current?.videoId == 'v1');
+
+    expect(player.state.error, isNull);
+    expect(player.state.current?.videoId, 'v1');
+    // The whole point of a download: the network is never asked.
+    expect(resolves, 0);
+  });
+
+  test(
+    'a row that cannot be opened gives way to the next downloaded one',
+    () async {
+      final dir = Directory.systemTemp.createTempSync('nt-download');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final player = PlayerController(
+        engine: FakeEngine(),
+        tube: FakeTube(),
+        resolveStream: (id) async => id == 'v2'
+            ? null
+            : ResolvedStream(url: 'https://x/$id', bitrate: _streamBitrate),
+        cachedUrlFor: (id) async =>
+            id == 'v3' ? 'http://127.0.0.1:9/cached/v3' : null,
+        isCached: (id) => id == 'v3',
+        configDirPath: dir.path,
+      );
+      addTearDown(player.dispose);
+
+      player.playTracks(queue(3));
+      await _until(() => player.state.current?.videoId == 'v1');
+      player.next();
+
+      // v2 has no stream, so the queue moves to the downloaded row behind it
+      // instead of stopping on the error.
+      await _until(() => player.state.index == 2);
+      expect(player.state.current?.videoId, 'v3');
+      expect(player.state.error, isNull);
+    },
+  );
+
   test('a runaway count stops at the slider ceiling', () async {
     build();
     ahead = _runawayAheadRows;

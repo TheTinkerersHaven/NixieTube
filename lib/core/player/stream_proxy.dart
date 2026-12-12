@@ -107,6 +107,20 @@ class StreamProxy {
         '?${Uri(queryParameters: query).query}';
   }
 
+  /// A loopback URL that serves [videoId]'s cached file with no upstream at
+  /// all.
+  ///
+  /// The point of a downloaded track is playing it with the network down, and
+  /// a signed media URL would have to be resolved first — the resolve is the
+  /// step that fails. This URL carries the track, not a source: the proxy
+  /// answers from the file or not at all.
+  Future<String> cachedUrl(String videoId) async {
+    final server = await _serverOrStart();
+    final query = Uri(queryParameters: {'c': videoId}).query;
+
+    return 'http://127.0.0.1:${server.port}/$_token?$query';
+  }
+
   /// Stops the proxy and closes its client.
   Future<void> close() async {
     final started = _starting;
@@ -168,6 +182,12 @@ class StreamProxy {
       if (request.uri.path != '/$_token') {
         response.statusCode = HttpStatus.notFound;
         await response.close();
+
+        return;
+      }
+      final cachedId = request.uri.queryParameters['c'];
+      if (cachedId != null) {
+        await _serveCached(request, cachedId);
 
         return;
       }
@@ -316,6 +336,30 @@ class StreamProxy {
         await response.close();
       } on Object catch (_) {}
     }
+  }
+
+  /// Answers a request for [videoId]'s cached file, and 404s when there is
+  /// none.
+  ///
+  /// Nothing here reaches for the network: a downloaded track is the one
+  /// thing that can play without it, and a missing file has to fail rather
+  /// than quietly start streaming.
+  Future<void> _serveCached(HttpRequest request, String videoId) async {
+    final response = request.response;
+    final file = cache?.completeFile(videoId);
+    if (file == null) {
+      _log.d('$videoId not cached: nothing to serve');
+      response.statusCode = HttpStatus.notFound;
+      await response.close();
+
+      return;
+    }
+    if (_lastTrack != videoId) {
+      _lastTrack = videoId;
+      cache?.dropCapturesExcept(videoId);
+    }
+    _log.d('$videoId served from the cache, no upstream');
+    await _serveFile(request, file);
   }
 
   /// Relays [body] into [response] and closes it whatever happens, so a

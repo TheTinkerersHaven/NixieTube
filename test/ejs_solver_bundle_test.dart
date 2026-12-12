@@ -12,10 +12,10 @@
 //
 // The four edits, applied to assets/js/yt.solver.lib.js (astring's writer):
 //
-//   1.  write(e){this.output+=e}                    ->  write(e){this.chunks.push(e)}
-//   2.  this.writeComments=!!t.comments&&t.comments,  ->  ...,this.chunks=[],
+//   1.  write(i){this.output+=i}                    ->  write(i){this.chunks.push(i)}
+//   2.  this.writeComments=t.comments?t.comments:!1,  ->  ...,this.chunks=[],
 //   3.  toString(){return this.output}}              ->  toString(){return this.chunks.join("")}}
-//   4.  return r.generator[e.type](e,r),r.output}}    ->  return r.generator[e.type](e,r),r.chunks.join("")}}
+//   4.  return t.generator[n.type](n,t),t.output}    ->  return t.generator[n.type](n,t),t.chunks.join("")}
 //
 // Edit 4 is what actually matters (it is what `generate` returns); 1-3 keep
 // `toString()` consistent with it. Stream and source-map output modes keep
@@ -38,17 +38,17 @@ void main() {
 
       expect(
         bundle,
-        contains('write(e){this.chunks.push(e)}'),
+        contains('write(i){this.chunks.push(i)}'),
         reason:
             'the writer patch was lost (regenerated bundle?): re-apply the '
             "four edits in this test's header, or the printer is quadratic on "
             'engines without rope strings',
       );
       expect(bundle, contains('this.chunks=[]'));
-      expect(bundle, contains('r.chunks.join("")}'));
+      expect(bundle, contains('t.chunks.join("")}'));
       expect(
         bundle,
-        isNot(contains('write(e){this.output+=e}')),
+        isNot(contains('write(i){this.output+=i}')),
         reason: 'the token-by-token concatenation is back',
       );
     },

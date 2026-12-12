@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/core/player/downloads.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/format.dart';
 import 'package:nixietube/ui/theme.dart';
@@ -59,6 +60,7 @@ class TrackRow extends StatefulWidget {
     this.contextMenu = true,
     this.hovering,
     this.onMenuOpenChanged,
+    this.menuItems,
   });
 
   /// The track the row shows and acts on.
@@ -108,9 +110,14 @@ class TrackRow extends StatefulWidget {
   /// section header) instead of keeping the 12dp gutter.
   final bool flush;
 
-  /// Whether right-click opens the overflow menu. Hosts with their
-  /// own row menu (Up Next) disable this to avoid double menus.
+  /// Whether right-click opens the overflow menu.
   final bool contextMenu;
+
+  /// Builds the entries of this row's menu, both the ⋮ and the right-click
+  /// one. Null falls back to [trackMenuItems], which is what a row standing
+  /// on its own uses; a host that owns the row (Up next) passes its own list
+  /// so the two surfaces cannot drift into two different menus.
+  final List<Widget> Function(BuildContext context)? menuItems;
 
   /// When non-null, the row uses this hover state instead of tracking
   /// its own. Hosts that wrap the row together with a sibling control
@@ -421,7 +428,12 @@ class _TrackRowState extends State<TrackRow> with TrackMenuHost<TrackRow> {
       widget.removable,
     );
     final menu = _menu;
-    final menuItems = menu != null && menu.$1 == menuKey
+    final own = widget.menuItems;
+    // A host's list is built fresh: it closes over the row's place in a
+    // queue, and the memo below is keyed on this row's own state only.
+    final menuItems = own != null
+        ? own(context)
+        : menu != null && menu.$1 == menuKey
         ? menu.$2
         : (_menu = (
             menuKey,
@@ -548,6 +560,7 @@ List<Widget> trackMenuItems(
         leadingIcon: const Icon(Icons.playlist_add_rounded),
         child: const Text('Add to playlist'),
       ),
+    ...downloadMenuItems(state.downloads, track),
     M3EMenuItemButton(
       onPressed: () =>
           runTrackAction(context, state, TrackRowAction.copyLink, track),
@@ -572,6 +585,43 @@ List<Widget> trackMenuItems(
         leadingIcon: const Icon(Icons.remove_circle_outline_rounded),
         child: const Text('Remove from playlist'),
       ),
+  ];
+}
+
+/// The download entries a track menu carries: none at all while the audio
+/// cache is off, and otherwise one line saying where the track stands.
+///
+/// A download already in flight is reported rather than restarted — the
+/// queue row's badge shows how far it has got, and an entry that only said
+/// "downloading" would read as a button that does nothing.
+List<Widget> downloadMenuItems(Downloads? downloads, Track track) {
+  if (downloads == null || !downloads.enabled) return const [];
+  final videoId = track.videoId;
+  if (downloads.isCached(videoId)) {
+    return [
+      M3EMenuItemButton(
+        onPressed: () => downloads.remove(videoId),
+        leadingIcon: const Icon(Icons.download_done_rounded),
+        child: const Text('Remove download'),
+      ),
+    ];
+  }
+  if (downloads.isDownloading(videoId)) {
+    return [
+      const M3EMenuItemButton(
+        onPressed: null,
+        leadingIcon: Icon(Icons.downloading_rounded),
+        child: Text('Downloading…'),
+      ),
+    ];
+  }
+
+  return [
+    M3EMenuItemButton(
+      onPressed: () => unawaited(downloads.download(videoId)),
+      leadingIcon: const Icon(Icons.download_rounded),
+      child: const Text('Download'),
+    ),
   ];
 }
 

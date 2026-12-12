@@ -301,6 +301,37 @@ void main() {
     resolver.close();
   });
 
+  test('a request that never reached YouTube is recorded as offline', () async {
+    // A refused socket is how a dead network arrives: Dio wraps it, and the
+    // resolver has to see through the wrapper to know nobody answered.
+    final resolver = StreamResolver(
+      dio: mockDio(
+        (options) async => throw DioException.connectionError(
+          requestOptions: options,
+          reason: 'no route to host',
+        ),
+      ),
+    );
+
+    expect(await resolver.resolve('vid'), isNull);
+    expect(resolver.lastFailure, ResolveFailure.offline);
+    resolver.close();
+  });
+
+  test('a track no client will serve is recorded as unplayable', () async {
+    final resolver = StreamResolver(
+      dio: mockDio((options) async {
+        if (options.method == 'GET') return (200, _visitorPage);
+
+        return (200, jsonEncode(_status('UNPLAYABLE')));
+      }),
+    );
+
+    expect(await resolver.resolve('vid'), isNull);
+    expect(resolver.lastFailure, ResolveFailure.unplayable);
+    resolver.close();
+  });
+
   test(
     'Android VR 1.65.10 fallback uses direct audio without yt-dlp',
     () async {

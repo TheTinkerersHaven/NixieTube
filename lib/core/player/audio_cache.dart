@@ -17,6 +17,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math' show min;
 
+import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:nixietube/sys/log.dart';
 import 'package:nixietube/sys/paths.dart';
 
@@ -87,7 +88,7 @@ class AudioCache {
   /// the app runs. Null means [defaultMaxBytes].
   final int Function()? maxBytes;
 
-  /// The ceiling the cache falls back on when `maxBytes` is not given: 512 MiB.
+  /// The ceiling the cache falls back on when `maxBytes` is not given: 2 GiB.
   static const defaultMaxBytes = _defaultMaxMebibytes * 1024 * 1024;
 
   /// Whether caching is on, consulted per call: the setting can flip at
@@ -97,14 +98,18 @@ class AudioCache {
   /// Where the files live. Defaults to `audio` under the app cache dir.
   final String? dirPath;
 
+  /// Bumps whenever a download starts, advances, finishes or is dropped, so
+  /// the interface can follow what is happening without polling the disk.
+  final ValueNotifier<int> revision = ValueNotifier(0);
+
   /// Paths with a capture open. The capture file is a contiguous run
   /// from byte 0, so a second writer would interleave into it: a seek
   /// that lands on the same offset as an in-flight request gets no
   /// capture rather than two.
   final Set<String> _capturing = {};
 
-  /// [defaultMaxBytes] in mebibytes, so the cap reads as the 512 MiB it is.
-  static const _defaultMaxMebibytes = 512;
+  /// [defaultMaxBytes] in mebibytes, so the cap reads as the 2 GiB it is.
+  static const _defaultMaxMebibytes = 2048;
 
   static const _extension = '.audio';
 
@@ -139,6 +144,10 @@ class AudioCache {
   /// Active downloads, so asking twice for the same track is free.
   final Map<String, Future<void>> _active = {};
 
+  /// Bytes on disk per track with a download running, and the size it is
+  /// heading for. The interface reads this through [progressOf].
+  final Map<String, ({int received, int total})> _progress = {};
+
   /// The client every download goes through, opened on the first one.
   ///
   /// One client rather than one per track: `next` is prefetched while the
@@ -151,6 +160,64 @@ class AudioCache {
   /// Whether caching is on. Consulted per call: the setting can flip at
   /// runtime from Settings.
   bool get enabled => isEnabled?.call() ?? true;
+
+  /// How far the download running for [videoId] has got: bytes received and
+  /// the size it is heading for (0 while the size is still unknown). Null
+  /// when nothing is downloading for it.
+  ({int received, int total})? progressOf(String videoId) => _progress[videoId];
+
+  /// Whether a download is running for [videoId].
+  bool isDownloading(String videoId) => _downloading.contains(videoId);
+
+  /// Whether the whole track is on disk, without touching it the way
+  /// [completeFile] does — a query from the interface must not order the
+  /// cache.
+  bool isCached(String videoId) {
+    if (!enabled || videoId.isEmpty) return false;
+    try {
+      return File(_pathOf(videoId)).existsSync();
+    } on Object catch (_) {
+      return false;
+    }
+  }
+
+  /// Drops the cached copy of [videoId], if there is one.
+  void removeDownload(String videoId) {
+    if (videoId.isEmpty) return;
+    try {
+      final file = File(_pathOf(videoId));
+      if (file.existsSync()) file.deleteSync();
+      final part = File('${_pathOf(videoId)}$_partial');
+      if (part.existsSync()) part.deleteSync();
+      _written.remove(part.path);
+    } on Object catch (error) {
+      _log.d('remove $videoId failed: $error');
+    }
+    revision.value++;
+  }
+
+  /// What the cache holds: whole tracks and the bytes they take on disk.
+  ({int count, int bytes}) usage() {
+    final dir = Directory(_dirPath());
+    if (!dir.existsSync()) return (count: 0, bytes: 0);
+    var count = 0;
+    var bytes = 0;
+    try {
+      for (final entity in dir.listSync(followLinks: false)) {
+        if (entity is! File) continue;
+        final name = entity.uri.pathSegments.last;
+        if (!name.endsWith(_extension)) continue;
+        final stat = entity.statSync();
+        if (stat.size <= 0) continue;
+        count++;
+        bytes += stat.size;
+      }
+    } on Object catch (error) {
+      _log.d('usage failed: $error');
+    }
+
+    return (count: count, bytes: bytes);
+  }
 
   /// Drops every cached track.
   Future<void> clear() async {
@@ -167,6 +234,8 @@ class AudioCache {
     } on Object catch (error) {
       _log.d('clear failed: $error');
     }
+    _written.clear();
+    revision.value++;
   }
 
   /// Drops the download client; an in-flight download is cut off with it.
@@ -360,6 +429,8 @@ class AudioCache {
 
       return;
     }
+    _progress[videoId] = (received: 0, total: 0);
+    revision.value++;
     IOSink? sink;
     try {
       _directory();
@@ -420,6 +491,11 @@ class AudioCache {
           got += chunk.length;
         }
         written += got;
+        // Reported once per request rather than per socket chunk: a chunk
+        // arrives every few kilobytes, and the interface reads the number a
+        // few times a second at most.
+        _progress[videoId] = (received: written, total: total ?? 0);
+        revision.value++;
         // A short read that reports no length is all there is.
         if (got == 0) break;
         if (total == null && status == HttpStatus.ok) break;
@@ -442,6 +518,8 @@ class AudioCache {
       } on Object catch (_) {}
     } finally {
       _downloading.remove(videoId);
+      _progress.remove(videoId);
+      revision.value++;
     }
   }
 
@@ -472,6 +550,7 @@ class AudioCache {
       return;
     }
     await trim();
+    revision.value++;
   }
 
   /// The directory, created on demand so a run that never caches leaves

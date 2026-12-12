@@ -29,6 +29,50 @@ const _track = Track(
 /// The article the artist's MusicBrainz link points at.
 const _article = 'Porter Robinson';
 
+/// A track by an artist whose name is also a year.
+const _yearTrack = Track(
+  videoId: 'v2',
+  title: 'Stepping Stone',
+  artists: [ArtistRef('1991')],
+  durationSec: 200,
+);
+
+/// The year's own article, which must never stand in for the artist.
+const _yearArticle = {
+  'type': 'standard',
+  'title': '1991',
+  'description': 'Calendar year',
+  'extract':
+      '1991 (MCMXCI) was a common year starting on Tuesday of the Gregorian '
+      'calendar.',
+  'content_urls': {
+    'desktop': {'page': 'https://en.wikipedia.org/wiki/1991'},
+  },
+};
+
+/// A MusicBrainz answer that knows the recording and links no article, so
+/// the walk has to search by name.
+Dio _yearMusicbrainz() => mockDio(
+  (_) async => (
+    200,
+    jsonEncode({
+      'recordings': [
+        {
+          'id': 'rec-2',
+          'title': 'Stepping Stone',
+          'length': 200000,
+          'artist-credit': [
+            {
+              'name': '1991',
+              'artist': {'id': 'artist-1991', 'name': '1991'},
+            },
+          ],
+        },
+      ],
+    }),
+  ),
+);
+
 /// Sources one track walk asks: the recording, then its artist.
 const _sourcesPerWalk = 2;
 
@@ -215,6 +259,78 @@ void main() {
       expect(track.about, 'A producer from Chapel Hill.');
       expect(track.aboutSource, FactsSource.theAudioDb);
       expect(track.aboutUrl, isEmpty);
+    },
+  );
+
+  test(
+    'an artist named after a year is not given that year article',
+    () async {
+      // MusicBrainz knows the recording and links nothing, so the walk falls
+      // back to a search by name — where the year used to answer through
+      // "1991 in film", a title that merely carries the artist's name.
+      var summaries = 0;
+      final facts = _service(
+        dir: _tempDir(),
+        musicbrainz: _yearMusicbrainz(),
+        wikipedia: mockDio((options) async {
+          if (options.uri.path == '/w/api.php') {
+            return (
+              200,
+              jsonEncode({
+                'query': {
+                  'search': [
+                    {'title': '1991 in film'},
+                  ],
+                },
+              }),
+            );
+          }
+          summaries++;
+
+          return (200, jsonEncode(_yearArticle));
+        }),
+      );
+
+      final track = await facts.trackFacts(_yearTrack);
+      expect(track.about, isEmpty);
+      expect(track.aboutSource, FactsSource.none);
+      // The title alone settled it: the year's page was never fetched.
+      expect(summaries, 0);
+    },
+  );
+
+  test(
+    'a year article that answers the name itself is still not the artist',
+    () async {
+      // The page titled exactly "1991" passes the title check, so the guard
+      // that stops it is the one reading what the article is about.
+      var summaries = 0;
+      final facts = _service(
+        dir: _tempDir(),
+        musicbrainz: _yearMusicbrainz(),
+        wikipedia: mockDio((options) async {
+          if (options.uri.path == '/w/api.php') {
+            return (
+              200,
+              jsonEncode({
+                'query': {
+                  'search': [
+                    {'title': '1991'},
+                  ],
+                },
+              }),
+            );
+          }
+          summaries++;
+
+          return (200, jsonEncode(_yearArticle));
+        }),
+      );
+
+      final track = await facts.trackFacts(_yearTrack);
+      expect(track.about, isEmpty);
+      expect(track.aboutSource, FactsSource.none);
+      expect(summaries, 1);
     },
   );
 

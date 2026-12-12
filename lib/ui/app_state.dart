@@ -33,6 +33,7 @@ import 'package:nixietube/core/innertube/parse.dart';
 import 'package:nixietube/core/innertube/stream_resolver.dart';
 import 'package:nixietube/core/innertube/track_merge.dart';
 import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/core/player/downloads.dart';
 import 'package:nixietube/core/player/player_controller.dart';
 import 'package:nixietube/core/player/player_state.dart';
 import 'package:nixietube/sys/cache_store.dart';
@@ -368,6 +369,7 @@ class AppState extends ChangeNotifier {
     required ArtworkStore art,
     required SysConfig config,
     required Future<void> Function(String url) openUrl,
+    Downloads? downloads,
     StreamResolver? streamResolver,
     Updater? updater,
     // Test seams: the Lyrics tab's provider lookups. Production uses
@@ -387,6 +389,7 @@ class AppState extends ChangeNotifier {
     _library = AccountLibrary(tube: tube);
     _config = config;
     _openUrl = openUrl;
+    _downloads = downloads;
     _lrclibLyrics = lrclibLyrics ?? _fetchLrclibLyrics;
     _ytmLyrics = ytmLyrics ?? _fetchYtmLyrics;
     _lyricFetchers = {
@@ -508,6 +511,11 @@ class AppState extends ChangeNotifier {
   late final PlaybackReporter _playback;
   late final PlayerController _player;
   late final ArtworkStore _art;
+
+  /// Download state for the interface, when the app wired one in: the track
+  /// menus, the queue rows and the settings page all read it, and it is null
+  /// under a test double that has no cache.
+  Downloads? _downloads;
   late final AccountLibrary _library;
   late final SysConfig _config;
   late final Future<void> Function(String url) _openUrl;
@@ -946,6 +954,9 @@ class AppState extends ChangeNotifier {
 
   /// The on-disk artwork store the views load covers through.
   ArtworkStore get art => _art;
+
+  /// Download state for the interface; null when no audio cache was wired in.
+  Downloads? get downloads => _downloads;
 
   /// The settings store every toggle reads and writes.
   SysConfig get config => _config;

@@ -9,12 +9,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - **Artist pages wear the artist's wordmark.** Where the hero drew the artist's name it now draws their logo — Wikidata's press-kit mark from Commons first, TheAudioDB's second — cut out of its background and trimmed to the mark itself, so the lettering shows rather than the padding around it, while a logo that ships on its own panel is refused instead of painting that panel over the banner. The mark is drawn by its own proportions (taller than a line of type, no wider than a long artist name), a one-shade mark that would vanish into a dark or light page is recoloured to the page's ink, and the swap is a fade so nothing below it jumps, with the artist's name still announced either way. The lookup is remembered for two months — a miss for a fortnight, so a second visit asks nothing — and Settings → Appearance turns the whole thing off, which keeps the name everywhere and skips the lookup.
+- **Downloads show what they are doing.** A row in Up next wears a ring while its bytes are landing and a check once the whole track is on disk, the track menu gains Download and Remove download, and Settings → Playback says how many songs and how much space are stored.
+
+### Fixed
+
+- **An album plays its songs, not their music videos.** A release page lists each track as whichever upload YouTube holds for it, which for a major album is the music video — so the row played the video's own audio, at the video's length, instead of the song. The page now resolves each track to the release's audio track and plays that, for albums, EPs and singles alike, while a release that only exists as videos keeps playing what it has.
+- **A dead connection says so.** Anything that stopped a track playing used to be reported as "No playable stream (region/age restriction?)", whatever had actually gone wrong. A resolve that never reached YouTube now says to check the network, and only a track the service refuses names region or age.
+- **An Up next row has one menu.** The ⋮ opened the ordinary track menu while right-clicking the same row opened a shorter queue-only one; both now open the same list, with the row's own actions alongside Remove from queue.
+- **An artist named after a year is described as themselves, not as that year.** The info panel filled 1991's biography from an article about the year, because the name search accepted any page that carried the artist's words. The article now has to be about the artist, and the panel falls through to the database biography that was waiting behind it.
 
 ### Changed
 
 - **A playlist is a page of its own.** Opening one — from a card, the library, a mix, a search result or an artist page — now pushes the same page albums use, with its own back button and ⋮, instead of taking over the Library tab, and renaming or deleting one of your own playlists moved into that ⋮. The library stays the index of the account's lists beside it, and the liked-songs list opens as a page too, its "3 of 524 songs loaded" note intact.
 - **The Albums made for you row opens what it shows.** Pressing a mix card now opens its playlist page, the same way the recap albums beside it already did, instead of starting playback — a mix is a playlist too, and starting one belongs to the Play button on its own page.
+- **A downloaded song plays with the network down.** Cached audio used to be reachable only after the player resolved a fresh stream URL, so a connection that failed stopped the queue at the first row it could not resolve — including the rows already on disk. A downloaded row now opens straight from the file, and a row that cannot be opened gives way to the next downloaded one instead of halting everything behind it.
 - **Queueing a whole album or playlist moved into the menus.** The Add to queue button no longer stands between Play and Shuffle: it sits in the page's ⋮ menu and in the card's right-click or press-and-hold menu, and either one queues the record in the order the page is showing — including after the sort control has rearranged it.
+- **Stored audio is kept for longer.** The cache keeps 2 GB by default instead of 512 MB, and its size control now runs up to 16 GB.
 
 ## [0.5.0] — 2026-12-04
 

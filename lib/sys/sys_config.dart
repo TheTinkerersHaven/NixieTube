@@ -35,10 +35,10 @@ const defaultDiscordAppId = '1552404006498869318';
 const defaultDiscordPauseHideMinutes = 15;
 
 /// Size caps the audio cache slider steps through, in MB.
-const audioCacheMbSteps = <int>[128, 256, 512, 1024, 2048, 4096];
+const audioCacheMbSteps = <int>[128, 256, 512, 1024, 2048, 4096, 8192, 16384];
 
 /// Cap used when the user has not picked one.
-const defaultAudioCacheMb = 512;
+const defaultAudioCacheMb = 2048;
 
 /// Queue rows downloaded ahead of the playhead by default, and the
 /// most the slider offers.

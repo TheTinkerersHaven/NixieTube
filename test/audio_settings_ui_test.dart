@@ -119,7 +119,7 @@ void main() {
     await pumpPlayback(tester);
 
     expect(find.text('Cache size'), findsOneWidget);
-    expect(find.text('512 MB'), findsOneWidget);
+    expect(find.text('2 GB'), findsOneWidget);
     expect(find.text('Songs downloaded ahead'), findsOneWidget);
     expect(find.text('3 songs'), findsOneWidget);
     // Cache size, songs downloaded ahead, and the output trim.
@@ -137,7 +137,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(state.config.audioCacheMb, audioCacheMbSteps.last);
-    expect(find.text('4 GB'), findsOneWidget);
+    expect(find.text('16 GB'), findsOneWidget);
   });
 
   testWidgets('the output trim is off by default and reaches the player', (

@@ -636,4 +636,96 @@ void main() {
       expect(edge.requests, requests);
     });
   });
+
+  group('AudioCache as the interface sees it', () {
+    test('a download reports progress and is counted on disk', () async {
+      final dir = await Directory.systemTemp.createTemp('nt-cache-progress');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final edge = _Edge(_payload(_bigBodyKiB * 1024));
+      await edge.start();
+      addTearDown(() => edge.server.close(force: true));
+      final cache = AudioCache(
+        resolveUrl: (id) async => edge.url(id),
+        dirPath: dir.path,
+      );
+      addTearDown(cache.close);
+
+      // Every revision the cache publishes, so the interface can follow the
+      // bytes rather than only the finished file.
+      var revisions = 0;
+      void count() => revisions++;
+      cache.revision.addListener(count);
+      addTearDown(() => cache.revision.removeListener(count));
+
+      final download = cache.download('a1');
+      expect(cache.isDownloading('a1'), isTrue);
+      await download;
+
+      expect(cache.isCached('a1'), isTrue);
+      expect(cache.isDownloading('a1'), isFalse);
+      expect(cache.progressOf('a1'), isNull);
+      expect(revisions, greaterThan(1));
+
+      final usage = cache.usage();
+      expect(usage.count, 1);
+      expect(usage.bytes, _bigBodyKiB * 1024);
+
+      cache.removeDownload('a1');
+      expect(cache.isCached('a1'), isFalse);
+      expect(cache.usage().count, 0);
+    });
+
+    test('a downloaded track plays from its own URL, off the edge', () async {
+      final dir = await Directory.systemTemp.createTemp('nt-cache-url');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final edge = _Edge(_payload(_cachedBodyBytes));
+      await edge.start();
+      addTearDown(() => edge.server.close(force: true));
+      final cache = AudioCache(
+        resolveUrl: (id) async => edge.url(id),
+        dirPath: dir.path,
+      );
+      addTearDown(cache.close);
+      await cache.download('hit1');
+      final asked = edge.requests;
+
+      StreamProxy.instance.cache = cache;
+      addTearDown(() => StreamProxy.instance.cache = null);
+      final url = await StreamProxy.instance.cachedUrl('hit1');
+      final client = HttpClient();
+      addTearDown(() => client.close(force: true));
+      final response = await (await client.getUrl(Uri.parse(url))).close();
+      final body = await response.fold<List<int>>(
+        <int>[],
+        (all, chunk) => all..addAll(chunk),
+      );
+
+      expect(response.statusCode, HttpStatus.ok);
+      expect(body, _payload(_cachedBodyBytes));
+      // The whole point: no edge request, no resolved URL, no network.
+      expect(edge.requests, asked);
+    });
+
+    test(
+      'a track that is not downloaded answers 404, never the edge',
+      () async {
+        final dir = await Directory.systemTemp.createTemp('nt-cache-miss');
+        addTearDown(() => dir.deleteSync(recursive: true));
+        final cache = AudioCache(
+          resolveUrl: (id) async => null,
+          dirPath: dir.path,
+        );
+        addTearDown(cache.close);
+        StreamProxy.instance.cache = cache;
+        addTearDown(() => StreamProxy.instance.cache = null);
+        final url = await StreamProxy.instance.cachedUrl('absent');
+        final client = HttpClient();
+        addTearDown(() => client.close(force: true));
+        final response = await (await client.getUrl(Uri.parse(url))).close();
+        await response.drain<void>();
+
+        expect(response.statusCode, HttpStatus.notFound);
+      },
+    );
+  });
 }

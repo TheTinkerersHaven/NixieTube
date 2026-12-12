@@ -18,7 +18,7 @@
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show Platform;
+import 'dart:io' show Platform, SocketException;
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
@@ -232,6 +232,24 @@ class ResolvedStream {
   final int durationSec;
 }
 
+/// Why a [StreamResolver.resolve] answered nothing.
+///
+/// The difference matters to the listener: an unreachable network is theirs
+/// to fix and says nothing about the song, while a track YouTube will not
+/// serve is the opposite. Both used to read "region/age restriction".
+enum ResolveFailure {
+  /// The request died on the way out — no connection, a DNS failure, a
+  /// timeout — so nothing was learned about the track.
+  offline,
+
+  /// YouTube answered, and none of its clients offered a playable stream:
+  /// region, age restriction, members-only, or a track that is not there.
+  unplayable,
+
+  /// Nothing has failed in this run.
+  none,
+}
+
 /// A JSON number as a double, or null when it is not one.
 double? _numOf(dynamic node) => switch (node) {
   final num n => n.toDouble(),
@@ -368,6 +386,11 @@ class StreamResolver {
   /// takes whatever is best.
   final AudioQuality Function()? quality;
 
+  /// Why the last [resolve] answered nothing, so the player can say whether
+  /// to check the connection or the track. [ResolveFailure.none] after a
+  /// resolve that found a stream.
+  ResolveFailure lastFailure = ResolveFailure.none;
+
   Dio _dio;
 
   AuthSession _auth;
@@ -495,6 +518,7 @@ class StreamResolver {
     bool proxy = true,
     bool force = false,
   }) async {
+    lastFailure = ResolveFailure.none;
     // Shared by every client this resolve tries, so the visitor id is
     // refreshed at most once for a track that no client can play.
     final visitorBudget = _VisitorBudget();
@@ -595,9 +619,38 @@ class StreamResolver {
         }
       }
     }
-    _log.w('No playable stream for $videoId');
+    // Every client answered and none had a stream: the track, not the link.
+    if (lastFailure == ResolveFailure.none) {
+      lastFailure = ResolveFailure.unplayable;
+    }
+    _log.w('No playable stream for $videoId (${lastFailure.name})');
 
     return null;
+  }
+
+  /// Records a failure that never reached YouTube, which is the one the
+  /// listener can act on. A request the service answered — however uselessly
+  /// — is not one of these.
+  void _noteTransportFailure(Object error) {
+    if (lastFailure == ResolveFailure.offline) return;
+    if (!_isTransportFailure(error)) return;
+    lastFailure = ResolveFailure.offline;
+  }
+
+  /// Whether [error] happened on the way out: no connection, no DNS, or a
+  /// socket that went quiet before the answer arrived.
+  static bool _isTransportFailure(Object error) {
+    if (error is DioException) {
+      return switch (error.type) {
+        DioExceptionType.connectionError ||
+        DioExceptionType.connectionTimeout ||
+        DioExceptionType.sendTimeout ||
+        DioExceptionType.receiveTimeout => true,
+        _ => error.error is SocketException,
+      };
+    }
+
+    return error is SocketException || error is TimeoutException;
   }
 
   /// Cached visitor id, fetched from the YouTube homepage once. Stream URLs
@@ -1049,6 +1102,7 @@ class StreamResolver {
           userAgent: userAgent,
         );
       } on Object catch (error) {
+        _noteTransportFailure(error);
         _log.w(
           'Player request failed for $videoId via '
           '${client.name}/${client.version}: $error',

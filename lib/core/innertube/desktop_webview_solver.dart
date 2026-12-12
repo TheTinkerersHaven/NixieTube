@@ -76,7 +76,12 @@ class DesktopWebViewChallengeSolver {
     );
     try {
       await web.addScriptToExecuteOnDocumentCreated(
-        '$lib\nObject.assign(globalThis, lib);\n$core',
+        '$lib\n'
+        'Object.assign(globalThis, lib.lib ?? lib);\n'
+        'globalThis.jsc = (function (require) {\n'
+        '$core\n'
+        'return jsc.default ?? jsc;\n'
+        '})((name) => globalThis[name]);',
       );
       // A data: URL gives the solver its own blank document without the
       // default composer page's Trusted Types CSP, which rejects the

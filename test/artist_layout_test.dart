@@ -72,4 +72,28 @@ void main() {
     final aboutY = _topOf(tester, 'About');
     expect(aboutY, lessThan(_topOf(tester, 'Albums')));
   });
+
+  testWidgets('hero fade and app bar match scaffoldBackgroundColor', (
+    tester,
+  ) async {
+    await _pumpArtist(tester, size: const Size(1200, 768));
+
+    final theme = buildTheme();
+    expect(theme.scaffoldBackgroundColor, isNot(theme.colorScheme.surface));
+
+    final appBar = tester.widget<SliverAppBar>(find.byType(SliverAppBar));
+    expect(appBar.backgroundColor, theme.scaffoldBackgroundColor);
+    expect(appBar.expandedHeight, isNotNull);
+    expect((appBar.expandedHeight ?? 0) % 1, 0);
+
+    final gradients = tester
+        .widgetList<DecoratedBox>(find.byType(DecoratedBox))
+        .map((box) => box.decoration)
+        .whereType<BoxDecoration>()
+        .map((dec) => dec.gradient)
+        .whereType<LinearGradient>()
+        .toList();
+    expect(gradients, isNotEmpty);
+    expect(gradients.first.colors.last, theme.scaffoldBackgroundColor);
+  });
 }

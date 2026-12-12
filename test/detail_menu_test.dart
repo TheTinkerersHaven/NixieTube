@@ -28,7 +28,10 @@ const _playingId = 'p1';
 
 class _AlbumTube extends InnerTube {
   @override
-  Future<AlbumDetail?> album(String browseId) async => const AlbumDetail(
+  Future<AlbumDetail?> album(
+    String browseId, {
+    bool audioTracks = true,
+  }) async => const AlbumDetail(
     title: 'Album',
     subtitle: 'Artist',
     description: 'A great album about things.',

@@ -1536,14 +1536,16 @@ List<SongItem> rankSearchSongs(
 /// A release YouTube models as a playlist-shaped page carries its rows in a
 /// `musicPlaylistShelfRenderer` instead: without that fallback those albums
 /// parsed as an empty track list.
-AlbumDetail? buildAlbum(dynamic res, String browseId) {
+AlbumDetail? buildAlbum(
+  dynamic res,
+  String browseId, {
+  Map<String, String> audioIds = const {},
+}) {
   final header =
       findFirst(res, 'musicDetailHeaderRenderer') ??
       findFirst(res, 'musicResponsiveHeaderRenderer');
   if (header is! Map) return null;
-  final shelf =
-      findFirst(res, 'musicShelfRenderer') ??
-      findFirst(res, 'musicPlaylistShelfRenderer');
+  final shelf = _albumShelf(res);
   if (shelf is! Map) return null;
   final albumTitle = runsText(nav(header, const ['title', 'runs']));
   final subtitle = runsText(nav(header, const ['subtitle', 'runs']));
@@ -1556,51 +1558,53 @@ AlbumDetail? buildAlbum(dynamic res, String browseId) {
   final kind = detectReleaseKind(subtitle) ?? detectReleaseKind(description);
   final year = detectReleaseYear(subtitle);
   final tracks = <Track>[];
-  final contents = nav(shelf, const ['contents']);
-  if (contents is List) {
-    for (final it in contents) {
-      final li = nav(it, const ['musicResponsiveListItemRenderer']);
-      if (li == null) continue;
-      final parsed = parseListItem(li);
-      if (parsed == null) continue;
-      // The running time of a release row lives in its fixed column, not
-      // in the credits [parseListItem] walks: without this every album row
-      // showed no length and the header had no total runtime.
-      final rowDuration = parseRowDuration(li);
-      // Only linked header artists backfill track rows: stamping an
-      // unlinked credit (e.g. Various Artists) would poison artist-based
-      // matching downstream.
-      final linkedHeader = headerArtist?.browseId != null ? headerArtist : null;
-      // Header metadata fills only what the row lacks: thumbnails, a
-      // linked artist, the album reference, and a missing year.
-      var track = mergeTrack(
-        parsed,
-        Track(
-          videoId: parsed.videoId,
-          title: '',
-          artists: linkedHeader != null ? [linkedHeader] : const [],
-          album: albumTitle.isNotEmpty
-              ? AlbumRef(albumTitle, browseId: browseId, kind: kind, year: year)
-              : null,
-          thumbnails: headerThumbs,
-        ),
-        const TrackMerge(
-          artists: ArtistMerge.fillMissing,
-          album: AlbumMerge.fillMissing,
-          title: TitleMerge.keepCurrent,
-          thumbnails: ThumbnailMerge.fillMissing,
-          duration: false,
-          explicit: false,
-        ),
-      );
-      if (parsed.artists.isEmpty && linkedHeader != null) {
-        track = track.copyWith(artistId: () => linkedHeader.browseId);
-      }
-      if (rowDuration > 0) {
-        track = track.copyWith(durationSec: rowDuration);
-      }
-      tracks.add(track);
+  for (final li in _shelfRows(shelf)) {
+    final parsed = parseListItem(li);
+    if (parsed == null) continue;
+    // The running time of a release row lives in its fixed column, not
+    // in the credits [parseListItem] walks: without this every album row
+    // showed no length and the header had no total runtime.
+    final rowDuration = parseRowDuration(li);
+    // Only linked header artists backfill track rows: stamping an
+    // unlinked credit (e.g. Various Artists) would poison artist-based
+    // matching downstream.
+    final linkedHeader = headerArtist?.browseId != null ? headerArtist : null;
+    // Header metadata fills only what the row lacks: thumbnails, a
+    // linked artist, the album reference, and a missing year.
+    var track = mergeTrack(
+      parsed,
+      Track(
+        videoId: parsed.videoId,
+        title: '',
+        artists: linkedHeader != null ? [linkedHeader] : const [],
+        album: albumTitle.isNotEmpty
+            ? AlbumRef(albumTitle, browseId: browseId, kind: kind, year: year)
+            : null,
+        thumbnails: headerThumbs,
+      ),
+      const TrackMerge(
+        artists: ArtistMerge.fillMissing,
+        album: AlbumMerge.fillMissing,
+        title: TitleMerge.keepCurrent,
+        thumbnails: ThumbnailMerge.fillMissing,
+        duration: false,
+        explicit: false,
+      ),
+    );
+    if (parsed.artists.isEmpty && linkedHeader != null) {
+      track = track.copyWith(artistId: () => linkedHeader.browseId);
     }
+    if (rowDuration > 0) {
+      track = track.copyWith(durationSec: rowDuration);
+    }
+    // The page lists a track as whichever upload YouTube holds for it — a
+    // music video for most releases — while the release playlist holds the
+    // song for the same slot. Playing the page's id was playing the video.
+    final audioId = audioIds[_rowSlotId(li)];
+    if (audioId != null && _rowPlaysVideo(li)) {
+      track = track.copyWith(videoId: audioId);
+    }
+    tracks.add(track);
   }
 
   return AlbumDetail(
@@ -1613,6 +1617,139 @@ AlbumDetail? buildAlbum(dynamic res, String browseId) {
     year: year,
     artist: headerArtist,
   );
+}
+
+/// The music-video type YouTube stamps on a playable item that is the
+/// release's own audio track rather than a video of it.
+const String audioTrackVideoType = 'MUSIC_VIDEO_TYPE_ATV';
+
+/// The prefix of the playlist a release owns (`OLAK5uy_…`), which lists the
+/// release's audio tracks.
+const String _releasePlaylistPrefix = 'OLAK5uy_';
+
+/// The renderer listing an album page's tracks.
+dynamic _albumShelf(dynamic res) =>
+    findFirst(res, 'musicShelfRenderer') ??
+    findFirst(res, 'musicPlaylistShelfRenderer');
+
+/// The track rows of a release shelf.
+List<dynamic> _shelfRows(dynamic shelf) {
+  final contents = nav(shelf, const ['contents']);
+  if (contents is! List) return const [];
+  final out = <dynamic>[];
+  for (final it in contents) {
+    final li = nav(it, const ['musicResponsiveListItemRenderer']);
+    if (li != null) out.add(li);
+  }
+
+  return out;
+}
+
+/// The track rows an album page lists.
+List<dynamic> _albumRows(dynamic res) => _shelfRows(_albumShelf(res));
+
+/// The watch endpoints a list row plays through: the title's own link, then
+/// the row's, then the thumbnail's play button — whichever its shape carries.
+List<dynamic> _rowWatchEndpoints(dynamic li) {
+  final out = <dynamic>[];
+  final titleRuns = nav(li, const [
+    'flexColumns',
+    0,
+    'musicResponsiveListItemFlexColumnRenderer',
+    'text',
+    'runs',
+  ]);
+  if (titleRuns is List) {
+    for (final run in titleRuns) {
+      final watch = nav(run, const ['navigationEndpoint', 'watchEndpoint']);
+      if (watch != null) out.add(watch);
+    }
+  }
+  final row = nav(li, const ['navigationEndpoint', 'watchEndpoint']);
+  if (row != null) out.add(row);
+  final play = nav(li, const [
+    'overlay',
+    'musicItemThumbnailOverlayRenderer',
+    'content',
+    'musicPlayButtonRenderer',
+    'playNavigationEndpoint',
+    'watchEndpoint',
+  ]);
+  if (play != null) out.add(play);
+
+  return out;
+}
+
+/// The slot a row fills in its release playlist, or null when it names none.
+///
+/// The album page and the release playlist stamp the same slot id
+/// (`playlistSetVideoId`) on the same track, which is what ties them together
+/// when the two name different uploads of it.
+String? _rowSlotId(dynamic li) {
+  for (final watch in _rowWatchEndpoints(li)) {
+    final slot = str(nav(watch, const ['playlistSetVideoId']));
+    if (slot != null && slot.isNotEmpty) return slot;
+  }
+
+  return null;
+}
+
+/// Whether a row links a video — a music video or an upload — instead of the
+/// release's own audio track.
+///
+/// Only a stated type counts: a row that carries none is taken to be the track
+/// it claims to be, so a response that does not type its rows is left alone.
+bool _rowPlaysVideo(dynamic li) {
+  for (final watch in _rowWatchEndpoints(li)) {
+    final type = str(
+      nav(watch, const [
+        'watchEndpointMusicSupportedConfigs',
+        'watchEndpointMusicConfig',
+        'musicVideoType',
+      ]),
+    );
+    if (type != null && type.isNotEmpty) return type != audioTrackVideoType;
+  }
+
+  return false;
+}
+
+/// Whether [res] lists any of its tracks as a video rather than as the
+/// release's audio.
+bool albumPlaysVideos(dynamic res) => _albumRows(res).any(_rowPlaysVideo);
+
+/// The id of the playlist the release on [res] owns (`OLAK5uy_…`), or null
+/// when the page names none.
+String? albumAudioPlaylistId(dynamic res) {
+  for (final li in _albumRows(res)) {
+    for (final watch in _rowWatchEndpoints(li)) {
+      final id = str(nav(watch, const ['playlistId']));
+      if (id != null && id.startsWith(_releasePlaylistPrefix)) return id;
+    }
+  }
+
+  return null;
+}
+
+/// The audio track id of every slot a release playlist lists, keyed by slot.
+///
+/// The page's rows and the playlist's rows describe the same tracks: measured
+/// over albums, EPs and singles, a page pointed at the official music video
+/// (`MUSIC_VIDEO_TYPE_OMV`) for every track of a major release while the
+/// playlist held the audio track (`MUSIC_VIDEO_TYPE_ATV`) under the same slot
+/// id. Rows that are themselves videos are left out, so a release with no
+/// audio delivery keeps the upload it has.
+Map<String, String> albumAudioIds(dynamic res) {
+  final out = <String, String>{};
+  for (final li in findAll(res, 'musicResponsiveListItemRenderer')) {
+    if (_rowPlaysVideo(li)) continue;
+    final slot = _rowSlotId(li);
+    final videoId = str(nav(li, const ['playlistItemData', 'videoId']));
+    if (slot == null || videoId == null || videoId.isEmpty) continue;
+    out[slot] = videoId;
+  }
+
+  return out;
 }
 
 /// Builds an artist detail from a `browse` response.

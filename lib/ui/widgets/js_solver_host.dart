@@ -162,7 +162,12 @@ String _html(String lib, String core) =>
 <!DOCTYPE html>
 <html><head><meta charset="utf-8"></head><body>
 <script>$lib</script>
-<script>Object.assign(globalThis, lib);</script>
-<script>$core</script>
+<script>
+Object.assign(globalThis, lib.lib ?? lib);
+globalThis.jsc = (function (require) {
+$core
+return jsc.default ?? jsc;
+})((name) => globalThis[name]);
+</script>
 </body></html>
 ''';

@@ -723,12 +723,20 @@ class InnerTube {
   }
 
   /// Opens an album/release page, backfilling track artists/artwork.
-  Future<AlbumDetail?> album(String browseId) async {
-    return postParsed<AlbumDetail?>(
-      'browse',
-      _bodyWith({'browseId': browseId}),
-      (res) => buildAlbum(res, browseId),
-    );
+  ///
+  /// The page lists each track as whichever upload YouTube holds for it, which
+  /// for most releases is the music video; the release's own playlist holds the
+  /// audio track for the very same slot. When the page points at videos, one
+  /// more browse is spent so the tracks play as songs — the header, the running
+  /// order and the credits stay exactly as the page gave them. [audioTracks]
+  /// turns that second read off for a caller that only wants the artwork, since
+  /// a page of video covers is a page of the same covers.
+  Future<AlbumDetail?> album(String browseId, {bool audioTracks = true}) async {
+    final res = await post('browse', _bodyWith({'browseId': browseId}));
+    if (_isErrorResponse(res)) return null;
+    if (!audioTracks) return buildAlbum(res, browseId);
+
+    return buildAlbum(res, browseId, audioIds: await _albumAudioIds(res));
   }
 
   /// Opens an artist page (top songs + classified carousels).
@@ -1828,11 +1836,39 @@ class InnerTube {
   static String _missingKey(String videoId, String? albumId) =>
       '$videoId|${(albumId != null && albumId.isNotEmpty) ? albumId : ''}';
 
+  /// The audio track id of each slot of the release [res] lists.
+  ///
+  /// Empty when the page already lists audio tracks, when it names no release
+  /// playlist, or when that playlist cannot be read: the page is then left
+  /// exactly as it came. Continuations are followed like any other playlist's,
+  /// so a release too long for one page still maps whole.
+  Future<Map<String, String>> _albumAudioIds(dynamic res) async {
+    if (!albumPlaysVideos(res)) return const {};
+    final playlistId = albumAudioPlaylistId(res);
+    if (playlistId == null) return const {};
+    final out = <String, String>{};
+    try {
+      var page = await post('browse', _bodyWith({'browseId': 'VL$playlistId'}));
+      for (var i = 0; i < _maxBrowsePages; i++) {
+        if (_isErrorResponse(page)) break;
+        out.addAll(albumAudioIds(page));
+        final token = _continuationToken(page);
+        if (token == null) break;
+        page = await post('browse', _bodyWith({'continuation': token}));
+      }
+    } on Object catch (_) {
+      // The extra read refines the page; failing it is no reason to fail the
+      // album that carries it.
+    }
+
+    return out;
+  }
+
   /// Album page for cover resolution, memoized (failures re-fetch).
   Future<AlbumDetail?> _albumForCover(String albumId) async {
     final hit = _coverAlbums[albumId];
     if (hit != null) return hit;
-    final detail = await album(albumId);
+    final detail = await album(albumId, audioTracks: false);
     if (detail != null) {
       _trimAlbumCache(_coverAlbums);
       _coverAlbums[albumId] = detail;
@@ -3363,7 +3399,7 @@ class InnerTube {
     if (ref == null || refId == null) return track;
     if (ref.kind != null && ref.year.isNotEmpty) return track;
     AlbumDetail? detail = _albumDetailsCache[refId];
-    detail ??= await album(refId).catchError((_) => null);
+    detail ??= await album(refId, audioTracks: false).catchError((_) => null);
     if (detail == null) return track;
     _trimAlbumCache(_albumDetailsCache);
     _albumDetailsCache[refId] = detail;

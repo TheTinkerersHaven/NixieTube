@@ -422,9 +422,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             children: [
               _ToggleRow(
                 title: 'Keep audio on disk',
-                subtitle:
-                    'Stores played tracks and the next few in the queue, '
-                    'so a weak connection does not stop the music.',
+                subtitle: _keptAudioLine(state.downloads?.usage()),
                 value: audioCache,
                 // Always offered: with the cache off, this button is the
                 // only thing that can reclaim what is already on disk (up to
@@ -943,6 +941,28 @@ class _ToggleRow extends StatelessWidget {
       ],
     );
   }
+}
+
+/// What the Offline toggle says under itself: how much is stored, when
+/// anything is, and otherwise what the switch does.
+String _keptAudioLine(({int count, int bytes})? usage) {
+  final count = usage?.count ?? 0;
+  if (usage == null || count == 0) {
+    return 'Stores played tracks and the next few in the queue, '
+        'so a weak connection does not stop the music.';
+  }
+  final songs = count == 1 ? '1 song' : '$count songs';
+
+  return '$songs on disk, ${_formatStoredBytes(usage.bytes)}. Played tracks '
+      'and the next few in the queue are kept here.';
+}
+
+/// Human size for what the cache holds: whole gigabytes once it gets there.
+String _formatStoredBytes(int bytes) {
+  const mib = 1024 * 1024;
+  if (bytes < 1024 * mib) return '${(bytes / mib).round()} MB';
+
+  return '${(bytes / (1024 * mib)).toStringAsFixed(1)} GB';
 }
 
 /// Human size for the cache slider: whole gigabytes once it gets there,

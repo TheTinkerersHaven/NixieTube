@@ -41,7 +41,8 @@ class _GatedTube extends InnerTube {
   Completer<ArtistDetail?> artistGate = Completer();
 
   @override
-  Future<AlbumDetail?> album(String browseId) => albumGate.future;
+  Future<AlbumDetail?> album(String browseId, {bool audioTracks = true}) =>
+      albumGate.future;
 
   @override
   Future<ArtistDetail?> artist(String browseId) => artistGate.future;

@@ -14,15 +14,23 @@ Map<String, Object?> _summary({
   String type = 'standard',
   String extract = 'An American producer.',
   String page = 'https://en.wikipedia.org/wiki/Porter_Robinson',
+  String title = 'Porter Robinson',
+  String description = '',
 }) => {
   'type': type,
-  'title': 'Porter Robinson',
+  'title': title,
+  'description': description,
   'extract': extract,
   'content_urls': {
     'desktop': {'page': page},
   },
   'thumbnail': {'source': 'https://upload.wikimedia.org/porter.png'},
 };
+
+/// The lead a bare year's article opens with.
+const _yearLead =
+    '1991 (MCMXCI) was a common year starting on Tuesday of the Gregorian '
+    'calendar, the 1991st year of the Common Era.';
 
 void main() {
   test(
@@ -57,6 +65,62 @@ void main() {
     );
     expect(await wikipedia.summary('Nurture'), isNull);
   });
+
+  test(
+    'a calendar year is not a subject, and a band that is one is not a year',
+    () async {
+      final year = WikipediaService(
+        dio: mockDio(
+          (_) async => (
+            200,
+            jsonEncode(
+              _summary(
+                title: '1991',
+                description: 'Calendar year',
+                extract: _yearLead,
+              ),
+            ),
+          ),
+        ),
+      );
+      expect((await year.summary('1991'))?.isAboutATimeSpan, isTrue);
+
+      final band = WikipediaService(
+        dio: mockDio(
+          (_) async => (
+            200,
+            jsonEncode(
+              _summary(
+                title: 'The 1975',
+                description: 'English pop rock band',
+                extract:
+                    'The 1975 are an English pop rock band formed in '
+                    'Manchester in 2002.',
+              ),
+            ),
+          ),
+        ),
+      );
+      expect((await band.summary('The 1975'))?.isAboutATimeSpan, isFalse);
+    },
+  );
+
+  test(
+    'a year page that declares no description is read from its lead',
+    () async {
+      // "1991 in film" and its neighbours carry no description at all, so the
+      // lead is the only thing left to tell a period from a person.
+      final wikipedia = WikipediaService(
+        dio: mockDio(
+          (_) async => (
+            200,
+            jsonEncode(_summary(title: '1991', extract: _yearLead)),
+          ),
+        ),
+      );
+      expect((await wikipedia.summary('1991'))?.isAboutATimeSpan, isTrue);
+    },
+  );
 
   test('a missing page is null and is remembered as missing', () async {
     var calls = 0;
@@ -241,6 +305,73 @@ void main() {
       isNull,
     );
   });
+
+  test(
+    'a search for a subject takes the name, not a page carrying it',
+    () async {
+      final wikipedia = WikipediaService(
+        dio: mockDio(
+          (_) async => (
+            200,
+            jsonEncode({
+              'query': {
+                'search': [
+                  {'title': '1991 in film'},
+                  {'title': '1991 Soviet coup attempt'},
+                  {'title': '1991 (rapper)'},
+                ],
+              },
+            }),
+          ),
+        ),
+      );
+
+      expect(
+        await wikipedia.searchTitle(
+          '1991 musician',
+          mustMention: '1991',
+          exactTitle: true,
+        ),
+        '1991 (rapper)',
+      );
+    },
+  );
+
+  test(
+    'a subject search answers nothing when no page is the name itself',
+    () async {
+      final wikipedia = WikipediaService(
+        dio: mockDio(
+          (_) async => (
+            200,
+            jsonEncode({
+              'query': {
+                'search': [
+                  {'title': '1991 in film'},
+                  {'title': '1991 in music'},
+                ],
+              },
+            }),
+          ),
+        ),
+      );
+
+      expect(
+        await wikipedia.searchTitle(
+          '1991 musician',
+          mustMention: '1991',
+          exactTitle: true,
+        ),
+        isNull,
+      );
+      // The same hits still answer a loose search, which is what the album
+      // walk relies on.
+      expect(
+        await wikipedia.searchTitle('1991 musician', mustMention: '1991'),
+        '1991 in film',
+      );
+    },
+  );
 
   test('englishArticleTitle reads only English article addresses', () {
     expect(

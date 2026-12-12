@@ -421,6 +421,10 @@ class FactsService {
   /// The prose about [artist]: the article MusicBrainz links, else the one
   /// Wikidata points at, else the article a search finds, else the
   /// database's own biography.
+  ///
+  /// The search has to land on the artist themselves, because a name is not
+  /// always a subject: an artist called 1991 is not the year, and the
+  /// article titled after that year is not their biography.
   Future<({String text, String url, FactsSource source})> _aboutArtist(
     MusicBrainzArtist? performer,
     String artist,
@@ -446,9 +450,12 @@ class FactsService {
     final title = await _wikipedia.searchTitle(
       '$artist musician',
       mustMention: artist,
+      exactTitle: true,
     );
     final searched = title == null ? null : await _wikipedia.summary(title);
-    if (searched != null && searched.extract.isNotEmpty) {
+    if (searched != null &&
+        searched.extract.isNotEmpty &&
+        !searched.isAboutATimeSpan) {
       return (
         text: searched.extract,
         url: searched.url,
@@ -476,8 +483,12 @@ class FactsService {
       '$album $artist album',
       mustMention: album,
     );
+    // A year's page is never an album's either, so the same guard applies:
+    // a record titled after a year would otherwise inherit that year.
     final summary = title == null ? null : await _wikipedia.summary(title);
-    if (summary == null || summary.extract.isEmpty) {
+    if (summary == null ||
+        summary.extract.isEmpty ||
+        summary.isAboutATimeSpan) {
       return (text: '', url: '', source: FactsSource.none);
     }
 

@@ -1,4 +1,4 @@
-package com.example.nixietube
+package dev.t2h.nixietube
 
 import android.content.ComponentName
 import android.content.Context

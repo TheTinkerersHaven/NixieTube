@@ -40,6 +40,7 @@ class WikipediaSummary {
     this.extract = '',
     this.url = '',
     this.thumbnail = '',
+    this.description = '',
   });
 
   /// The article's title as Wikipedia spells it.
@@ -53,6 +54,30 @@ class WikipediaSummary {
 
   /// Lead image, empty when the article has none.
   final String thumbnail;
+
+  /// Wikipedia's one-line description of the subject ("English pop rock
+  /// band", "Calendar year"), empty when the article declares none.
+  final String description;
+
+  /// The descriptions a period article carries. It is the field Wikipedia's
+  /// own search reads, and some period pages leave it empty, which is why
+  /// the lead is read as well.
+  static final _timeSpanDescription = RegExp(
+    r'\b(calendar year|common year|leap year|year|decade|century|millennium)\b',
+  );
+
+  /// How a bare year's lead opens: "1991 was a common year starting on
+  /// Tuesday…".
+  static final _timeSpanExtract = RegExp(r'\bwas a (common|leap) year\b');
+
+  /// True when the article describes a stretch of time rather than a
+  /// subject: a calendar year, a decade, a century.
+  ///
+  /// An artist who took a year for a name ("1991") would otherwise be
+  /// handed that year's history as their biography.
+  bool get isAboutATimeSpan =>
+      _timeSpanDescription.hasMatch(description.toLowerCase()) ||
+      _timeSpanExtract.hasMatch(extract);
 }
 
 /// Wikipedia client: article summaries and the searches that find them.
@@ -178,7 +203,18 @@ class WikipediaService {
   /// null when no hit names what was asked for. [mustMention] rejects a hit
   /// whose title does not contain it, which is how a search for a niche
   /// album avoids answering with an unrelated article.
-  Future<String?> searchTitle(String query, {String mustMention = ''}) async {
+  ///
+  /// [exactTitle] is stricter: the hit has to *be* the subject — the same
+  /// title, or the subject with a disambiguator of its own ("1991
+  /// (rapper)") — rather than a page that merely carries its words. An
+  /// artist named after a year is the case that needs it: "1991 musician"
+  /// answers "1991 in film" first, whose title contains the name without
+  /// being about it.
+  Future<String?> searchTitle(
+    String query, {
+    String mustMention = '',
+    bool exactTitle = false,
+  }) async {
     final clean = query.trim();
     if (clean.isEmpty) return null;
     final body = await _get(wikipediaApiUrl, {
@@ -198,12 +234,31 @@ class WikipediaService {
       if (hit is! Map) continue;
       final title = '${hit['title'] ?? ''}'.trim();
       if (title.isEmpty) continue;
+      if (exactTitle) {
+        if (namesTheSubject(title, wanted)) return title;
+        continue;
+      }
       if (wanted.isEmpty || normalizeTitle(title).contains(wanted)) {
         return title;
       }
     }
 
     return null;
+  }
+
+  /// True when [title] is the subject [wanted] itself — the same title, or
+  /// the subject with a parenthesised tag of its own ("1991 (rapper)") —
+  /// rather than a page that carries its words ("1991 in film", "1991
+  /// Soviet coup attempt"). [wanted] is already normalized.
+  static bool namesTheSubject(String title, String wanted) {
+    if (wanted.isEmpty) return false;
+    final clean = title.trim();
+    if (normalizeTitle(clean) == wanted) return true;
+    if (!clean.endsWith(')')) return false;
+    final open = clean.indexOf('(');
+    if (open <= 0) return false;
+
+    return normalizeTitle(clean.substring(0, open)) == wanted;
   }
 
   /// The article title inside an English Wikipedia address, or empty when
@@ -242,6 +297,7 @@ class WikipediaService {
       extract: extract,
       url: url,
       thumbnail: image,
+      description: '${body['description'] ?? ''}'.trim(),
     );
   }
 

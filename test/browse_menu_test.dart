@@ -34,7 +34,10 @@ class _AlbumTube extends InnerTube {
   _AlbumTube() : super(dio: mockDio((_) async => (404, '{}')));
 
   @override
-  Future<AlbumDetail?> album(String browseId) async => const AlbumDetail(
+  Future<AlbumDetail?> album(
+    String browseId, {
+    bool audioTracks = true,
+  }) async => const AlbumDetail(
     title: 'Record',
     subtitle: 'Act',
     description: '',

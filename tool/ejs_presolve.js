@@ -370,8 +370,11 @@ function installBrowserGlobals() {
 ///
 /// Both bundles declare their entry point with `var` and are read through
 /// [Function] bodies: the declaration stays local to the wrapper and the
-/// core gets meriyah/astring as parameters instead of globals, which
-/// keeps this tool from depending on eval scoping rules.
+/// core gets meriyah/astring through a `require` instead of globals, which
+/// keeps this tool from depending on eval scoping rules. The shapes come
+/// from the EJS release the bundle is built from: `lib` wraps the two
+/// parsers (`lib.lib` since 0.9.0) and the core exports `jsc` as its
+/// default.
 function loadSolver() {
   installBrowserGlobals();
   const dir = BUNDLE_DIR;
@@ -380,15 +383,23 @@ function loadSolver() {
     path.join(dir, 'yt.solver.core.min.js'),
     'utf8',
   );
-  const lib = new Function(`${libSrc}\nreturn lib;`)();
+  let lib = new Function(`${libSrc}\nreturn lib;`)();
+  if (lib && lib.lib) lib = lib.lib;
   if (!lib || !lib.meriyah || !lib.astring) {
     fail('yt.solver.lib.js does not define meriyah and astring');
   }
-  const jsc = new Function(
+  const modules = { meriyah: lib.meriyah, astring: lib.astring };
+  const requireModule = (name) => {
+    if (name in modules) return modules[name];
+    throw new Error(`the solver asked for an unknown module: ${name}`);
+  };
+  let jsc = new Function(
     'meriyah',
     'astring',
+    'require',
     `${coreSrc}\nreturn jsc;`,
-  )(lib.meriyah, lib.astring);
+  )(lib.meriyah, lib.astring, requireModule);
+  if (jsc && typeof jsc === 'object') jsc = jsc.default;
   if (typeof jsc !== 'function') fail('yt.solver.core.min.js defines no jsc');
   return jsc;
 }

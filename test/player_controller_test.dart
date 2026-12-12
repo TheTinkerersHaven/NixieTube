@@ -316,6 +316,7 @@ PlayerController _controller(
   String? configDir,
   int Function()? onRefresh,
   int Function(String id)? onResolve,
+  ResolveFailure Function()? resolveFailure,
 }) {
   final tube = FakeTube();
   if (radio != null) tube.upcoming = radio;
@@ -334,6 +335,7 @@ PlayerController _controller(
         : () async {
             onRefresh();
           },
+    resolveFailure: resolveFailure,
     configDirPath:
         configDir ?? Directory.systemTemp.createTempSync('nt-player-test').path,
   );
@@ -446,6 +448,34 @@ void main() {
       c.playTracks([_track('v9')]);
       await _settle();
       expect(c.state.playing, isFalse);
+      expect(c.state.error, contains('No playable stream'));
+    });
+
+    test('a resolve that never reached YouTube says so', () async {
+      final engine = FakeEngine();
+      final c = _controller(
+        engine,
+        streams: {},
+        resolveFailure: () => ResolveFailure.offline,
+      );
+      c.playTracks([_track('v9')]);
+      await _settle();
+
+      expect(c.state.error, contains('No connection'));
+      // The track is not the problem, so the message must not blame it.
+      expect(c.state.error, isNot(contains('region')));
+    });
+
+    test('a track YouTube will not serve still names region or age', () async {
+      final engine = FakeEngine();
+      final c = _controller(
+        engine,
+        streams: {},
+        resolveFailure: () => ResolveFailure.unplayable,
+      );
+      c.playTracks([_track('v9')]);
+      await _settle();
+
       expect(c.state.error, contains('No playable stream'));
     });
 

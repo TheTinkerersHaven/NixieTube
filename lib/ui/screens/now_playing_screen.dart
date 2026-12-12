@@ -8,6 +8,7 @@ import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart' hide RepeatMode;
 import 'package:nixietube/core/innertube/lyrics.dart' show LyricsSource;
 import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/core/player/downloads.dart';
 import 'package:nixietube/core/player/player_state.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/format.dart';
@@ -24,7 +25,6 @@ import 'package:nixietube/ui/widgets/player_bar.dart';
 import 'package:nixietube/ui/widgets/seek_slider.dart';
 import 'package:nixietube/ui/widgets/sleep_timer.dart';
 import 'package:nixietube/ui/widgets/song_info.dart';
-import 'package:nixietube/ui/widgets/track_menu_scope.dart';
 import 'package:nixietube/ui/widgets/track_row.dart';
 import 'package:provider/provider.dart';
 import 'package:skeletonizer/skeletonizer.dart';
@@ -744,9 +744,6 @@ enum NowMenuAction {
   seamlessPlayback,
 }
 
-/// Actions in a queue row's right-click menu.
-enum _QueueRowAction { playNext, addToPlaylist, copyLink, remove }
-
 /// Runs a title-row menu action for the current [track].
 Future<void> handleNowMenu(
   BuildContext context,
@@ -963,74 +960,29 @@ class _QueueRow extends StatefulWidget {
   State<_QueueRow> createState() => _QueueRowState();
 }
 
-class _QueueRowState extends State<_QueueRow> with TrackMenuHost<_QueueRow> {
+class _QueueRowState extends State<_QueueRow> {
   bool _hovering = false;
   bool _menuOpen = false;
 
-  List<Widget> _queueMenuItems(BuildContext context) {
-    final state = widget.state;
-    final currentIndex = state.player.state.index;
-    final enabled = widget.index != currentIndex;
-
-    return [
-      M3EMenuItemButton(
-        onPressed: enabled
-            ? () => _runQueueAction(_QueueRowAction.playNext)
-            : null,
-        leadingIcon: const Icon(Icons.playlist_play_rounded),
-        child: const Text('Play next'),
+  /// The row's menu, for both the ⋮ and the right-click: the entries every
+  /// track row offers, then the one that only makes sense in a queue.
+  List<Widget> _queueMenuItems(BuildContext context) => [
+    ...trackMenuItems(context, widget.track, showRating: true),
+    M3EMenuItemButton(
+      onPressed: () => _removeQueueTrack(
+        context,
+        widget.state,
+        widget.index,
+        widget.track,
       ),
-      M3EMenuItemButton(
-        onPressed: () => _runQueueAction(_QueueRowAction.addToPlaylist),
-        leadingIcon: const Icon(Icons.playlist_add_rounded),
-        child: const Text('Add to playlist'),
-      ),
-      M3EMenuItemButton(
-        onPressed: () => _runQueueAction(_QueueRowAction.copyLink),
-        leadingIcon: const Icon(Icons.link_rounded),
-        child: const Text('Copy link'),
-      ),
-      M3EMenuItemButton(
-        onPressed: () => _runQueueAction(_QueueRowAction.remove),
-        leadingIcon: const Icon(Icons.delete_outline_rounded),
-        child: const Text('Remove from queue'),
-      ),
-    ];
-  }
-
-  void _runQueueAction(_QueueRowAction action) {
-    final state = widget.state;
-    final index = widget.index;
-    final track = widget.track;
-    switch (action) {
-      case _QueueRowAction.playNext:
-        final cur = state.player.state.index;
-        if (index != cur) {
-          state.player.moveQueue(index, index < cur ? cur : cur + 1);
-        }
-      case _QueueRowAction.addToPlaylist:
-        unawaited(state.openPlaylistDialog(track));
-      case _QueueRowAction.copyLink:
-        unawaited(
-          Clipboard.setData(
-            ClipboardData(text: 'https://youtu.be/${track.videoId}'),
-          ),
-        );
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Link copied to clipboard.')),
-          );
-        }
-      case _QueueRowAction.remove:
-        _removeQueueTrack(context, state, index, track);
-    }
-  }
+      leadingIcon: const Icon(Icons.delete_outline_rounded),
+      child: const Text('Remove from queue'),
+    ),
+  ];
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final showAnchor = anchorWanted;
-    updateAnchorVisibility(showAnchor);
     // The handle and the menu arrive under a mouse; a touch host has
     // neither, so both are a press away there at any width — a tablet or
     // a sideways phone takes the wide layout and keeps them.
@@ -1039,66 +991,47 @@ class _QueueRowState extends State<_QueueRow> with TrackMenuHost<_QueueRow> {
     final content = MouseRegion(
       onEnter: (_) => setState(() => _hovering = true),
       onExit: (_) => setState(() => _hovering = false),
-      child: GestureDetector(
-        onSecondaryTapDown: (details) => openTrackMenu(
-          context,
-          menuController,
-          position: details.localPosition,
-        ),
-        onLongPressStart: touch
-            ? (details) => openTrackMenu(
-                context,
-                menuController,
-                position: details.localPosition,
-              )
-            : null,
-        child: Row(
-          children: [
-            Expanded(
-              child: TrackRow(
-                track: widget.track,
-                playing: widget.playing,
-                onPlay: widget.onPlay,
-                rateable: true,
-                contextMenu: false,
-                hovering: _hovering || _menuOpen,
-                onMenuOpenChanged: (open) => setState(() => _menuOpen = open),
-              ),
+      child: Row(
+        children: [
+          Expanded(
+            child: TrackRow(
+              track: widget.track,
+              playing: widget.playing,
+              onPlay: widget.onPlay,
+              rateable: true,
+              menuItems: _queueMenuItems,
+              hovering: _hovering || _menuOpen,
+              onMenuOpenChanged: (open) => setState(() => _menuOpen = open),
             ),
-            AnimatedSize(
-              duration: const Duration(milliseconds: 220),
-              curve: Curves.easeOutBack,
-              child: revealed
-                  ? ReorderableDragStartListener(
-                      index: widget.index,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 16,
-                        ),
-                        child: Icon(
-                          Icons.drag_handle_rounded,
-                          color: scheme.onSurfaceVariant,
-                        ),
+          ),
+          _DownloadBadge(
+            videoId: widget.track.videoId,
+            downloads: widget.state.downloads,
+          ),
+          AnimatedSize(
+            duration: const Duration(milliseconds: 220),
+            curve: Curves.easeOutBack,
+            child: revealed
+                ? ReorderableDragStartListener(
+                    index: widget.index,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 16,
                       ),
-                    )
-                  : const SizedBox.shrink(),
-            ),
-          ],
-        ),
+                      child: Icon(
+                        Icons.drag_handle_rounded,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  )
+                : const SizedBox.shrink(),
+          ),
+        ],
       ),
     );
-    final keyed = KeyedSubtree(key: menuChildKey, child: content);
-    if (!showAnchor) return keyed;
 
-    return M3EMenuAnchor(
-      controller: menuController,
-      menuChildren: _queueMenuItems(context),
-      builder: (ctx, controller, child) => child ?? keyed,
-      onClose: () => closeTrackMenu(context, menuController),
-      consumeOutsideTaps: false,
-      child: keyed,
-    );
+    return KeyedSubtree(key: ValueKey(widget.track.videoId), child: content);
   }
 }
 
@@ -1374,5 +1307,53 @@ class _InfoTab extends StatelessWidget {
     if (track == null) return const SizedBox.shrink();
 
     return SongInfoView(track: track, theme: theme, onNavigate: onNavigate);
+  }
+}
+
+/// The download state of one queue row: a ring while its bytes are landing,
+/// a check once the whole track is on disk, and nothing otherwise.
+class _DownloadBadge extends StatelessWidget {
+  const _DownloadBadge({required this.videoId, required this.downloads});
+
+  final String videoId;
+  final Downloads? downloads;
+
+  @override
+  Widget build(BuildContext context) {
+    final downloads = this.downloads;
+    if (downloads == null || !downloads.enabled) return const SizedBox.shrink();
+    final scheme = Theme.of(context).colorScheme;
+
+    return ListenableBuilder(
+      listenable: downloads,
+      builder: (context, _) {
+        final progress = downloads.progressOf(videoId);
+        if (progress != null) {
+          final total = progress.total;
+
+          return Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            child: SizedBox(
+              width: 16,
+              height: 16,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                value: total > 0 ? progress.received / total : null,
+              ),
+            ),
+          );
+        }
+        if (!downloads.isCached(videoId)) return const SizedBox.shrink();
+
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+          child: Icon(
+            Icons.download_done_rounded,
+            size: 16,
+            color: scheme.onSurfaceVariant,
+          ),
+        );
+      },
+    );
   }
 }

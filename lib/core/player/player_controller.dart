@@ -287,6 +287,9 @@ class PlayerController implements PlayerEngineListener {
     PlayerEngine Function()? createEngine,
     Future<void> Function(String videoId)? downloadTrack,
     int Function()? downloadAhead,
+    Future<String?> Function(String videoId)? cachedUrlFor,
+    bool Function(String videoId)? isCached,
+    ResolveFailure Function()? resolveFailure,
     bool Function()? seamlessPlayback,
     int Function()? trackGapMs,
     double Function()? attenuationDb,
@@ -301,6 +304,9 @@ class PlayerController implements PlayerEngineListener {
     _createEngine = createEngine;
     _downloadTrack = downloadTrack;
     _downloadAhead = downloadAhead;
+    _cachedUrlFor = cachedUrlFor;
+    _isCached = isCached;
+    _resolveFailure = resolveFailure;
     _seamlessPlayback = seamlessPlayback;
     _trackGapMs = trackGapMs;
     _attenuationDb = attenuationDb;
@@ -360,6 +366,20 @@ class PlayerController implements PlayerEngineListener {
   /// falls back to [_prefetchLookahead].
   int Function()? _downloadAhead;
 
+  /// The loopback address that serves a track from disk, or null when it is
+  /// not downloaded. A row this answers for is opened without a resolve at
+  /// all: a downloaded track has to play with the network down, and
+  /// resolving the signed URL is the step that needs it.
+  Future<String?> Function(String videoId)? _cachedUrlFor;
+
+  /// Whether a track is on disk. Synchronous, because the queue is walked
+  /// with it when a row cannot be opened.
+  bool Function(String videoId)? _isCached;
+
+  /// Why the resolver's last attempt came back empty. Null falls back to the
+  /// general "no playable stream", which is honest about not knowing.
+  ResolveFailure Function()? _resolveFailure;
+
   /// Live reads of the track-boundary settings: the player asks them at each
   /// handoff, so switching them applies to the next boundary, not a restart.
   bool Function()? _seamlessPlayback;
@@ -375,6 +395,14 @@ class PlayerController implements PlayerEngineListener {
   /// Most rows [_downloadAhead] may ask for, matching the Settings
   /// slider's top step.
   static const _maxDownloadAhead = 10;
+
+  /// Rows a failed open may move past before the queue stops on the error.
+  static const _maxOpenFailures = 3;
+
+  /// How many rows the current open has already moved past after failing,
+  /// so a queue that cannot play anything stops instead of walking itself.
+  /// A track that opens, or a row the user picks, starts the count over.
+  int _openFailures = 0;
 
   /// The queue row queued behind the playing one inside the player, and
   /// the URL it was queued as. One player holds both entries, so the
@@ -751,6 +779,7 @@ class PlayerController implements PlayerEngineListener {
     if (index >= 0 && index < q.length) {
       _shuffleHistory.clear();
       _cancelPrefetchTimer();
+      _openFailures = 0;
       _update(_state.copyWith(index: index));
       _startCurrent();
     }
@@ -1148,6 +1177,7 @@ class PlayerController implements PlayerEngineListener {
   /// Advances to the next track, honoring repeat and radio autoplay.
   void next({bool manual = true}) {
     final s = _state;
+    _openFailures = 0;
     if (s.repeat == RepeatMode.one && !manual) {
       _startCurrent();
 
@@ -1473,7 +1503,11 @@ class PlayerController implements PlayerEngineListener {
   }
 
   /// What the resolver picked, as the state and the gain settings want it.
-  static StreamQuality? _qualityOf(ResolvedStream? stream) => stream == null
+  /// What the stream is, for the pill beside the transport controls. A
+  /// stream with no bitrate has nothing to say — a downloaded track plays
+  /// from the file, and the rendition it was fetched as is not its own.
+  static StreamQuality? _qualityOf(ResolvedStream? stream) =>
+      stream == null || stream.bitrate <= 0
       ? null
       : StreamQuality(
           bitrate: stream.bitrate,
@@ -1715,6 +1749,72 @@ class PlayerController implements PlayerEngineListener {
     );
   }
 
+  /// The loopback stream for a track already on disk, or null when it is not
+  /// downloaded (or nothing wired the cache in).
+  ///
+  /// No resolve and no signed URL: the file is the source, which is what lets
+  /// a downloaded queue play with the network down.
+  Future<ResolvedStream?> _cachedStream(String videoId) async {
+    final cachedUrlFor = _cachedUrlFor;
+    if (cachedUrlFor == null) return null;
+    try {
+      final url = await cachedUrlFor(videoId);
+      if (url == null || url.isEmpty) return null;
+
+      return ResolvedStream(url: url, bitrate: 0, cacheable: false);
+    } on Object catch (_) {
+      return null;
+    }
+  }
+
+  /// Whether the resolve that just failed never reached YouTube.
+  bool _failedOffline() =>
+      (_resolveFailure?.call() ?? ResolveFailure.none) ==
+      ResolveFailure.offline;
+
+  /// What to say when no resolver offered a stream.
+  ///
+  /// Only an unreachable network earns "check your connection": a track
+  /// YouTube will not serve is the opposite problem, and naming both after
+  /// region and age sent people looking in the wrong place.
+  String _noStreamMessage() => _failedOffline()
+      ? 'No connection — check your network, then try again.'
+      : 'No playable stream (region/age restriction?)';
+
+  /// What to say when the engine refused the URL it was given.
+  String _playbackFailedMessage(String? failure) => _failedOffline()
+      ? 'No connection — check your network, then try again.'
+      : 'Playback failed to start: $failure';
+
+  /// Moves past a row that could not be opened: to the nearest row already
+  /// downloaded, else the next one, at most [_maxOpenFailures] times.
+  ///
+  /// Answers false when the queue has nowhere left to go, which is where the
+  /// error belongs. The cap matters: with no network and nothing downloaded,
+  /// every row fails, and a queue of thousands must not be walked one resolve
+  /// at a time.
+  bool _skipUnplayable(int token) {
+    if (token != _playToken) return false;
+    if (_openFailures >= _maxOpenFailures) return false;
+    final s = _state;
+    final cached = _isCached;
+    var target = -1;
+    if (cached != null) {
+      for (var i = s.index + 1; i < s.queue.length; i++) {
+        if (!cached(s.queue[i].videoId)) continue;
+        target = i;
+        break;
+      }
+    }
+    if (target < 0 && s.index + 1 < s.queue.length) target = s.index + 1;
+    if (target <= s.index) return false;
+    _openFailures++;
+    _update(_state.copyWith(index: target));
+    _startCurrent();
+
+    return true;
+  }
+
   /// Resolves the current track's stream URL and starts engine playback
   /// under a fresh token.
   void _startCurrent() {
@@ -1890,6 +1990,12 @@ class PlayerController implements PlayerEngineListener {
     ResolvedStream? reused,
   ) async {
     ResolvedStream? stream = reused;
+    if (stream == null && _cachedUrlFor != null) {
+      // Only when a cache is wired in: with none there is nothing to ask, and
+      // an await here would move the start of playback by a turn for nothing.
+      stream = await _cachedStream(track.videoId);
+      if (token != _playToken) return;
+    }
     if (stream == null) {
       try {
         stream = await _resolveStreamAndLength(track.videoId);
@@ -1902,10 +2008,15 @@ class PlayerController implements PlayerEngineListener {
       // Dead resolve family: restart the backend stack before giving up.
       _seekDuringOpenMs = null;
       if (await _tryBackendRestart(track, token)) return;
+      // A row that cannot be opened must not hold the queue at itself: a
+      // downloaded row behind it still plays, and that is the whole point of
+      // having downloaded it. Move past it, then report only when there is
+      // nothing left to move to.
+      if (_skipUnplayable(token)) return;
       _update(
         _state.copyWith(
           loading: false,
-          error: () => 'No playable stream (region/age restriction?)',
+          error: _noStreamMessage,
         ),
       );
 
@@ -1945,7 +2056,7 @@ class PlayerController implements PlayerEngineListener {
           // The backend's own reason, not a blanket "failed": a refused
           // signed URL reads very differently from a missing stream, and
           // only the backend saw which it was.
-          error: () => 'Playback failed to start: $failure',
+          error: () => _playbackFailedMessage(failure),
         ),
       );
 
@@ -1954,6 +2065,7 @@ class PlayerController implements PlayerEngineListener {
     if (token == _playToken) {
       _loadedVideoId = track.videoId;
       _loadedUrl = stream.url;
+      _openFailures = 0;
       final deferredSeek = _seekDuringOpenMs;
       _seekDuringOpenMs = null;
       final resumeAt = _resumeAtMs;

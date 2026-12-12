@@ -302,11 +302,13 @@ class _ArtistAppBar extends StatelessWidget {
 
     return SliverAppBar(
       pinned: true,
-      expandedHeight: compact
-          ? (height * 0.38).clamp(260.0, 360.0)
-          : (height * 0.46).clamp(280.0, 500.0),
+      expandedHeight:
+          (compact
+                  ? (height * 0.38).clamp(260.0, 360.0)
+                  : (height * 0.46).clamp(280.0, 500.0))
+              .roundToDouble(),
       automaticallyImplyLeading: false,
-      backgroundColor: Theme.of(context).colorScheme.surface,
+      backgroundColor: Theme.of(context).scaffoldBackgroundColor,
       surfaceTintColor: Colors.transparent,
       scrolledUnderElevation: 0,
       flexibleSpace: _ArtistFlexibleSpace(artist: artist, bannerUrl: bannerUrl),
@@ -345,7 +347,7 @@ class _ArtistFlexibleSpace extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final surface = theme.colorScheme.surface;
+    final backdrop = theme.scaffoldBackgroundColor;
     final state = context.read<AppState>();
     final settings = context
         .dependOnInheritedWidgetOfExactType<FlexibleSpaceBarSettings>();
@@ -413,9 +415,19 @@ class _ArtistFlexibleSpace extends StatelessWidget {
               fit: StackFit.expand,
               children: [
                 if (bannerUrl case final bannerUrl?)
-                  _BannerImage(
-                    url: bannerUrl,
-                    alignment: const Alignment(0, -0.25),
+                  // Stop 2dp short of the bottom edge (well inside the
+                  // gradient's solid backdrop band) so subpixel rounding
+                  // between the image and the scrim cannot leave a 1px
+                  // hairline of the banner peeking through at the seam.
+                  Positioned(
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    bottom: 2,
+                    child: _BannerImage(
+                      url: bannerUrl,
+                      alignment: const Alignment(0, -0.25),
+                    ),
                   ),
                 // Fill the full [heroHeight] and scale stops by [scrimScale]
                 // so the bottom stop still lands on the visible bar edge
@@ -446,13 +458,13 @@ class _ArtistFlexibleSpace extends StatelessWidget {
                           Colors.black.withValues(alpha: 0.44),
                           Colors.black.withValues(alpha: 0.16),
                           Colors.black.withValues(alpha: 0.0),
-                          surface.withValues(alpha: 0.0),
-                          surface.withValues(alpha: 0.1),
-                          surface.withValues(alpha: 0.32),
-                          surface.withValues(alpha: 0.6),
-                          surface.withValues(alpha: 0.86),
-                          surface,
-                          surface,
+                          backdrop.withValues(alpha: 0.0),
+                          backdrop.withValues(alpha: 0.1),
+                          backdrop.withValues(alpha: 0.32),
+                          backdrop.withValues(alpha: 0.6),
+                          backdrop.withValues(alpha: 0.86),
+                          backdrop,
+                          backdrop,
                         ],
                       ),
                     ),

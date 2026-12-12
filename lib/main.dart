@@ -12,6 +12,7 @@ import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/innertube/stream_resolver.dart';
 import 'package:nixietube/core/player/audio_backend.dart';
 import 'package:nixietube/core/player/audio_cache.dart';
+import 'package:nixietube/core/player/downloads.dart';
 import 'package:nixietube/core/player/just_audio_player_engine.dart';
 import 'package:nixietube/core/player/player_controller.dart';
 import 'package:nixietube/core/player/stream_proxy.dart';
@@ -204,9 +205,14 @@ void main(List<String> args) async {
     resolveStream: streamResolver.resolve,
     refreshStream: streamResolver.refreshVisitor,
     resetStream: streamResolver.reset,
+    resolveFailure: () => streamResolver.lastFailure,
     createEngine: JustAudioPlayerEngine.new,
     downloadTrack: audioCache.download,
     downloadAhead: () => config.audioDownloadAhead,
+    cachedUrlFor: (videoId) async => audioCache.isCached(videoId)
+        ? await StreamProxy.instance.cachedUrl(videoId)
+        : null,
+    isCached: audioCache.isCached,
     seamlessPlayback: () => config.seamlessPlayback,
     trackGapMs: () => config.trackGapMs,
     attenuationDb: () => config.audioAttenuationDb.toDouble(),
@@ -242,6 +248,7 @@ void main(List<String> args) async {
     config: config,
     openUrl: (url) =>
         launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication),
+    downloads: Downloads(audioCache),
     streamResolver: streamResolver,
   );
   // The notification's like button needs the app's rating path (the
