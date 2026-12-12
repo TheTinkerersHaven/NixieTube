@@ -4,6 +4,32 @@ All notable changes to NixieTube are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.5.2] — 2026-12-13
+
+### Added
+
+- **Offline downloads.** A track's menu can now download it for good, showing the bytes landing on its row and in the menu, reporting the stored space in Settings, and the cache keeps 2 GB by default (up to 16 GB); a downloaded track plays with the network down, and the queue gives way past entries it cannot open instead of stopping at them.
+- **The artist page shows the subscriber count.** It rides inside the Subscribe segment beside the action on phones and wide windows alike, so the wordmark above it sits on the buttons' baseline instead of stacking a third line.
+
+### Fixed
+
+- **Android accepts the update.** The version code now folds in the version name, so a build like `0.5.1+10` no longer reads as older than `0.5.0+50` and the APK installs over it.
+- **Liked songs survive a failed reload.** A library reload that could not read the liked playlist used to replace the list on screen (and its home card) with an empty one: the rows are kept now, and an open Liked songs page refreshes when the list lands.
+- **An album plays its songs, not their music videos.** A release page lists each track as whichever upload YouTube holds for it, which for a major album is the music video; the row now resolves to the release's audio track, for albums, EPs and singles alike, while a release that only exists as videos keeps playing what it has.
+- **A dead connection says so.** Anything that stopped a track playing was reported as a region or age restriction; a resolve that never reached YouTube now says to check the network, and only a track the service refuses names region or age.
+- **An artist named after a year is described as themselves, not as that year.** The article now has to be about the artist, and the panel falls through to the database biography waiting behind it.
+- **The presolve understands the current player build.** YouTube's `tcl` player variants were unparseable by the vendored EJS, so the daily presolve failed with "no solutions"; the bundle is regenerated and the presolve tool follows its export shape.
+- **A phone tab sheet closes when the window becomes desktop.** The Up next / Lyrics / Info sheet no longer stays over a layout that has no sheets.
+- **The artist hero has no seam.** The banner stops short of the gradient's solid band, so subpixel rounding cannot leave a hairline of artwork under the scrim.
+
+### Changed
+
+- **Now Playing's identity block is compact and aligned.** The title is rescaled above the lyric line, the artists and release sit in two quieter tiers, a release that repeats the title is left out, and the cover, title and credits share one left axis.
+- **Lyrics are laid out by singer and by column.** A duet alternates its voices left and right on every layout while single-voice lines follow the view's alignment, the desktop pane left-aligns with a fixed edge fade at both ends, the follow-scroll estimate counts wrapped lines, and the active line's colour is guarded for contrast against the cover-tinted palette.
+- **Now Playing's controls share one glass style.** The header's buttons, provider pill and pane strip wear the same translucent wash and hairline as the phone's action pills instead of an opaque tonal fill.
+- **An Up next row has one menu.** Right-clicking it and pressing its ⋮ now open the same list, with the row's own actions alongside Remove from queue.
+- **The Android app ships as `dev.t2h.nixietube`.** The package id no longer uses the `com.example` placeholder, so this release installs beside an older one rather than over it.
+
 ## [0.5.1] — 2026-12-06
 
 ### Added

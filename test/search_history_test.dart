@@ -28,6 +28,9 @@ Future<AppState> _boot() async {
         ResolvedStream(url: 'https://x/$id', bitrate: 1),
   );
   addTearDown(() async => await state.deletePersistedSearchHistory());
+  // The app loads the history with the session at startup; without that
+  // the list stays empty until something asks for it.
+  await state.loadAuth();
 
   return state;
 }
@@ -87,7 +90,6 @@ void main() {
       state.clearSearchHistory();
       expect(state.searchHistory, isEmpty);
       final reread = await _boot();
-      await reread.loadAuth();
       expect(reread.searchHistory, isEmpty);
     },
   );
