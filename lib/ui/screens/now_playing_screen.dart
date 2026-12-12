@@ -3,6 +3,7 @@
 
 import 'dart:async';
 
+import 'package:flutter/rendering.dart' show RenderProxyBox;
 import 'package:flutter/services.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart' hide RepeatMode;
@@ -50,6 +51,25 @@ BorderSide nowPlayingGlassEdge() =>
 const double _glassFillAlpha = 0.08;
 const double _glassLayerAlpha = 0.12;
 const double _glassEdgeAlpha = 0.1;
+
+/// The identity block under the Now Playing cover: the title's size lives in
+/// [nowPlayingTitleStyle]; these are the two tiers below it, and the gaps
+/// that keep the cover and the text reading as one unit, the title and its
+/// artists sitting tightly together above the album's own line.
+const double _artistLineSize = 15;
+const double _artistLineOpacity = 0.8;
+const double _releaseLineSize = 12.5;
+const double _releaseLineOpacity = 0.72;
+const double _coverToIdentityGap = 18;
+const double _titleToArtistGap = 3;
+const double _artistToAlbumGap = 10;
+const double _albumLineIconSize = 13;
+const double _creditDotGap = 6;
+const double _releaseLineTracking = 0.1;
+const double _titleLineHeight = 1.25;
+
+/// Width of the right-edge fade on a line that runs past its column.
+const double _lineFadeWidth = 28;
 
 /// Full Now Playing view with cover, transport, and tabs.
 class NowPlayingScreen extends StatelessWidget {
@@ -275,34 +295,47 @@ class _DesktopLyricsPane extends StatelessWidget {
           shaderCallback: (bounds) => lyricsEdgeMask(
             offset: position?.pixels ?? 0,
             maxScrollExtent: position?.maxScrollExtent ?? 0,
+            height: bounds.height,
           ).createShader(bounds),
           blendMode: BlendMode.dstIn,
           child: child,
         );
       },
-      child: _LyricsBody(ctrl: ctrl, large: false),
+      child: _LyricsBody(ctrl: ctrl, large: false, textAlign: TextAlign.start),
     );
   }
 }
 
 /// How far past an edge the list has to be scrolled before that edge is
-/// fully faded.
-const double lyricsFadeDistance = 28.0;
+/// fully faded, and the width of the fade band itself.
+const double lyricsFadeDistance = 40.0;
 
-/// The lyrics list's edge mask for a list at [offset] within
+/// The most of a pane one fade band may take (half of it), so a very short
+/// pane still keeps an opaque middle.
+const double _maxEdgeBand = 0.5;
+
+/// The lyrics list's edge mask for a list of [height] at [offset] within
 /// [maxScrollExtent].
 ///
 /// An edge only fades once there is something scrolled past it: at the start
 /// of a song the first line sits at the top with nothing above it, and
 /// dimming it read as a rendering bug. Same at the end of the list.
+///
+/// The band is a fixed [lyricsFadeDistance] pixels rather than a share of
+/// the pane, so a short window and a tall one soften their edges by the
+/// same amount.
 LinearGradient lyricsEdgeMask({
   required double offset,
   required double maxScrollExtent,
+  required double height,
 }) {
   double progress(double moved) => (moved / lyricsFadeDistance).clamp(0.0, 1.0);
   final top = progress(offset);
   final bottom = progress(maxScrollExtent - offset);
   final gone = Colors.black.withValues(alpha: 0);
+  final band = height <= 0
+      ? 0.0
+      : (lyricsFadeDistance / height).clamp(0.0, _maxEdgeBand);
 
   return LinearGradient(
     begin: Alignment.topCenter,
@@ -313,7 +346,7 @@ LinearGradient lyricsEdgeMask({
       Colors.black,
       Color.lerp(Colors.black, gone, bottom) ?? Colors.black,
     ],
-    stops: const [0, 0.08, 0.9, 1],
+    stops: [0, band, 1 - band, 1],
   );
 }
 
@@ -390,8 +423,11 @@ class _StageIdentity extends StatelessWidget {
     final state = context.read<AppState>();
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final secondary = theme.textTheme.bodyLarge?.copyWith(
-      color: scheme.onSurfaceVariant,
+    final artistStyle = theme.textTheme.bodyMedium?.copyWith(
+      fontSize: _artistLineSize,
+      fontWeight: FontWeight.w500,
+      height: _titleLineHeight,
+      color: scheme.onSurface.withValues(alpha: _artistLineOpacity),
     );
 
     void openArtist(ArtistRef artist) {
@@ -406,9 +442,12 @@ class _StageIdentity extends StatelessWidget {
       }
     }
 
+    // Spaced by this padding alone, evenly on both sides: the links beside
+    // it carry no horizontal padding of their own, which is what used to
+    // put three times the gap before the dot as after it.
     Widget dot() => Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 2),
-      child: Text('·', style: secondary),
+      padding: const EdgeInsets.symmetric(horizontal: _creditDotGap),
+      child: Text('·', style: artistStyle),
     );
 
     // Who made the song, and nothing else: the album used to trail the
@@ -419,20 +458,30 @@ class _StageIdentity extends StatelessWidget {
       if (track.explicit)
         Padding(
           padding: const EdgeInsets.only(right: 6),
-          child: Icon(Icons.explicit, size: 16, color: scheme.onSurfaceVariant),
+          child: Icon(Icons.explicit, size: 15, color: scheme.onSurfaceVariant),
         ),
       for (var i = 0; i < track.artists.length; i++) ...[
         _LinkText(
           track.artists[i].name,
-          style: secondary,
+          style: artistStyle,
           onTap: () => openArtist(track.artists[i]),
         ),
         if (i != track.artists.length - 1) dot(),
       ],
     ];
-    final albumStyle = theme.textTheme.bodyMedium?.copyWith(
-      color: scheme.onSurfaceVariant,
+    final albumStyle = theme.textTheme.bodySmall?.copyWith(
+      fontSize: _releaseLineSize,
+      fontWeight: FontWeight.w500,
+      letterSpacing: _releaseLineTracking,
+      color: scheme.onSurfaceVariant.withValues(alpha: _releaseLineOpacity),
     );
+    final album = track.album;
+    // A single's "album" is the single itself: printing the title a second
+    // time in a three-line stack says nothing. The page carries no release
+    // type, so the line is simply left out rather than labelled.
+    final showAlbum =
+        album != null &&
+        album.name.trim().toLowerCase() != track.title.trim().toLowerCase();
 
     return LayoutBuilder(
       builder: (context, c) {
@@ -476,7 +525,7 @@ class _StageIdentity extends StatelessWidget {
                     ),
                   ),
                 ),
-                const SizedBox(height: 22),
+                const SizedBox(height: _coverToIdentityGap),
                 // The identity cross-fades with the track, in step with the
                 // cover and the palette: switching songs is one transition,
                 // not three pops.
@@ -489,25 +538,47 @@ class _StageIdentity extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text(
-                        track.title,
-                        style: nowPlayingTitleStyle(context),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
+                      // Every line stays one line: the column is as wide as
+                      // the cover, so a wrapped title would push the block
+                      // off the vertical centre it shares with the artwork.
+                      // A line that runs past the edge fades instead.
+                      _FadingLine(
+                        child: Text(
+                          track.title,
+                          style: nowPlayingTitleStyle(context),
+                          maxLines: 1,
+                        ),
                       ),
                       if (credits.isNotEmpty) ...[
-                        const SizedBox(height: 6),
-                        Wrap(
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          children: credits,
+                        const SizedBox(height: _titleToArtistGap),
+                        _FadingLine(
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: credits,
+                          ),
                         ),
                       ],
-                      if (track.album case final album?) ...[
-                        const SizedBox(height: 2),
-                        _LinkText(
-                          album.name,
-                          style: albumStyle,
-                          onTap: openAlbum,
+                      if (showAlbum) ...[
+                        const SizedBox(height: _artistToAlbumGap),
+                        _FadingLine(
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.album_outlined,
+                                size: _albumLineIconSize,
+                                color: scheme.onSurfaceVariant.withValues(
+                                  alpha: _releaseLineOpacity,
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              _LinkText(
+                                album.name,
+                                style: albumStyle,
+                                onTap: openAlbum,
+                              ),
+                            ],
+                          ),
                         ),
                       ],
                     ],
@@ -519,6 +590,130 @@ class _StageIdentity extends StatelessWidget {
         );
       },
     );
+  }
+}
+
+/// One line that never wraps or reflows: content wider than the column
+/// slides under a right-edge fade, so the row keeps a single height and the
+/// block stays centred on the artwork.
+///
+/// The child is laid out unbounded inside a horizontal, never-scrolling
+/// viewport: a Row of links keeps its natural width instead of overflowing
+/// (which would paint the debug stripes), and the fade covers whatever the
+/// viewport clips. A line that fits is painted whole: the fade only runs
+/// when the content actually overflows, measured rather than assumed.
+class _FadingLine extends StatefulWidget {
+  const _FadingLine({required this.child});
+
+  final Widget child;
+
+  @override
+  State<_FadingLine> createState() => _FadingLineState();
+}
+
+class _FadingLineState extends State<_FadingLine> {
+  /// Whether the child is wider than the column: only then does the fade
+  /// run. Measured on post-frame so the layout that decides it is settled.
+  bool _overflows = false;
+
+  /// The column the line is confined to, against which the child is
+  /// measured.
+  double _columnWidth = 0;
+
+  /// The child's natural width at its intrinsic height.
+  double _childWidth = 0;
+
+  /// Recomputes [_overflows] from the latest layout, asking for a rebuild
+  /// only when the verdict changes.
+  void _measure() {
+    if (_columnWidth <= 0) return;
+    final overflows = _childWidth > _columnWidth;
+    if (overflows == _overflows) return;
+    _overflows = overflows;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ShaderMask(
+      shaderCallback: (bounds) {
+        final overflows = bounds.width > 0 && _overflows;
+        final fade = overflows
+            ? (_lineFadeWidth / bounds.width).clamp(0.0, 1.0)
+            : 0.0;
+
+        return LinearGradient(
+          colors: [
+            Colors.white,
+            Colors.white,
+            Colors.white.withValues(alpha: 0),
+          ],
+          stops: [0, 1 - fade, 1],
+        ).createShader(bounds);
+      },
+      blendMode: BlendMode.dstIn,
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          _columnWidth = constraints.maxWidth;
+          WidgetsBinding.instance.addPostFrameCallback((_) => _measure());
+
+          return SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            physics: const NeverScrollableScrollPhysics(),
+            child: _Measure(
+              onWidth: (width) {
+                _childWidth = width;
+                _measure();
+              },
+              child: widget.child,
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// Reports its child's natural width once laid out, for the fade above.
+class _Measure extends SingleChildRenderObjectWidget {
+  const _Measure({required this.onWidth, super.child});
+
+  final ValueChanged<double> onWidth;
+
+  @override
+  RenderProxyBox createRenderObject(BuildContext context) =>
+      _RenderMeasure(onWidth);
+
+  @override
+  void updateRenderObject(BuildContext context, RenderProxyBox renderObject) {
+    (renderObject as _RenderMeasure).onWidth = onWidth;
+  }
+}
+
+class _RenderMeasure extends RenderProxyBox {
+  _RenderMeasure(this._onWidth);
+
+  ValueChanged<double> _onWidth;
+
+  set onWidth(ValueChanged<double> value) {
+    if (_onWidth == value) return;
+    _onWidth = value;
+    markNeedsLayout();
+  }
+
+  @override
+  void performLayout() {
+    super.performLayout();
+    // The unconstrained width the child took, which is the same number the
+    // viewport then clips.
+    final width = child?.size.width ?? 0;
+    if (width.isFinite) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _onWidth(width);
+      });
+    }
   }
 }
 
@@ -535,8 +730,12 @@ class _LinkText extends StatelessWidget {
     return InkWell(
       onTap: onTap,
       borderRadius: const BorderRadius.all(Radius.circular(4)),
+      // The tap padding extends the hit area upward and downward only, so
+      // the glyphs themselves start on the column's edge: title, artists
+      // and album share one left axis with the cover, and the dot between
+      // two credits is spaced by its own padding alone.
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+        padding: const EdgeInsets.only(top: 2, bottom: 2),
         child: Text(label, style: style, textAlign: TextAlign.start),
       ),
     );
@@ -1157,6 +1356,7 @@ class _LyricsBody extends StatelessWidget {
     required this.large,
     this.tabIndex,
     this.tabController,
+    this.textAlign = TextAlign.center,
   });
 
   static const int lyricsTabIndex = 1;
@@ -1165,6 +1365,7 @@ class _LyricsBody extends StatelessWidget {
   final bool large;
   final int? tabIndex;
   final TabController? tabController;
+  final TextAlign textAlign;
 
   @override
   Widget build(BuildContext context) {
@@ -1180,6 +1381,7 @@ class _LyricsBody extends StatelessWidget {
           positionMs: 0,
           state: state,
           large: large,
+          textAlign: textAlign,
           visibleTabIndex: tabIndex,
           tabController: tabController,
         ),
@@ -1207,6 +1409,7 @@ class _LyricsBody extends StatelessWidget {
           positionMs: positionMs,
           state: state,
           large: large,
+          textAlign: textAlign,
           visibleTabIndex: tabIndex,
           tabController: tabController,
         );

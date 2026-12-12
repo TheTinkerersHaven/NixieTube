@@ -13,6 +13,7 @@
 // light covers is available everywhere.
 
 import 'dart:async' show unawaited;
+import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
@@ -25,8 +26,64 @@ const double _luminanceGreen = 0.7152;
 const double _luminanceBlue = 0.0722;
 
 /// Relative luminance of an opaque color, 0 (black) to 1 (white).
+///
+/// The quick weighted sum of the raw channels, which is what the wash's
+/// colours are compared with; contrast is judged by [relativeLuminance],
+/// which linearises them first.
 double luminance(Color c) =>
     _luminanceRed * c.r + _luminanceGreen * c.g + _luminanceBlue * c.b;
+
+/// sRGB transfer-function constants: below [_srgbPivot] the curve is a
+/// plain scale, above it a power of [_srgbExponent] around [_srgbOffset].
+const double _srgbPivot = 0.03928;
+const double _srgbLinearSpan = 12.92;
+const double _srgbOffset = 0.055;
+const double _srgbScale = 1.055;
+const double _srgbExponent = 2.4;
+
+/// WCAG relative luminance of an opaque color: the sRGB channels are
+/// linearised first, which [luminance] deliberately does not do.
+double relativeLuminance(Color c) {
+  double channel(double value) => value <= _srgbPivot
+      ? value / _srgbLinearSpan
+      : math.pow((value + _srgbOffset) / _srgbScale, _srgbExponent).toDouble();
+
+  return _luminanceRed * channel(c.r) +
+      _luminanceGreen * channel(c.g) +
+      _luminanceBlue * channel(c.b);
+}
+
+/// Contrast ratio of two opaque colors, as WCAG defines it: 1 when they
+/// are the same tone, 21 between black and white.
+double contrastRatio(Color a, Color b) {
+  final first = relativeLuminance(a);
+  final second = relativeLuminance(b);
+  final lighter = first > second ? first : second;
+  final darker = first > second ? second : first;
+
+  return (lighter + _contrastPivot) / (darker + _contrastPivot);
+}
+
+/// The offset WCAG's ratio formula adds to both luminances, so a black
+/// surface never divides by zero.
+const double _contrastPivot = 0.05;
+
+/// The contrast text wants against what sits behind it: WCAG AA for body
+/// text (large text is allowed 3, but a lyric line is read at a glance).
+const double _readableContrast = 4.5;
+
+/// [accent] when it separates from [surface], else the scheme's light fixed
+/// tone or its ink, whichever reads better: a cover can hand the accent a
+/// tone too close to the wash for the line it highlights.
+Color readableAccent(Color accent, Color surface, ColorScheme scheme) {
+  if (contrastRatio(accent, surface) >= _readableContrast) return accent;
+  final fixed = scheme.primaryFixed;
+  final ink = scheme.onSurface;
+
+  return contrastRatio(fixed, surface) >= contrastRatio(ink, surface)
+      ? fixed
+      : ink;
+}
 
 /// Luminance from which a palette color starts collapsing toward the
 /// background, and the span over which that extra pull goes from none to
@@ -78,6 +135,37 @@ Color tameWashTint(Color color) {
       .withSaturation(_tamedSaturation)
       .withLightness(hsl.lightness.clamp(0.0, _tamedLightnessCap))
       .toColor();
+}
+
+/// How far muted type is pulled from the scheme's grey toward the cover's
+/// own tone: enough to sit in the surface, not enough to lose the contrast
+/// the scheme gave it.
+const double _mutedTintShare = 0.18;
+
+/// [text] tinted with the cover's overall tone, so muted type reads as part
+/// of the warm surface instead of as flat grey floating over it. Returns
+/// [text] unchanged when the palette is not available.
+Color tintedMuted(List<Color>? palette, Color text) {
+  if (palette == null || palette.length < _paletteCells) return text;
+  var red = 0.0;
+  var green = 0.0;
+  var blue = 0.0;
+  for (final cell in palette) {
+    red += cell.r * _channelMax;
+    green += cell.g * _channelMax;
+    blue += cell.b * _channelMax;
+  }
+  final count = palette.length;
+  final tone = tameWashTint(
+    Color.fromRGBO(
+      (red / count).round(),
+      (green / count).round(),
+      (blue / count).round(),
+      1,
+    ),
+  );
+
+  return Color.lerp(text, tone, _mutedTintShare) ?? text;
 }
 
 /// One side of the cover grid `coverBands` samples, and how many cells that

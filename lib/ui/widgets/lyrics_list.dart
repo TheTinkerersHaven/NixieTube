@@ -14,6 +14,7 @@ import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/ui/a11y.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/theme.dart';
+import 'package:nixietube/ui/widgets/palette_backdrop.dart';
 import 'package:provider/provider.dart';
 
 /// One row of the lyrics list: a sung line, or the instrumental space
@@ -65,6 +66,7 @@ class LyricsList extends StatefulWidget {
     required this.positionMs,
     required this.state,
     this.large = false,
+    this.textAlign = TextAlign.center,
     this.visibleTabIndex,
     this.tabController,
   });
@@ -86,6 +88,11 @@ class LyricsList extends StatefulWidget {
 
   /// Full-screen presentation: bigger type and airier rows.
   final bool large;
+
+  /// How each line is aligned inside its measure: centred in the tab and the
+  /// full-screen view, start-aligned in the desktop stage, where it lines up
+  /// with the cover and the metadata beside it.
+  final TextAlign textAlign;
 
   /// Tab index this list lives on, when inside a tab strip. The
   /// auto-scroll only runs while that tab is selected: scrolling an
@@ -121,6 +128,27 @@ class _LyricsListState extends State<LyricsList> with TickerProviderStateMixin {
   /// Space the large type keeps above the first row, and the tab's.
   static const _largeListTopPadding = 32;
   static const _listTopPadding = 24;
+
+  /// The column's measure caps: how wide a lyric column may run, in the
+  /// tab and in the full-screen view.
+  static const _columnMeasure = 640.0;
+  static const _largeColumnMeasure = 800.0;
+
+  /// The list's and a row's horizontal padding at each layout, for the
+  /// estimate above: the list pads 4dp a side on a wide window, 0 on a
+  /// phone; a row pads 12 a side wide, 8 on a phone.
+  static const _listWideGutter = 8.0;
+  static const _rowWideGutter = 24.0;
+  static const _rowCompactGutter = 16.0;
+
+  /// The singer label's own height allowance in an estimate: its top and
+  /// bottom padding.
+  static const _singerLabelVerticalPadding = 11.0;
+
+  /// A label's size and line height when the theme gives none, for the
+  /// estimate above.
+  static const _fallbackLabelFontSize = 11.0;
+  static const _fallbackLabelLineHeight = 1.4;
 
   /// How far the active line swells: a phone keeps it smaller so the line
   /// still fits at peak scale.
@@ -188,6 +216,17 @@ class _LyricsListState extends State<LyricsList> with TickerProviderStateMixin {
   /// than they ship them — Godzilla comes back with two voices and no names
   /// at all — and colouring by name alone left every such duet in one hue.
   static String? _voiceKey(LyricLine line) => line.singerName ?? line.singer;
+
+  /// The voice keys in the order they first sing, one per voice.
+  static List<String> _voiceKeys(List<LyricLine> lyrics) {
+    final keys = <String>[];
+    for (final line in lyrics) {
+      final key = _voiceKey(line);
+      if (key != null && !keys.contains(key)) keys.add(key);
+    }
+
+    return keys;
+  }
 
   /// The list's arrival, played whenever the lyrics come into view: a short
   /// fade, a few dp of rise and a hair of growth.
@@ -393,22 +432,13 @@ class _LyricsListState extends State<LyricsList> with TickerProviderStateMixin {
 
         return;
       }
-      // The row is off-screen and not built yet: estimate its offset, then
-      // the next build has a real context to fine-tune against.
-      final activeType = widget.large
-          ? Theme.of(context).textTheme.headlineMedium
-          : Theme.of(context).textTheme.titleLarge;
-      final estimatedHeight =
-          (activeType?.fontSize ?? _fallbackFontSize) *
-              (activeType?.height ?? _fallbackLineHeight) +
-          2 * (widget.large ? _largeRowPadding : _rowPadding);
+      // The row is off-screen and not built yet: estimate its offset from
+      // each row above it, wrapped lines counted, then the next build has
+      // a real context to fine-tune against.
       final target =
-          (index * estimatedHeight -
-                  (widget.large ? _largeListTopPadding : _listTopPadding))
-              .clamp(
-                0.0,
-                ctrl.position.maxScrollExtent,
-              );
+          (_estimatedOffsetTo(index) -
+                  ctrl.position.viewportDimension * _followAlignment)
+              .clamp(0.0, ctrl.position.maxScrollExtent);
       if (jump) {
         ctrl.jumpTo(target);
 
@@ -420,6 +450,88 @@ class _LyricsListState extends State<LyricsList> with TickerProviderStateMixin {
         target,
       );
     });
+  }
+
+  /// Where row [index] starts, estimated from the rows above it: each
+  /// lyric line is measured at the column's width, so a line that wraps
+  /// counts every line it needs — the one-line-per-row shortcut this
+  /// replaced landed a jump short by a line for every wrapped line above
+  /// the target, which on a long song is the whole way down the list.
+  ///
+  /// Only the off-screen follow needs it; once the row is built the follow
+  /// fine-tunes against its real box.
+  double _estimatedOffsetTo(int index) {
+    final type = Theme.of(context).textTheme;
+    final sung =
+        (widget.large ? type.headlineMedium : type.titleLarge) ??
+        DefaultTextStyle.of(context).style;
+    // The same pinned metrics the rows are laid out in (see the row
+    // builder): weight fixed, so the advances the painter measures with
+    // are the ones the paragraph breaks with.
+    final layout = sung.copyWith(
+      fontWeight: FontWeight.w400,
+      fontVariations: [
+        for (final axis in sung.fontVariations ?? const <FontVariation>[])
+          if (axis.axis != 'wght') axis,
+        const FontVariation('wght', 400),
+      ],
+    );
+    final lineHeight =
+        (layout.fontSize ?? _fallbackFontSize) *
+        (layout.height ?? _fallbackLineHeight);
+    final compact = isCompactLayout(context);
+    final swellScale = compact ? _compactSwellScale : _swellScale;
+    // The column the rows are laid out in, from the viewport the list
+    // scrolls in: the list's own horizontal padding and the row's, then
+    // the same cap and swell divisor as the builder.
+    final gutter = compact
+        ? _rowCompactGutter
+        : _listWideGutter + _rowWideGutter;
+    final available = widget.ctrl.position.viewportDimension - gutter;
+    final measure = min(
+      widget.large ? _largeColumnMeasure : _columnMeasure,
+      available / (1 + swellScale),
+    );
+    final rowPadding = widget.large ? _largeRowPadding : _rowPadding;
+    final labelStyle = type.labelSmall;
+    final labelHeight =
+        (labelStyle?.fontSize ?? _fallbackLabelFontSize) *
+            (labelStyle?.height ?? _fallbackLabelLineHeight) +
+        _singerLabelVerticalPadding;
+    final voices = _voiceColors(widget.lyrics, Theme.of(context).colorScheme);
+    final direction = Directionality.of(context);
+    var offset = (widget.large ? _largeListTopPadding : _listTopPadding)
+        .toDouble();
+    for (var r = 0; r < index; r++) {
+      final row = _rows[r];
+      if (row is _InterludeRow) {
+        offset +=
+            2 * rowPadding +
+            (widget.large
+                ? _InterludeLine._largeHeight
+                : _InterludeLine._height);
+
+        continue;
+      }
+      final lineIndex = (row as _LineRow).lineIndex;
+      final line = widget.lyrics[lineIndex];
+      var lines = 1;
+      if (measure > 0 && line.text.isNotEmpty) {
+        final painter = TextPainter(
+          text: TextSpan(text: line.text, style: layout),
+          textDirection: direction,
+        );
+        painter.layout(maxWidth: measure);
+        lines = max(1, painter.computeLineMetrics().length);
+        painter.dispose();
+      }
+      offset += lines * lineHeight + 2 * rowPadding;
+      if (_singerLabelAt(widget.lyrics, lineIndex, voices) != null) {
+        offset += labelHeight;
+      }
+    }
+
+    return offset;
   }
 
   /// Re-anchors the clock on a fresh report and moves the highlight with it.
@@ -535,10 +647,28 @@ class _LyricsListState extends State<LyricsList> with TickerProviderStateMixin {
       _followLine(currentIndex, jump: jump);
     }
     final scheme = Theme.of(context).colorScheme;
+    // Muted type takes a touch of the cover's tone, like the metadata in the
+    // stage: over the warm wash, flat grey reads as floating over it.
+    final mutedText = tintedMuted(
+      widget.state.coverPalette,
+      scheme.onSurfaceVariant,
+    );
     // A duet gets a hue per voice, drawn from the theme's own accents so the
     // parts read apart without leaving the palette. One voice keeps the
     // single accent the rest of the app uses.
     final voiceColors = _voiceColors(lyrics, scheme);
+    // What each voice aligns to in a duet: the first voice to the left, the
+    // second to the right, the rest alternating, so every part keeps a
+    // consistent side for the whole song — on a phone as much as on a wide
+    // window. A single voice keeps the list's own alignment instead.
+    final voiceKeys = _voiceKeys(lyrics);
+    final voiceAlignment = voiceKeys.length >= 2
+        ? {
+            for (final (i, key) in voiceKeys.indexed)
+              key: i.isEven ? TextAlign.start : TextAlign.end,
+          }
+        : const <String, TextAlign>{};
+    final multiVoice = voiceColors.length >= 2;
     final reducedMotion = context.select<AppState, bool>(
       (s) => s.config.reducedMotion,
     );
@@ -546,9 +676,9 @@ class _LyricsListState extends State<LyricsList> with TickerProviderStateMixin {
     // may not run inside `itemBuilder` (it would rebuild the
     // whole sliver instead of the row that cares).
     final swell = motionDuration(context, const Duration(milliseconds: 150));
-    // A phone keeps the swell smaller: the active line is scaled up
-    // around its centre, so a full-width line only stays on screen when
-    // the growth is absorbed by the padding (see the constraint below).
+    // A phone keeps the swell smaller: the active line is scaled up from
+    // its own side, so a full-width line only stays on screen when the
+    // growth is absorbed by the padding (see the constraint below).
     final compact = isCompactLayout(context);
     // A smaller swell on a phone buys back some of the measure it costs:
     // the line has to fit at peak scale, so the divisor below is a real
@@ -600,7 +730,14 @@ class _LyricsListState extends State<LyricsList> with TickerProviderStateMixin {
             final lineRow = row as _LineRow;
             final line = lyrics[lineRow.lineIndex];
             final active = i == currentIndex;
-            final voice = voiceColors[_voiceKey(line)];
+            final voiceKey = _voiceKey(line);
+            final voice = voiceColors[voiceKey];
+            // In a duet each voice keeps its side (see [voiceAlignment]);
+            // everything else follows the list's own alignment, active or
+            // not, so a line never jumps sideways when it starts being sung.
+            final lineAlign =
+                voiceAlignment[voiceKey] ??
+                (multiVoice ? TextAlign.start : widget.textAlign);
             final singerLabel = _singerLabelAt(
               lyrics,
               lineRow.lineIndex,
@@ -640,10 +777,12 @@ class _LyricsListState extends State<LyricsList> with TickerProviderStateMixin {
                 .clamp(0.5, 1.0);
             // The voice's hue stands in for the accent on this line: full
             // strength while it is being sung, dimmed while it waits.
-            final sungColor = voice ?? scheme.primary;
-            final waitingColor = (voice ?? scheme.onSurfaceVariant).withValues(
-              alpha: 0.55,
+            final sungColor = readableAccent(
+              voice ?? scheme.primary,
+              scheme.surface,
+              scheme,
             );
+            final waitingColor = (voice ?? mutedText).withValues(alpha: 0.55);
             final color = active
                 ? sungColor
                 : (timed ? waitingColor : scheme.onSurface);
@@ -664,13 +803,19 @@ class _LyricsListState extends State<LyricsList> with TickerProviderStateMixin {
                 // Lines are measured against the width they have, not the
                 // window: a lyrics column that runs edge to edge is hard to
                 // read on a phone and unreadable on a wide monitor, so the
-                // text takes a capped measure, centred, and the swell is
-                // absorbed by that cap instead of pushing the line off
-                // screen.
+                // text takes a capped measure and the swell is absorbed by
+                // that cap instead of pushing the line off screen.
+                //
+                // One column, centred in the pane, is the whole list's
+                // stage: left lines sit on its left edge, right lines on
+                // its right, centred lines in its middle. The column itself
+                // never moves — only the side a line anchors to does, which
+                // is what keeps a duet's voices reading as two sides of one
+                // block rather than lines thrown to the pane's edges.
                 child: LayoutBuilder(
                   builder: (context, constraints) {
                     final measure = min(
-                      widget.large ? 800.0 : 640.0,
+                      widget.large ? _largeColumnMeasure : _columnMeasure,
                       constraints.maxWidth / (1 + swellScale),
                     );
 
@@ -679,16 +824,41 @@ class _LyricsListState extends State<LyricsList> with TickerProviderStateMixin {
                     // metrics. The row is therefore already the height it
                     // will be when active, and no line below it moves when
                     // the highlight arrives.
-                    return Center(
-                      child: ConstrainedBox(
-                        constraints: BoxConstraints(maxWidth: measure),
+                    //
+                    // The column is placed by where the line grows to, not
+                    // where it lays out: [measure] is already divided by
+                    // the swell, so centring the layout box would spill
+                    // the growth past the pane's far edge by half the
+                    // slack. Shifting the layout column toward the line's
+                    // side by that slack centres the painted column
+                    // instead, and the last word is never clipped.
+                    final paintedMeasure = measure * (1 + swellScale);
+                    final slack = (constraints.maxWidth - paintedMeasure) / 2;
+                    final span = constraints.maxWidth - measure;
+                    final sideShift = span > 0 ? (2 * slack) / span - 1 : 0.0;
+
+                    return Align(
+                      // The one column every line shares, centred in the pane
+                      // once grown.
+                      alignment: Alignment(switch (lineAlign) {
+                        TextAlign.end => -sideShift,
+                        TextAlign.center => 0,
+                        _ => sideShift,
+                      }, 0),
+                      child: SizedBox(
+                        width: measure,
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
-                          // Centred, not stretched (the default): a stretched
-                          // row hands the karaoke Stack the full measure, and
-                          // a Stack aligns its children top-start — the line
-                          // would hang on the left exactly while it is being
-                          // sung.
+                          // Cross-axis follows the line's side: start for a
+                          // left line so the karaoke Stack's children sit on
+                          // the left, end for a right one. A stretching row
+                          // would hand the Stack the full measure and hang
+                          // the line on the left either way.
+                          crossAxisAlignment: switch (lineAlign) {
+                            TextAlign.end => CrossAxisAlignment.end,
+                            TextAlign.center => CrossAxisAlignment.center,
+                            _ => CrossAxisAlignment.start,
+                          },
                           children: [
                             // Whoever starts singing here, named once above
                             // their first line. Part of the row for good, so
@@ -698,6 +868,7 @@ class _LyricsListState extends State<LyricsList> with TickerProviderStateMixin {
                               _SingerLabel(
                                 singerLabel,
                                 color: voiceColors[singerLabel] ?? sungColor,
+                                textAlign: lineAlign,
                               ),
                             // A 0.5 damping ratio overshoots by ~16% at the
                             // first peak and then rings back twice: pop in,
@@ -722,11 +893,20 @@ class _LyricsListState extends State<LyricsList> with TickerProviderStateMixin {
                                     idleScale + (1 - idleScale) * scale;
 
                                 return Transform.scale(
+                                  // Growing from the line's own side, not its
+                                  // centre: a right-side line swells inward
+                                  // from the column's right edge instead of
+                                  // drifting toward the middle as it sings.
+                                  alignment: switch (lineAlign) {
+                                    TextAlign.end => Alignment.centerRight,
+                                    TextAlign.center => Alignment.center,
+                                    _ => Alignment.centerLeft,
+                                  },
                                   scale: grow * (1 + scale * swellScale),
                                   child: AnimatedDefaultTextStyle(
                                     duration: swell,
                                     curve: Curves.easeOut,
-                                    textAlign: TextAlign.center,
+                                    textAlign: lineAlign,
                                     // Colour is the only thing that animates:
                                     // every metric is the same in both states,
                                     // so the paragraph is laid out once and
@@ -741,6 +921,7 @@ class _LyricsListState extends State<LyricsList> with TickerProviderStateMixin {
                                             clock: _clock,
                                             sung: sungColor,
                                             idle: waitingColor,
+                                            textAlign: lineAlign,
                                           )
                                         : Text(line.text),
                                   ),
@@ -990,10 +1171,15 @@ class LyricsSquigglePainter extends CustomPainter {
 
 /// The name of the singer whose part starts on the line below.
 class _SingerLabel extends StatelessWidget {
-  const _SingerLabel(this.name, {required this.color});
+  const _SingerLabel(
+    this.name, {
+    required this.color,
+    this.textAlign = TextAlign.center,
+  });
 
   final String name;
   final Color color;
+  final TextAlign textAlign;
 
   @override
   Widget build(BuildContext context) {
@@ -1003,7 +1189,7 @@ class _SingerLabel extends StatelessWidget {
         name,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
-        textAlign: TextAlign.center,
+        textAlign: textAlign,
         style: Theme.of(context).textTheme.labelSmall
             ?.copyWith(color: color, letterSpacing: 0.4),
       ),
@@ -1038,12 +1224,14 @@ class _KaraokeText extends StatefulWidget {
     required this.clock,
     required this.sung,
     required this.idle,
+    this.textAlign = TextAlign.center,
   });
 
   final LyricLine line;
   final ValueListenable<int> clock;
   final Color sung;
   final Color idle;
+  final TextAlign textAlign;
 
   @override
   State<_KaraokeText> createState() => _KaraokeTextState();
@@ -1110,7 +1298,7 @@ class _KaraokeTextState extends State<_KaraokeText> {
             ),
         ],
       ),
-      textAlign: TextAlign.center,
+      textAlign: widget.textAlign,
     );
 
     return Stack(

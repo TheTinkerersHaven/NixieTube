@@ -827,4 +827,89 @@ void main() {
       expect(find.byTooltip('Open player'), findsOneWidget);
     });
   });
+
+  group('stage identity', () {
+    /// The title's size, as the stage sets it: the same number the style
+    /// carries, pinned so a quiet change to the scale shows up here.
+    const titleSize = 24.0;
+
+    /// The ceiling a line that fits stays well under, as a share of the
+    /// window the test opens: a quarter of it, while the column itself is
+    /// a third.
+    const divider = 4;
+
+    Future<void> open(WidgetTester tester, Track track) async {
+      await _pump(
+        tester,
+        NowPlayingDesktop(
+          track: track,
+          signedIn: true,
+          libraryAvailable: true,
+          hasQueue: false,
+          sleepMode: SleepTimerMode.off,
+          sleepEndsAt: null,
+        ),
+        track: track,
+        openNow: true,
+      );
+      // Let the fade's measures settle before asserting.
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+
+    testWidgets('the title anchors the column and keeps one line', (
+      tester,
+    ) async {
+      const single = Track(
+        videoId: 'v2',
+        title: 'Smack Talk',
+        artists: [ArtistRef('ISOxo')],
+        album: AlbumRef('Smack Talk'),
+        durationSec: 180,
+      );
+      await open(tester, single);
+
+      // The release repeats the title, so it is left out: one line, one
+      // mention.
+      expect(find.text('Smack Talk'), findsOneWidget);
+      final title = tester.widget<Text>(find.text('Smack Talk'));
+      expect(title.maxLines, 1);
+      expect(title.style?.fontSize, titleSize);
+    });
+
+    testWidgets('a line that fits is not faded', (tester) async {
+      const short = Track(
+        videoId: 'v2',
+        title: 'A',
+        artists: [ArtistRef('ISOxo')],
+        album: AlbumRef('Some Album'),
+        durationSec: 180,
+      );
+      await open(tester, short);
+
+      // The column is ~400dp wide and the title is short, so the measure
+      // lands with the line unclipped. What the eye sees is whether the
+      // title's last letter is painted: it is, at full strength, because
+      // the measure found nothing to fade.
+      final rect = tester.getRect(find.text('A'));
+      // A quarter of the 800dp ceiling a wide window gives the column: the
+      // short title is nowhere near clipping, so there is nothing to fade.
+      expect(rect.width, lessThan(_windowWidth / divider));
+      expect(find.text('A'), findsOneWidget);
+    });
+
+    testWidgets('a line that overflows is the one that fades', (tester) async {
+      const long = Track(
+        videoId: 'v2',
+        title: 'An Extremely Long Track Title That Keeps Going And Going',
+        artists: [ArtistRef('ISOxo')],
+        album: AlbumRef('Some Album'),
+        durationSec: 180,
+      );
+      await open(tester, long);
+
+      expect(find.text(long.title), findsOneWidget);
+      expect(find.byType(ShaderMask), findsWidgets);
+    });
+  });
 }

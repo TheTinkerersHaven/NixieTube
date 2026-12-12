@@ -79,6 +79,22 @@ class _NowPlayingMobileState extends State<NowPlayingMobile> {
   RatingStatus? _pendingRating;
   String? _pendingVideoId;
 
+  /// Whether the tabs sheet this view opened is still up. The sheet is a
+  /// route of its own, so it outlives this widget: widening the window
+  /// swaps this view for the desktop one, which has no sheet, and leaving
+  /// the route up would strand a phone sheet over the desktop stage.
+  bool _sheetOpen = false;
+
+  /// The sheet's own route, captured as it opens, so [dispose] can take
+  /// that route down rather than whatever happens to be on top of it (a
+  /// dialog opened from the sheet, say).
+  ModalRoute<void>? _sheetRoute;
+
+  /// The root navigator, captured while this element is still mounted (in
+  /// [didChangeDependencies]): looking it up from [dispose], whose element
+  /// is already deactivated, fails.
+  NavigatorState? _navigator;
+
   @override
   void initState() {
     super.initState();
@@ -115,7 +131,9 @@ class _NowPlayingMobileState extends State<NowPlayingMobile> {
   }
 
   void _openSheet(BuildContext context, {int initialTab = 0}) {
-    showModalBottomSheet<void>(
+    if (_sheetOpen) return;
+    _sheetOpen = true;
+    final opened = showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Theme.of(context).colorScheme.surface,
@@ -125,11 +143,13 @@ class _NowPlayingMobileState extends State<NowPlayingMobile> {
         ),
       ),
       builder: (sheetContext) {
+        _sheetRoute = ModalRoute.of(sheetContext);
         // A plain sized box, not a DraggableScrollableSheet: that one
         // resizes only through the scroll controller it hands its builder,
         // which nothing here could use (the tabs own their lists), so its
         // min/max sizes and the grip were inert. Dragging down still
         // dismisses it through showModalBottomSheet itself.
+
         return FractionallySizedBox(
           heightFactor: 0.85,
           child: Builder(
@@ -164,6 +184,12 @@ class _NowPlayingMobileState extends State<NowPlayingMobile> {
           ),
         );
       },
+    );
+    unawaited(
+      opened.whenComplete(() {
+        _sheetOpen = false;
+        _sheetRoute = null;
+      }),
     );
   }
 
@@ -213,6 +239,12 @@ class _NowPlayingMobileState extends State<NowPlayingMobile> {
         ),
       ),
     ];
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _navigator = Navigator.of(context, rootNavigator: true);
   }
 
   @override
@@ -719,5 +751,24 @@ class _NowPlayingMobileState extends State<NowPlayingMobile> {
         ],
       ),
     );
+  }
+
+  @override
+  void dispose() {
+    // The sheet outlives this view (see [_sheetOpen]): take it down with
+    // the view, or a window widened to desktop keeps a phone sheet up over
+    // a layout that has no sheets.
+    final route = _sheetRoute;
+    final navigator = _navigator;
+    if (route != null && navigator != null) {
+      _sheetOpen = false;
+      _sheetRoute = null;
+      if (route.isCurrent) {
+        navigator.pop();
+      } else if (route.isActive) {
+        navigator.removeRoute(route);
+      }
+    }
+    super.dispose();
   }
 }

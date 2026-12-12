@@ -323,6 +323,76 @@ void main() {
     await tester.pump();
   });
 
+  testWidgets('widening past the phone breakpoint closes the sheet', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(() => tester.view.resetPhysicalSize);
+
+    final dir = Directory.systemTemp.createTempSync('nt-mobile-sheet-test');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final tube = FakeTube();
+    final player = PlayerController(
+      engine: FakeEngine(),
+      tube: tube,
+      resolveStream: (id) async =>
+          ResolvedStream(url: 'https://x/$id', bitrate: 1),
+      configDirPath: dir.path,
+    );
+    final art = ArtworkStore(cacheDirPath: '${dir.path}/art');
+    addTearDown(art.close);
+    final state = AppState(
+      tube: tube,
+      player: player,
+      art: art,
+      config: SysConfig(configPath: '${dir.path}/config.properties'),
+      openUrl: (_) async {},
+    );
+    addTearDown(state.dispose);
+
+    player.playTracks([
+      const Track(
+        videoId: 'np1',
+        title: 'Now Playing Song',
+        artists: [ArtistRef('Test Artist')],
+        durationSec: 210,
+      ),
+    ]);
+    state.openNow();
+
+    // The provider wraps the app, as it does in main: a sheet is a route
+    // of the root navigator, outside the home subtree that hosts it.
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: state,
+        child: const MaterialApp(home: Scaffold(body: NowPlayingScreen())),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.byType(NowPlayingMobile), findsOneWidget);
+
+    // The sheet the phone view opens for its tabs.
+    await tester.tap(find.text('Up next'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byType(TabBar), findsOneWidget);
+
+    // Widening the window swaps in the desktop view, which has no sheet:
+    // the phone's must not stay up over it.
+    tester.view.physicalSize = const Size(1400, 900);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 400));
+
+    expect(find.byType(NowPlayingDesktop), findsOneWidget);
+    expect(find.byType(TabBar), findsNothing);
+
+    player.dispose();
+    await tester.pump();
+  });
+
   testWidgets(
     'phone settings opens with a back button and hides desktop rows',
     (tester) async {

@@ -23,6 +23,20 @@ const _pastEndMs = 999999;
 /// Alpha the voices that are not singing wait at.
 const _restingAlpha = 0.55;
 
+/// Slack allowed for a measured edge: a glyph box carries its font's side
+/// bearings, and an idle line is painted shrunk toward its anchor, so an
+/// anchored edge lands a few dp inside the column's — but a column placed
+/// at the pane's edges instead would be out by the pane's padding.
+const _edgeTolerance = 12.0;
+
+/// The duet column's edges in the test surface: the painted column
+/// (×1.2 of swell over the 640dp measure) exactly fills the 768dp the pane
+/// offers after its padding, so a left line's layout starts at the content
+/// edge and a right line's layout ends at the far one — the edges the
+/// painted lines anchor to, active or idle.
+const _layoutLeft = 16.0;
+const _layoutRight = 784.0;
+
 const _track = Track(
   videoId: 'v1',
   title: 'One',
@@ -408,6 +422,119 @@ void main() {
     // One label per part, not one per line.
     expect(find.text('Eminem'), findsOneWidget);
     expect(find.text('Juice WRLD'), findsOneWidget);
+
+    state.player.dispose();
+    await _settle(tester);
+  });
+
+  testWidgets('a duet alternates sides the highlight never moves', (
+    tester,
+  ) async {
+    final state = await bootAppState(tube: FakeTube());
+    final ctrl = ScrollController();
+    addTearDown(ctrl.dispose);
+    const lyrics = [
+      LyricLine(timeMs: 0, text: 'verse a', singerName: 'Eminem'),
+      LyricLine(timeMs: 1000, text: 'hook a', singerName: 'Juice WRLD'),
+      LyricLine(timeMs: 2000, text: 'verse b', singerName: 'Eminem'),
+      LyricLine(timeMs: 3000, text: 'hook b', singerName: 'Juice WRLD'),
+    ];
+    // A position inside the second voice's first line.
+    const secondVoiceAtMs = 1500;
+    TextAlign? alignOf(String text) => tester
+        .widgetList<AnimatedDefaultTextStyle>(
+          find.ancestor(
+            of: find.text(text).first,
+            matching: find.byType(AnimatedDefaultTextStyle),
+          ),
+        )
+        .first
+        .textAlign;
+
+    Widget host(int positionMs) => ChangeNotifierProvider.value(
+      value: state,
+      child: MaterialApp(
+        home: Scaffold(
+          body: LyricsList(
+            ctrl: ctrl,
+            lyrics: lyrics,
+            positionMs: positionMs,
+            state: state,
+          ),
+        ),
+      ),
+    );
+
+    // First voice active: it sits left, the other voice right.
+    await tester.pumpWidget(host(0));
+    await tester.pump();
+    expect(alignOf('verse a'), TextAlign.start);
+    expect(alignOf('hook a'), TextAlign.end);
+    expect(alignOf('verse b'), TextAlign.start);
+    // One column for the whole list: anchored layout edges at the content
+    // edges the painted column grows from, in both highlight phases.
+    final firstVerse = tester.getRect(find.text('verse a'));
+    final firstHook = tester.getRect(find.text('hook a'));
+    expect(firstVerse.left, closeTo(_layoutLeft, _edgeTolerance));
+    expect(firstHook.right, closeTo(_layoutRight, _edgeTolerance));
+
+    // The second voice takes the highlight: nobody changes side.
+    await tester.pumpWidget(host(secondVoiceAtMs));
+    await tester.pump();
+    expect(alignOf('verse a'), TextAlign.start);
+    expect(alignOf('hook a'), TextAlign.end);
+    expect(alignOf('hook b'), TextAlign.end);
+    final secondVerse = tester.getRect(find.text('verse a'));
+    final secondHook = tester.getRect(find.text('hook a'));
+    expect(secondVerse.left, closeTo(_layoutLeft, _edgeTolerance));
+    expect(secondHook.right, closeTo(_layoutRight, _edgeTolerance));
+
+    state.player.dispose();
+    await _settle(tester);
+  });
+
+  testWidgets('a duet alternates sides on a phone too', (tester) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    final state = await bootAppState(tube: FakeTube());
+    final ctrl = ScrollController();
+    addTearDown(ctrl.dispose);
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: state,
+        child: MaterialApp(
+          home: Scaffold(
+            body: LyricsList(
+              ctrl: ctrl,
+              lyrics: const [
+                LyricLine(timeMs: 0, text: 'verse a', singerName: 'Eminem'),
+                LyricLine(
+                  timeMs: 1000,
+                  text: 'hook a',
+                  singerName: 'Juice WRLD',
+                ),
+              ],
+              positionMs: 0,
+              state: state,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    TextAlign? alignOf(String text) => tester
+        .widgetList<AnimatedDefaultTextStyle>(
+          find.ancestor(
+            of: find.text(text).first,
+            matching: find.byType(AnimatedDefaultTextStyle),
+          ),
+        )
+        .first
+        .textAlign;
+    expect(alignOf('verse a'), TextAlign.start);
+    expect(alignOf('hook a'), TextAlign.end);
 
     state.player.dispose();
     await _settle(tester);

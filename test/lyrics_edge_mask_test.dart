@@ -7,11 +7,13 @@ import 'package:material_ui/material_ui.dart';
 
 import 'package:nixietube/ui/screens/now_playing_screen.dart';
 
-/// The extent of a list long enough to scroll at both ends.
+/// The extent of a list long enough to scroll at both ends, and the height
+/// of the pane it is drawn in.
 const double _listExtentPx = 800.0;
+const double _paneHeightPx = 600.0;
 
 /// Halfway into the fade band: the top edge is half faded there.
-const double _halfFadeOffsetPx = 14.0;
+const double _halfFadeOffsetPx = 20.0;
 
 /// Well past the fade band: the top edge is fully gone.
 const double _pastFadeOffsetPx = 200.0;
@@ -28,7 +30,11 @@ const double _alphaTolerance = 0.02;
 void main() {
   group('lyricsEdgeMask', () {
     test('the start of a song is not faded at the top', () {
-      final mask = lyricsEdgeMask(offset: 0, maxScrollExtent: _listExtentPx);
+      final mask = lyricsEdgeMask(
+        height: _paneHeightPx,
+        offset: 0,
+        maxScrollExtent: _listExtentPx,
+      );
 
       // Opaque at the top: nothing is scrolled past it, so nothing is
       // hidden behind the fade.
@@ -39,10 +45,12 @@ void main() {
 
     test('scrolling brings the top fade in', () {
       final partial = lyricsEdgeMask(
+        height: _paneHeightPx,
         offset: _halfFadeOffsetPx,
         maxScrollExtent: _listExtentPx,
       );
       final full = lyricsEdgeMask(
+        height: _paneHeightPx,
         offset: _pastFadeOffsetPx,
         maxScrollExtent: _listExtentPx,
       );
@@ -55,6 +63,7 @@ void main() {
 
     test('the end of the list is not faded at the bottom', () {
       final atEnd = lyricsEdgeMask(
+        height: _paneHeightPx,
         offset: _listExtentPx,
         maxScrollExtent: _listExtentPx,
       );
@@ -64,7 +73,11 @@ void main() {
     });
 
     test('a list too short to scroll is not faded at either end', () {
-      final still = lyricsEdgeMask(offset: 0, maxScrollExtent: 0);
+      final still = lyricsEdgeMask(
+        height: _paneHeightPx,
+        offset: 0,
+        maxScrollExtent: 0,
+      );
 
       expect(still.colors.first, Colors.black);
       expect(still.colors.last, Colors.black);
