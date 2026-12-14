@@ -42,7 +42,7 @@ dependencies:
   # Config/cache/log roots: XDG on desktop, the app sandbox on Android/iOS.
   path_provider: ^2.1.6
   # Central AppState wiring (mirrors StateFlow collectAsState).
-  provider: ^6.1.5+1
+  provider: ^6.1.6
   silky_scroll: ^2.7.0
   # Loading skeletons for the home feed (replaces the spinner while shelves
   # resolve, so the layout is stable and content reveals in place).
