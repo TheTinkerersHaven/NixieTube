@@ -16,6 +16,8 @@ import 'package:nixietube/core/player/player_state.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/screens/now_playing_screen.dart';
 import 'package:nixietube/ui/widgets/player_dock.dart';
+import 'package:nixietube/ui/widgets/share_action.dart';
+import 'package:nixietube/ui/widgets/track_row.dart';
 import 'package:provider/provider.dart';
 
 /// The stage's tabs in the order the desktop shows them: the same running
@@ -456,10 +458,27 @@ class _NowMenuButton extends StatelessWidget {
             children: [
               Icon(Icons.link_rounded),
               SizedBox(width: 12),
-              Text('Share link'),
+              Text('Copy link'),
             ],
           ),
         ),
+        if (shareEntryAvailable())
+          M3EPopupMenuItem<NowMenuAction>(
+            onTap: () => unawaited(
+              shareOrCopy(
+                context,
+                shareTextForTrack(track),
+                subject: track.title,
+              ),
+            ),
+            child: const Row(
+              children: [
+                Icon(Icons.share_rounded),
+                SizedBox(width: 12),
+                Text('Share'),
+              ],
+            ),
+          ),
         const M3EPopupMenuItem<NowMenuAction>(
           value: NowMenuAction.openYoutube,
           child: Row(
@@ -479,6 +498,19 @@ class _NowMenuButton extends StatelessWidget {
                 Icon(Icons.playlist_add_rounded),
                 SizedBox(width: 12),
                 Text('Add to playlist'),
+              ],
+            ),
+          ),
+        // Asked when the menu opens, so it says where the track stands now
+        // rather than what it stood at the last paint.
+        if (downloadEntry(context.read<AppState>(), track) case final entry?)
+          M3EPopupMenuItem<NowMenuAction>(
+            onTap: entry.onTap,
+            child: Row(
+              children: [
+                Icon(entry.icon),
+                const SizedBox(width: 12),
+                Text(entry.label),
               ],
             ),
           ),

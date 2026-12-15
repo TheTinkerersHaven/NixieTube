@@ -7,21 +7,14 @@
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show SocketException;
 import 'dart:math' show Random;
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/painting.dart' show PaintingBinding;
 import 'package:material_ui/material_ui.dart'
-    show
-        BuildContext,
-        ChangeNotifier,
-        Color,
-        ColorScheme,
-        ScaffoldMessenger,
-        SnackBar,
-        Text,
-        ValueNotifier;
+    show BuildContext, ChangeNotifier, Color, ColorScheme, ValueNotifier;
 import 'package:nixietube/core/artwork/artwork_store.dart';
 import 'package:nixietube/core/innertube/account_library.dart';
 import 'package:nixietube/core/innertube/auth_session.dart';
@@ -50,6 +43,7 @@ import 'package:nixietube/ui/state/rating_service.dart' show RatingService;
 import 'package:nixietube/ui/state/search_state.dart'
     show SearchState, SearchUiState;
 import 'package:nixietube/ui/theme.dart' show ThemeSource, resolveColorScheme;
+import 'package:nixietube/ui/widgets/app_message.dart' show reportAppMessage;
 import 'package:nixietube/ui/widgets/browser_login_mobile.dart'
     show clearSystemCookies;
 
@@ -516,6 +510,9 @@ class AppState extends ChangeNotifier {
   /// menus, the queue rows and the settings page all read it, and it is null
   /// under a test double that has no cache.
   Downloads? _downloads;
+
+  /// Whether the offline interface is in force (see [offline]).
+  bool _offline = false;
   late final AccountLibrary _library;
   late final SysConfig _config;
   late final Future<void> Function(String url) _openUrl;
@@ -961,6 +958,10 @@ class AppState extends ChangeNotifier {
   /// Download state for the interface; null when no audio cache was wired in.
   Downloads? get downloads => _downloads;
 
+  /// Whether the offline interface is in force: the downloaded library
+  /// stands in for the online one until the user goes back online.
+  bool get offline => _offline;
+
   /// The settings store every toggle reads and writes.
   SysConfig get config => _config;
 
@@ -1396,6 +1397,29 @@ class AppState extends ChangeNotifier {
     if (!_nav.popped(id)) return;
     if (wasSearch) _resetSearch();
     _safeNotify();
+  }
+
+  /// Enters the offline interface: the downloaded songs only, no network.
+  void goOffline() {
+    if (_offline) return;
+    _offline = true;
+    _safeNotify();
+  }
+
+  /// Leaves the offline interface and asks for everything the offline start
+  /// could not reach: the profile read behind the greeting, the library and
+  /// the home feed.
+  ///
+  /// Retrying the feed alone left the rest of the app behind: the profile
+  /// call had answered nothing, so the greeting kept the placeholder name,
+  /// and the library had never been read, so its lists stayed empty. A
+  /// failure that shows the network is still gone puts the app straight
+  /// back into offline (see the home load).
+  void goOnline() {
+    if (!_offline) return;
+    _offline = false;
+    _safeNotify();
+    unawaited(_reloadAfterOffline());
   }
 
   /// Reloads the current detail page in place (used after edits such as
@@ -1903,6 +1927,7 @@ class AppState extends ChangeNotifier {
         unawaited(_healShelfArtists(gen));
       } on Object catch (e) {
         if (gen != _homeGen) return;
+        if (isNetworkError(e)) goOffline();
         home = home.copyWith(
           shelvesLoading: false,
           error: e is TimeoutException
@@ -2381,11 +2406,14 @@ class AppState extends ChangeNotifier {
     Future<void> activity() async {
       try {
         final rows = await api.recentActivity();
-        if (rows == null || gen != _libraryGen) return;
-        final stamped = _stampKnownRatings(_stampTrackMeta(rows));
-        _activity = mergeLocalRecents(stamped, _localRecents);
-        _refreshRecentArtists();
+        if (rows != null && gen == _libraryGen) {
+          final stamped = _stampKnownRatings(_stampTrackMeta(rows));
+          _activity = mergeLocalRecents(stamped, _localRecents);
+          _refreshRecentArtists();
+        }
       } on Object catch (_) {}
+      // A read that answered nothing frees this slot all the same: the grid
+      // waits on two of them, and Discover is built from what landed here.
       gridSlotLanded();
       _safeNotify();
     }
@@ -2722,10 +2750,9 @@ class AppState extends ChangeNotifier {
   }) async {
     final ok = await rateTrack(videoId, rating, track: track);
     if (!ok && context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text("Couldn't save rating — check connection and sign-in."),
-        ),
+      reportAppMessage(
+        context,
+        "Couldn't save rating — check connection and sign-in.",
       );
     }
   }
@@ -3203,6 +3230,22 @@ class AppState extends ChangeNotifier {
     // dropped, so refill them from the anonymous one.
     unawaited(loadHome());
     _safeNotify();
+  }
+
+  /// Downloads [track] for good, with its lyrics beside it: the words are
+  /// kept with the file, so a downloaded song has them offline. A track the
+  /// cache already holds costs no transfer, only the lyrics lookup.
+  Future<void> downloadTrack(Track track) async {
+    final downloads = _downloads;
+    if (downloads == null) return;
+    await downloads.download(track);
+    if (!downloads.isDownloaded(track.videoId)) return;
+    final best = await _bestLyricsFor(track);
+    if (best == null) return;
+    await downloads.saveLyrics(track.videoId, {
+      'source': best.source.name,
+      'lines': [for (final line in best.lines) line.toJson()],
+    });
   }
 
   /// Shows [message] in the shell's SnackBar on the next build.
@@ -4653,9 +4696,60 @@ class AppState extends ChangeNotifier {
     return timing * 2 + (lyricVoiceCount(lines) > 1 ? 1 : 0);
   }
 
-  /// Asks the enabled providers in priority order for [key] and keeps the
-  /// best answer.
-  ///
+  /// The lyrics kept beside [videoId]'s download, decoded, or null when the
+  /// song is not downloaded or was kept before words were stored.
+  ({LyricsSource source, List<LyricLine> lines})? _savedLyrics(String videoId) {
+    final json = _downloads?.lyricsOf(videoId);
+    if (json == null) return null;
+    final name = json['source'];
+    final source = name is String
+        ? LyricsSource.values.where((s) => s.name == name).firstOrNull
+        : null;
+    final raw = json['lines'];
+    final lines = <LyricLine>[
+      if (raw is List<dynamic>)
+        for (final line in raw)
+          if (line is Map<String, dynamic>) LyricLine.fromJson(line),
+    ];
+    if (source == null || lines.isEmpty) return null;
+
+    return (source: source, lines: List.unmodifiable(lines));
+  }
+
+  /// The chain's best answer for [track], asked without publishing it: what
+  /// a download keeps so the song has its words offline.
+  Future<({LyricsSource source, List<LyricLine> lines})?> _bestLyricsFor(
+    Track track,
+  ) async {
+    ({LyricsSource source, List<LyricLine> lines})? best;
+    var bestRank = -1;
+    for (final source in lyricsProviders) {
+      final fetch = _lyricFetchers[source];
+      if (fetch == null) continue;
+      var lines = const <LyricLine>[];
+      try {
+        lines = await fetch(track).timeout(const Duration(seconds: 35));
+      } on Object catch (_) {
+        continue;
+      }
+      if (lines.isEmpty) continue;
+      lines = inSongOrder(
+        withSingerNames(
+          lines,
+          artists: [for (final artist in track.artists) artist.name],
+          title: track.title,
+        ),
+      );
+      final rank = _lyricsRank(lines);
+      if (rank <= bestRank) continue;
+      best = (source: source, lines: lines);
+      bestRank = rank;
+      if (rank >= _lyricsTopRank) break;
+    }
+
+    return best;
+  }
+
   /// A miss (or a failure) moves on to the next provider instead of ending
   /// the search, and so does a hit that could be bettered: word-by-word
   /// lyrics that tell two voices apart beat word-by-word lyrics that do
@@ -4671,6 +4765,15 @@ class AppState extends ChangeNotifier {
       // "Automatic" able to put the choice back after a pin.
       _lyricsAutoSource = cached.source;
       _publishLyrics(cached.lines, cached.source);
+
+      return;
+    }
+    // A downloaded song carries the chain's winner it was kept with, so its
+    // words are there with no network and are not asked for again.
+    final saved = _savedLyrics(key);
+    if (saved != null) {
+      _lyricsAutoSource = saved.source;
+      _publishLyrics(saved.lines, saved.source);
 
       return;
     }
@@ -5034,6 +5137,15 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  /// What Go online asks for: everything a start with no network left
+  /// behind. The feed shows the failure, but the profile read and the
+  /// library were refused with it, and only a fresh read answers them.
+  Future<void> _reloadAfterOffline() async {
+    if (hasCookieSession) unawaited(_refreshAccountAfterAuth());
+    unawaited(loadLibrary());
+    await loadHome();
+  }
+
   Future<void> _refreshAccountAfterAuth() async {
     try {
       final name = await _tube.accountName();
@@ -5175,6 +5287,23 @@ const _httpForbidden = 403;
 /// First status of the 5xx range: YouTube Music's own trouble, which the
 /// caller retries later instead of asking the user to sign in again.
 const _httpServerError = 500;
+
+/// Whether [error] means the machine has no network, as opposed to the
+/// server refusing or failing: only the former is worth switching the app
+/// into its offline interface for.
+bool isNetworkError(Object error) {
+  if (error is SocketException) return true;
+  if (error is! DioException) return false;
+  switch (error.type) {
+    case DioExceptionType.connectionError:
+    case DioExceptionType.connectionTimeout:
+      return true;
+    case DioExceptionType.unknown:
+      return error.error is SocketException;
+    default:
+      return false;
+  }
+}
 
 /// Maps an arbitrary failure into a short sentence suitable for the
 /// home/detail/search error boxes: raw exception text ("Connection

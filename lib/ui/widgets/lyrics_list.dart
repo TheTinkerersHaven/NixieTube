@@ -4,7 +4,7 @@
 
 import 'dart:math' show max, min, pi, sin;
 
-import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/foundation.dart' show ValueListenable, setEquals;
 import 'package:flutter/scheduler.dart' show Ticker;
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
@@ -52,6 +52,11 @@ class _InterludeRow extends _LyricRow {
 /// user has to wait out: the words are already there to be read while it
 /// plays.
 const Duration _entranceDuration = Duration(milliseconds: 340);
+
+/// How many overlapping lines may be drawn as sung at once. A duet needs
+/// two, a hook over a lead at most three; beyond that a provider's ends are
+/// running long rather than another voice singing.
+const int _maxVoices = 3;
 
 /// The synced lines of the playing track, one row each, with the line being
 /// sung swelling and scrolling itself into view.
@@ -155,10 +160,10 @@ class _LyricsListState extends State<LyricsList> with TickerProviderStateMixin {
   static const _compactSwellScale = 0.1;
   static const _swellScale = 0.2;
 
-  /// A hue per voice, in the order they start singing, or empty when there
-  /// is only one to colour. The scheme's three accents cover the ordinary
-  /// duet and trio; a fourth voice wraps around rather than inventing a
-  /// colour, which would leave the palette.
+  /// A hue per voice, the voice that sings the most lines taking the lead
+  /// accent, or empty when there is only one to colour. The scheme's three
+  /// accents cover the ordinary duet and trio; a fourth voice wraps around
+  /// rather than inventing a colour, which would leave the palette.
   static Map<String, Color> _voiceColors(
     List<LyricLine> lyrics,
     ColorScheme scheme,
@@ -213,15 +218,35 @@ class _LyricsListState extends State<LyricsList> with TickerProviderStateMixin {
   /// at all — and colouring by name alone left every such duet in one hue.
   static String? _voiceKey(LyricLine line) => line.singerName ?? line.singer;
 
-  /// The voice keys in the order they first sing, one per voice.
+  /// The voice keys, the voice that sings the most lines first, one per
+  /// voice.
+  ///
+  /// The order is a weight, not a first appearance: an opener who sings a
+  /// line or two and leaves must not take the lead's side and colour for
+  /// the rest of the song — that is what left three lines on the left and
+  /// everything else on the right. Voices that sing the same number of
+  /// lines keep the order they first sing in, so a back-and-forth duet is
+  /// laid out the way it sounds.
   static List<String> _voiceKeys(List<LyricLine> lyrics) {
-    final keys = <String>[];
+    final counts = <String, int>{};
+    final firstSung = <String, int>{};
     for (final line in lyrics) {
       final key = _voiceKey(line);
-      if (key != null && !keys.contains(key)) keys.add(key);
+      if (key == null) continue;
+      firstSung.putIfAbsent(key, () => firstSung.length);
+      counts.update(key, (n) => n + 1, ifAbsent: () => 1);
     }
+    // A Map iterates in insertion order, and List.sort is not stable: the
+    // first-sung rank is spelled out as the tie-break rather than left to
+    // whichever order the sort happens to leave.
 
-    return keys;
+    return counts.keys.toList()..sort((a, b) {
+      final byCount = (counts[b] ?? 0).compareTo(counts[a] ?? 0);
+
+      return byCount != 0
+          ? byCount
+          : (firstSung[a] ?? 0).compareTo(firstSung[b] ?? 0);
+    });
   }
 
   /// The list's arrival, played whenever the lyrics come into view: a short
@@ -257,7 +282,7 @@ class _LyricsListState extends State<LyricsList> with TickerProviderStateMixin {
     _anchorMs = widget.positionMs;
     _clock.value = _anchorMs;
     _layOutRows();
-    _index = _indexAt(_anchorMs);
+    _syncActive(_anchorMs);
     _ticker = createTicker(_tick);
     _syncClock();
   }
@@ -271,6 +296,10 @@ class _LyricsListState extends State<LyricsList> with TickerProviderStateMixin {
 
   /// Reported position at the anchor.
   int _anchorMs = 0;
+
+  /// The rows being sung now; the newest of them is [_index], the one the
+  /// follow centres. Empty between lines and during a passage.
+  Set<int> _active = const {};
 
   /// The line the clock says is being sung; -1 before the first one.
   int _index = -1;
@@ -555,7 +584,7 @@ class _LyricsListState extends State<LyricsList> with TickerProviderStateMixin {
     _anchorMs = ms;
     _anchorAt = _last;
     _clock.value = ms;
-    _index = _indexAt(ms);
+    _syncActive(ms);
   }
 
   void _syncClock() {
@@ -580,10 +609,14 @@ class _LyricsListState extends State<LyricsList> with TickerProviderStateMixin {
     _last = elapsed;
     final at = _anchorMs + (elapsed - _anchorAt).inMilliseconds;
     _clock.value = at;
-    // Only a line change rebuilds the rows: the words of the active one
+    // Only a line change rebuilds the rows: the words of the active ones
     // follow [_clock] on their own.
-    final index = _indexAt(at);
-    if (index != _index) setState(() => _index = index);
+    final next = _activeAt(at);
+    if (setEquals(next, _active)) return;
+    setState(() {
+      _active = next;
+      _index = next.isEmpty ? -1 : next.reduce((a, b) => a > b ? a : b);
+    });
   }
 
   void _ensureKeys(int count) {
@@ -592,16 +625,51 @@ class _LyricsListState extends State<LyricsList> with TickerProviderStateMixin {
     }
   }
 
-  /// The row playing at [ms]: the last one stamped at or before it.
-  int _indexAt(int ms) {
-    final lyrics = widget.lyrics;
-    if (!lyricsCarryTiming(lyrics)) return -1;
-    var index = -1;
-    for (var i = 0; i < _rows.length; i++) {
-      if (_rows[i].startMs <= ms) index = i;
-    }
+  /// Recomputes [_active] and [_index] for [ms]. Called where the build
+  /// follows at once (init, re-anchor, a lyric swap), so it assigns directly.
+  void _syncActive(int ms) {
+    final next = _activeAt(ms);
+    _active = next;
+    _index = next.isEmpty ? -1 : next.reduce((a, b) => a > b ? a : b);
+  }
 
-    return index;
+  /// The rows being sung at [ms].
+  ///
+  /// A duet can have two voices on top of each other, and a provider that
+  /// stamps line ends says exactly which lines overlap: every line whose
+  /// span still covers [ms] is active, not only the one that started last.
+  /// A provider that stamps starts alone leaves no span open, which is a
+  /// single voice by nature; there the last line begun stays lit. The set
+  /// stops at [_maxVoices] newest lines, so a file whose ends run long
+  /// cannot light half the page at once.
+  Set<int> _activeAt(int ms) {
+    final lyrics = widget.lyrics;
+    if (!lyricsCarryTiming(lyrics)) return const {};
+    final active = <int>[];
+    var lastRow = -1;
+    var lastLine = -1;
+    for (var i = 0; i < _rows.length; i++) {
+      final row = _rows[i];
+      if (row.startMs > ms) break;
+      lastRow = i;
+      if (row is! _LineRow) continue;
+      lastLine = i;
+      if (lyrics[row.lineIndex].endMs > ms) active.add(i);
+    }
+    if (active.isEmpty) {
+      // Between lines the last one stays lit; a passage row in between owns
+      // the moment instead, and its squiggle is the one that fills.
+      if (lastRow >= 0) {
+        final row = _rows[lastRow];
+        if (row is _InterludeRow && ms < row.endMs) return {lastRow};
+      }
+      if (lastLine < 0 || lastRow != lastLine) return const {};
+
+      return {lastLine};
+    }
+    if (active.length <= _maxVoices) return active.toSet();
+
+    return active.sublist(active.length - _maxVoices).toSet();
   }
 
   @override
@@ -625,7 +693,7 @@ class _LyricsListState extends State<LyricsList> with TickerProviderStateMixin {
     if (!identical(old.lyrics, widget.lyrics)) {
       _autoIndex = -1;
       _layOutRows();
-      _index = _indexAt(_clock.value);
+      _syncActive(_clock.value);
       // The words that were loading have landed: they arrive, rather than
       // replacing the skeleton in one frame.
       _playEntrance();
@@ -672,10 +740,12 @@ class _LyricsListState extends State<LyricsList> with TickerProviderStateMixin {
     // parts read apart without leaving the palette. One voice keeps the
     // single accent the rest of the app uses.
     final voiceColors = _voiceColors(lyrics, scheme);
-    // What each voice aligns to in a duet: the first voice to the left, the
-    // second to the right, the rest alternating, so every part keeps a
-    // consistent side for the whole song — on a phone as much as on a wide
-    // window. A single voice keeps the list's own alignment instead.
+    // What each voice aligns to in a duet: the voice that sings the most
+    // takes the left, the next the right, the rest alternating, so every
+    // part keeps a consistent side for the whole song — on a phone as much
+    // as on a wide window — and a guest who opens the song with a line or
+    // two never leaves three lines on the left and the rest of the song on
+    // the right. A single voice keeps the list's own alignment instead.
     final voiceKeys = _voiceKeys(lyrics);
     final voiceAlignment = voiceKeys.length >= 2
         ? {
@@ -731,9 +801,9 @@ class _LyricsListState extends State<LyricsList> with TickerProviderStateMixin {
                     startMs: row.startMs,
                     endMs: row.endMs,
                     clock: _clock,
-                    // Only the row that is playing follows the clock; the ones
+                    // Only the rows being sung follow the clock; the ones
                     // below draw an empty track and keep no ticker busy.
-                    active: i == currentIndex,
+                    active: _active.contains(i),
                     large: widget.large,
                     reducedMotion: reducedMotion,
                     accent: scheme.primary,
@@ -744,7 +814,7 @@ class _LyricsListState extends State<LyricsList> with TickerProviderStateMixin {
             }
             final lineRow = row as _LineRow;
             final line = lyrics[lineRow.lineIndex];
-            final active = i == currentIndex;
+            final active = _active.contains(i);
             final voiceKey = _voiceKey(line);
             final voice = voiceColors[voiceKey];
             // In a duet each voice keeps its side (see [voiceAlignment]);

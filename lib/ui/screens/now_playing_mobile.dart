@@ -13,6 +13,8 @@ import 'package:nixietube/ui/screens/now_playing_screen.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/artwork_image.dart';
 import 'package:nixietube/ui/widgets/quality_pill.dart';
+import 'package:nixietube/ui/widgets/share_action.dart';
+import 'package:nixietube/ui/widgets/track_row.dart';
 import 'package:provider/provider.dart';
 
 /// Mobile full-screen view for Now Playing.
@@ -198,13 +200,27 @@ class _NowPlayingMobileState extends State<NowPlayingMobile> {
     AppState state,
     Track track,
   ) {
+    final download = downloadEntry(state, track);
+
     return [
       M3EMenuItemButton(
         leadingIcon: const Icon(Icons.link_rounded),
         onPressed: () =>
             unawaited(handleNowMenu(context, NowMenuAction.shareLink, track)),
-        child: const Text('Share link'),
+        child: const Text('Copy link'),
       ),
+      if (shareEntryAvailable())
+        M3EMenuItemButton(
+          leadingIcon: const Icon(Icons.share_rounded),
+          onPressed: () => unawaited(
+            shareOrCopy(
+              context,
+              shareTextForTrack(track),
+              subject: track.title,
+            ),
+          ),
+          child: const Text('Share'),
+        ),
       M3EMenuItemButton(
         leadingIcon: const Icon(Icons.open_in_new_rounded),
         onPressed: () =>
@@ -216,6 +232,12 @@ class _NowPlayingMobileState extends State<NowPlayingMobile> {
           leadingIcon: const Icon(Icons.playlist_add_rounded),
           onPressed: () => unawaited(state.openPlaylistDialog(track)),
           child: const Text('Add to playlist'),
+        ),
+      if (download case final entry?)
+        M3EMenuItemButton(
+          leadingIcon: Icon(entry.icon),
+          onPressed: entry.onTap,
+          child: Text(entry.label, overflow: TextOverflow.ellipsis),
         ),
       if (widget.hasQueue)
         M3EMenuItemButton(
@@ -240,6 +262,22 @@ class _NowPlayingMobileState extends State<NowPlayingMobile> {
       ),
     ];
   }
+
+  /// The title row's overflow menu. Its entries are rebuilt from the
+  /// download state, so reopening it after a download finishes says where
+  /// the track stands now.
+  Widget _menuAnchor(BuildContext context, AppState state, Track track) =>
+      M3EMenuAnchor(
+        controller: _menuController,
+        style: const M3EMenuStyle(maxWidth: 320),
+        menuChildren: _buildMenuItems(context, state, track),
+        builder: (context, controller, _) => IconButton(
+          icon: const Icon(Icons.more_vert_rounded),
+          tooltip: 'More actions',
+          onPressed: () =>
+              controller.isOpen ? controller.close() : controller.open(),
+        ),
+      );
 
   @override
   void didChangeDependencies() {
@@ -336,18 +374,15 @@ class _NowPlayingMobileState extends State<NowPlayingMobile> {
                 ),
               ),
               const QualityPill(),
-              M3EMenuAnchor(
-                controller: _menuController,
-                style: const M3EMenuStyle(maxWidth: 320),
-                menuChildren: _buildMenuItems(context, state, track),
-                builder: (context, controller, _) => IconButton(
-                  icon: const Icon(Icons.more_vert_rounded),
-                  tooltip: 'More actions',
-                  onPressed: () => controller.isOpen
-                      ? controller.close()
-                      : controller.open(),
-                ),
-              ),
+              // Rebuilt on every download step, so reopening the menu after
+              // a download finishes says where the track stands now.
+              if (state.downloads case final downloads?)
+                ListenableBuilder(
+                  listenable: downloads,
+                  builder: (context, _) => _menuAnchor(context, state, track),
+                )
+              else
+                _menuAnchor(context, state, track),
             ],
           ),
           // Main player content: cover pinned at top, unified control deck

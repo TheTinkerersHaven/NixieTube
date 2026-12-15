@@ -10,6 +10,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/theme.dart';
+import 'package:nixietube/ui/widgets/app_message.dart';
 import 'package:provider/provider.dart';
 
 /// Gap between the group's segments.
@@ -223,12 +224,9 @@ Future<void> _startArtistRadio(
   final res = await state.startArtistMix(artist);
   if (!context.mounted || res.movedOn) return;
   if (res.loaded) return;
-  ScaffoldMessenger.of(context).showSnackBar(
-    const SnackBar(
-      content: Text(
-        'Playing — but the station failed to load. Check your connection.',
-      ),
-    ),
+  reportAppMessage(
+    context,
+    'Playing — but the station failed to load. Check your connection.',
   );
 }
 

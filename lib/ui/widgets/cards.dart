@@ -6,6 +6,7 @@ import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/artwork_image.dart';
 import 'package:nixietube/ui/widgets/browse_menu.dart';
+import 'package:nixietube/ui/widgets/downloaded_mark.dart';
 import 'package:nixietube/ui/widgets/track_menu_scope.dart';
 
 /// Desktop card metrics: 208dp wide with a 4dp padding around it, and the
@@ -77,11 +78,20 @@ class BrowseCard extends StatelessWidget {
               iconSize: (artSize / 4).clamp(16.0, 48.0),
             ),
             const SizedBox(height: artGap),
-            Text(
-              item.title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.bodyMedium,
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Flexible(
+                  child: Text(
+                    item.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodyMedium,
+                  ),
+                ),
+                if (this.track case final Track song)
+                  DownloadedMark(videoId: song.videoId),
+              ],
             ),
             Text(
               item.subtitle,
@@ -170,13 +180,21 @@ class TrackRailCard extends StatelessWidget {
               squareCoverKey: track.videoId,
             ),
             const SizedBox(height: artGap),
-            Text(
-              track.title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                color: playing ? scheme.primary : scheme.onSurface,
-              ),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Flexible(
+                  child: Text(
+                    track.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      color: playing ? scheme.primary : scheme.onSurface,
+                    ),
+                  ),
+                ),
+                DownloadedMark(videoId: track.videoId),
+              ],
             ),
             Text.rich(
               TextSpan(

@@ -1010,6 +1010,14 @@ class LyricWord {
     required this.text,
   });
 
+  /// Reads a stored word back; anything missing is treated as an unstamped
+  /// span, which the line's own end then closes.
+  factory LyricWord.fromJson(Map<String, dynamic> json) => LyricWord(
+    startMs: (json['startMs'] as num?)?.toInt() ?? 0,
+    endMs: (json['endMs'] as num?)?.toInt() ?? -1,
+    text: json['text'] as String? ?? '',
+  );
+
   /// When the word starts being sung, in milliseconds from the track's start.
   final int startMs;
 
@@ -1019,6 +1027,13 @@ class LyricWord {
 
   /// The word as the provider split it, punctuation included.
   final String text;
+
+  /// The word as a download stores it beside its track.
+  Map<String, Object?> toJson() => {
+    'startMs': startMs,
+    'endMs': endMs,
+    'text': text,
+  };
 
   /// End of the word, [fallbackMs] standing in when the provider never
   /// said when it stops.
@@ -1037,6 +1052,20 @@ class LyricLine {
     this.singer,
     this.singerName,
   });
+
+  /// Reads a stored line back; a line that lost its timing reads as the
+  /// plain row it was.
+  factory LyricLine.fromJson(Map<String, dynamic> json) => LyricLine(
+    timeMs: (json['timeMs'] as num?)?.toInt() ?? 0,
+    text: json['text'] as String? ?? '',
+    endMs: (json['endMs'] as num?)?.toInt() ?? -1,
+    singer: json['singer'] as String?,
+    singerName: json['singerName'] as String?,
+    words: [
+      for (final word in (json['words'] as List<dynamic>? ?? const []))
+        if (word is Map<String, dynamic>) LyricWord.fromJson(word),
+    ],
+  );
 
   /// When the line starts being sung, in milliseconds from the track's start.
   final int timeMs;
@@ -1066,4 +1095,15 @@ class LyricLine {
 
   /// True when the line can be drawn word by word.
   bool get wordTimed => words.isNotEmpty;
+
+  /// The line as a download stores it beside its track: the stamps and text
+  /// a renderer needs, and nothing derived.
+  Map<String, Object?> toJson() => {
+    'timeMs': timeMs,
+    'text': text,
+    if (endMs >= 0) 'endMs': endMs,
+    if (singer != null) 'singer': singer,
+    if (singerName != null) 'singerName': singerName,
+    if (words.isNotEmpty) 'words': [for (final word in words) word.toJson()],
+  };
 }

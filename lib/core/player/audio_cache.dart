@@ -14,6 +14,7 @@
 // on use, so what survives is what the queue is about to play.
 
 import 'dart:async';
+import 'dart:convert' show jsonDecode, jsonEncode;
 import 'dart:io';
 import 'dart:math' show min;
 
@@ -126,6 +127,14 @@ class AudioCache {
   /// Extension of an in-progress file; never served.
   static const _partial = '.part';
 
+  /// Suffix of the track info saved beside a kept download, so the manager
+  /// can name it after a restart.
+  static const _infoSuffix = '.json';
+
+  /// Suffix of the lyrics saved beside a kept download, so a downloaded song
+  /// keeps its words with no network.
+  static const _lyricsSuffix = '.lyrics.json';
+
   /// Bytes per upstream request, in kibibytes: about half a megabyte. The
   /// per-URL budget on the stricter media URLs is about a megabyte, so a
   /// half-megabyte chunk leaves room for the request that follows it.
@@ -151,8 +160,14 @@ class AudioCache {
   /// of an earlier one, which a different bitrate could have produced.
   final Set<String> _written = {};
 
-  /// Active downloads, so asking twice for the same track is free.
-  final Map<String, Future<void>> _active = {};
+  /// Active downloads and whether each is one the user asked for, so asking
+  /// twice for the same track is free and a keep request can wait for an
+  /// automatic download already on the wire.
+  final Map<String, ({Future<void> done, bool keep})> _active = {};
+
+  /// Tracks whose running download is a kept one. An automatic download is
+  /// the cache filling itself, and the interface is not told about it.
+  final Set<String> _keptDownloading = {};
 
   /// Bytes on disk per track with a download running, and the size it is
   /// heading for. The interface reads this through [progressOf].
@@ -176,8 +191,25 @@ class AudioCache {
   /// when nothing is downloading for it.
   ({int received, int total})? progressOf(String videoId) => _progress[videoId];
 
-  /// Whether a download is running for [videoId].
+  /// Whether a download is running for [videoId], automatic or asked for.
   bool isDownloading(String videoId) => _downloading.contains(videoId);
+
+  /// Whether a download the user asked for is running for [videoId]. An
+  /// automatic one is not reported: it is the cache filling itself, and a
+  /// row that showed it would claim a download nobody made.
+  bool isKeeping(String videoId) => _keptDownloading.contains(videoId);
+
+  /// Whether [videoId] is kept: a download the user asked for, rather than
+  /// a copy the playback cache happens to hold. The interface offers a
+  /// download on anything else, and a remove only on this.
+  bool isDownloaded(String videoId) {
+    if (!enabled || videoId.isEmpty) return false;
+    try {
+      return File(_downloadPathOf(videoId)).existsSync();
+    } on Object catch (_) {
+      return false;
+    }
+  }
 
   /// Whether the whole track is on disk, without touching it the way
   /// [completeFile] does — a query from the interface must not order the
@@ -201,12 +233,91 @@ class AudioCache {
         if (file.existsSync()) file.deleteSync();
         final part = File('$path$_partial');
         if (part.existsSync()) part.deleteSync();
+        final info = File('$path$_infoSuffix');
+        if (info.existsSync()) info.deleteSync();
+        final lyrics = File('$path$_lyricsSuffix');
+        if (lyrics.existsSync()) lyrics.deleteSync();
         _written.remove(part.path);
       } on Object catch (error) {
         _log.d('remove $videoId failed: $error');
       }
     }
     revision.value++;
+  }
+
+  /// The durable downloads, newest first, as the downloads manager lists
+  /// them: the id, the bytes the file takes, and the track info saved with
+  /// it (null for a file stored before that was recorded).
+  List<({String videoId, int bytes, Map<String, dynamic>? track})>
+  downloadedTracks() {
+    final dir = Directory(_downloadsDirPath());
+    if (!dir.existsSync()) return const [];
+    final out = <({String videoId, int bytes, Map<String, dynamic>? track})>[];
+    final seen = <String>{};
+    final modified = <String, DateTime>{};
+    try {
+      for (final entity in dir.listSync(followLinks: false)) {
+        if (entity is! File) continue;
+        final name = entity.uri.pathSegments.last;
+        if (!name.endsWith(_extension)) continue;
+        final videoId = name.substring(0, name.length - _extension.length);
+        if (!seen.add(videoId)) continue;
+        final stat = entity.statSync();
+        if (stat.size <= 0) continue;
+        modified[videoId] = stat.modified;
+        out.add((
+          videoId: videoId,
+          bytes: stat.size,
+          track: _readTrackInfo(videoId),
+        ));
+      }
+    } on Object catch (error) {
+      _log.d('listing downloads failed: $error');
+    }
+    // Newest download first: the manager reads like a shelf, not a dump.
+    out.sort((a, b) {
+      final at = modified[a.videoId] ?? DateTime(0);
+      final bt = modified[b.videoId] ?? DateTime(0);
+
+      return bt.compareTo(at);
+    });
+
+    return out;
+  }
+
+  /// Saves [lyrics] beside the kept download of [videoId]: the words travel
+  /// with the audio, so a downloaded song has them with no network.
+  ///
+  /// A track that is not kept is not written for: auto-cached rows come and
+  /// go with the queue, and their words would outlive the file.
+  Future<void> saveLyrics(
+    String videoId,
+    Map<String, Object?> lyrics,
+  ) async {
+    if (!enabled || videoId.isEmpty || !isDownloaded(videoId)) return;
+    try {
+      await File(
+        '${_downloadPathOf(videoId)}$_lyricsSuffix',
+      ).writeAsString(jsonEncode(lyrics));
+      revision.value++;
+    } on Object catch (error) {
+      _log.d('saving lyrics for $videoId failed: $error');
+    }
+  }
+
+  /// The lyrics stored beside the kept download of [videoId], or null when
+  /// the song is not downloaded or was kept before words were stored.
+  Map<String, dynamic>? readLyrics(String videoId) {
+    if (!enabled || videoId.isEmpty) return null;
+    try {
+      final file = File('${_downloadPathOf(videoId)}$_lyricsSuffix');
+      if (!file.existsSync()) return null;
+      final decoded = jsonDecode(file.readAsStringSync());
+
+      return decoded is Map<String, dynamic> ? decoded : null;
+    } on Object catch (_) {
+      return null;
+    }
   }
 
   /// What the cache holds: whole tracks and the bytes they take on disk,
@@ -340,17 +451,39 @@ class AudioCache {
     }
   }
 
-  /// Downloads [videoId] into the cache. Never throws; one download per
-  /// track at a time, and a track already cached is not fetched again.
-  Future<void> download(String videoId) {
+  /// Downloads [videoId]. Never throws; one download per track at a time,
+  /// and a track already stored is not fetched again.
+  ///
+  /// [keep] stores it in the durable downloads directory instead of the
+  /// ordinary cache: the size trim never touches it, which is what a
+  /// download the user asked for means. [info] is saved beside a kept
+  /// download so the downloads manager can name it after a restart.
+  Future<void> download(
+    String videoId, {
+    bool keep = false,
+    Map<String, Object?>? info,
+  }) {
     if (!enabled || videoId.isEmpty) return Future.value();
-    if (completeFile(videoId) != null) return Future.value();
+    if (keep ? isDownloaded(videoId) : completeFile(videoId) != null) {
+      return Future.value();
+    }
     final running = _active[videoId];
-    if (running != null) return running;
-    final done = _download(videoId);
-    _active[videoId] = done;
+    if (running != null) {
+      if (running.keep || !keep) return running.done;
 
-    return done.whenComplete(() => _active.remove(videoId));
+      // An automatic download is already bringing this track down: keep what
+      // it lands rather than paying for the bytes twice. The entry is
+      // replaced, and carries the keep flag, so a second request joins this
+      // one instead of starting another.
+      final waiting = running.done.then((_) => _keep(videoId, info));
+      _active[videoId] = (done: waiting, keep: true);
+
+      return waiting.whenComplete(() => _forgetActive(videoId, waiting));
+    }
+    final done = keep ? _keep(videoId, info) : _download(videoId, keep: false);
+    _active[videoId] = (done: done, keep: keep);
+
+    return done.whenComplete(() => _forgetActive(videoId, done));
   }
 
   /// The complete stored file for [videoId], or null when there is none:
@@ -463,16 +596,82 @@ class AudioCache {
 
   String _downloadsDirPath() => downloadsDirPath ?? _dirPath();
 
-  Future<void> _download(String videoId) async {
+  /// The track info saved beside a kept download, or null when none was.
+  Map<String, dynamic>? _readTrackInfo(String videoId) {
+    try {
+      final file = File('${_downloadPathOf(videoId)}$_infoSuffix');
+      if (!file.existsSync()) return null;
+      final decoded = jsonDecode(file.readAsStringSync());
+
+      return decoded is Map<String, dynamic> ? decoded : null;
+    } on Object catch (_) {
+      return null;
+    }
+  }
+
+  /// Saves [info] beside a kept download, so the manager can name the track
+  /// after a restart. Best effort: the audio is the thing that matters.
+  Future<void> _writeTrackInfo(
+    String videoId,
+    Map<String, Object?> info,
+  ) async {
+    try {
+      await File(
+        '${_downloadPathOf(videoId)}$_infoSuffix',
+      ).writeAsString(jsonEncode(info));
+    } on Object catch (error) {
+      _log.d('saving track info for $videoId failed: $error');
+    }
+  }
+
+  /// Drops [videoId]'s entry only while it still holds [done]: a request
+  /// that replaced it must not be forgotten by the one it replaced.
+  void _forgetActive(String videoId, Future<void> done) {
+    final entry = _active[videoId];
+    if (entry != null && identical(entry.done, done)) _active.remove(videoId);
+  }
+
+  /// A download the user asked for: a complete copy the playback cache
+  /// already holds is moved into the downloads directory rather than
+  /// fetched a second time.
+  Future<void> _keep(String videoId, Map<String, Object?>? info) async {
+    final cached = File(_pathOf(videoId));
+    // A capture still flushing this file would be renamed under its sink.
+    final capturing = _capturing.contains('${cached.path}$_partial');
+    if (cached.existsSync() && !capturing) {
+      try {
+        _downloadsDirectory();
+        await cached.rename(_downloadPathOf(videoId));
+        if (info != null) await _writeTrackInfo(videoId, info);
+        revision.value++;
+
+        return;
+      } on Object catch (error) {
+        _log.d('keeping cached $videoId failed: $error');
+      }
+    }
+    await _download(videoId, keep: true, info: info);
+  }
+
+  Future<void> _download(
+    String videoId, {
+    required bool keep,
+    Map<String, Object?>? info,
+  }) async {
     if (_downloading.contains(videoId)) return;
     _downloading.add(videoId);
-    final target = File(_downloadPathOf(videoId));
+    if (keep) _keptDownloading.add(videoId);
+    final target = File(keep ? _downloadPathOf(videoId) : _pathOf(videoId));
     final part = File('${target.path}$_partial');
     _progress[videoId] = (received: 0, total: 0);
     revision.value++;
     IOSink? sink;
     try {
-      _downloadsDirectory();
+      if (keep) {
+        _downloadsDirectory();
+      } else {
+        _directory();
+      }
       sink = part.openWrite();
       final client = _downloadClient();
       final String? source = await resolveUrl(videoId);
@@ -544,6 +743,11 @@ class AudioCache {
       sink = null;
       if (total != null && await part.length() == total) {
         await _promote(part);
+        // After the file is whole: the manager reads the pair, and an info
+        // with no audio beside it would name nothing.
+        if (keep && info != null && target.existsSync()) {
+          await _writeTrackInfo(videoId, info);
+        }
       } else {
         await part.delete();
       }
@@ -557,6 +761,7 @@ class AudioCache {
       } on Object catch (_) {}
     } finally {
       _downloading.remove(videoId);
+      _keptDownloading.remove(videoId);
       _progress.remove(videoId);
       revision.value++;
     }

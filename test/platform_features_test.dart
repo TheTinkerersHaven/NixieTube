@@ -31,6 +31,16 @@ void main() {
     expect(engineVolumeIsCubic(AppPlatform.ios), isFalse);
   });
 
+  test('a quiet master is lifted only where the player amplifies', () {
+    // mpv takes its volume past full scale (its `volume-max` of 130 is
+    // (1.3)³ of amplitude, about +6.8 dB), so a boost has somewhere to go.
+    expect(engineVolumeCeiling(AppPlatform.linux), greaterThan(100));
+    expect(engineVolumeCeiling(AppPlatform.windows), greaterThan(100));
+    // A linear phone player stops at unity.
+    expect(engineVolumeCeiling(AppPlatform.android), 100);
+    expect(engineVolumeCeiling(AppPlatform.ios), 100);
+  });
+
   test('phones have no desktop session, tray or Discord socket', () {
     for (final p in [AppPlatform.android, AppPlatform.ios]) {
       expect(isDesktop(p), isFalse, reason: '$p');

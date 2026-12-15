@@ -22,6 +22,7 @@ import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/navigation.dart';
 import 'package:nixietube/ui/screens/home_screen.dart';
+import 'package:nixietube/ui/screens/offline_screen.dart';
 import 'package:nixietube/ui/screens/search_screen.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/page_swap.dart';
@@ -107,6 +108,30 @@ const _album = BrowseItem(
 );
 
 void main() {
+  testWidgets('offline replaces the three roots with the offline browser', (
+    tester,
+  ) async {
+    final state = await _bootShell(tester);
+    expect(find.byType(HomeScreen), findsOneWidget);
+
+    state.goOffline();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    expect(find.byType(OfflineBrowser), findsOneWidget);
+    expect(find.byType(HomeScreen), findsNothing);
+
+    // Going online from its header brings the online home back.
+    await tester.tap(find.text('Go online').first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.byType(OfflineBrowser), findsNothing);
+    expect(find.byType(HomeScreen), findsOneWidget);
+
+    state.player.dispose();
+    await tester.pump();
+  });
+
   testWidgets('a push mounts the new page over the current one', (
     tester,
   ) async {

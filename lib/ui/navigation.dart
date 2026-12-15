@@ -12,6 +12,7 @@ import 'package:nixietube/ui/motion.dart';
 import 'package:nixietube/ui/screens/detail_screen.dart';
 import 'package:nixietube/ui/screens/home_screen.dart';
 import 'package:nixietube/ui/screens/library_screen.dart';
+import 'package:nixietube/ui/screens/offline_screen.dart';
 import 'package:nixietube/ui/screens/search_screen.dart';
 import 'package:nixietube/ui/screens/settings_screen.dart';
 import 'package:provider/provider.dart';
@@ -70,6 +71,7 @@ class NavScreenView extends StatelessWidget {
     // it: shimmering skeletons and scroll physics would burn frames on
     // something nobody can see.
     final onTop = ModalRoute.of(context)?.isCurrent ?? true;
+    final offline = context.select<AppState, bool>((state) => state.offline);
 
     return PopScope(
       canPop: !covered,
@@ -85,7 +87,7 @@ class NavScreenView extends StatelessWidget {
         // ListTile and its Material ancestor would hide.
         child: Material(
           color: Theme.of(context).scaffoldBackgroundColor,
-          child: _screenFor(entry),
+          child: _screenFor(entry, offline: offline),
         ),
       ),
     );
@@ -98,7 +100,22 @@ bool _overlayCovers(AppState state, NavEntry entry) {
   return false;
 }
 
-Widget _screenFor(NavEntry entry) {
+Widget _screenFor(NavEntry entry, {required bool offline}) {
+  // Offline, the three roots are the downloaded library; Settings and an
+  // already-open detail page keep their own pages.
+  if (offline) {
+    switch (entry.screen) {
+      case Screen.home:
+        return const OfflineBrowser(tab: OfflineTab.home);
+      case Screen.search:
+        return const OfflineBrowser(tab: OfflineTab.search);
+      case Screen.library:
+        return const OfflineBrowser(tab: OfflineTab.library);
+      case Screen.settings:
+      case Screen.detail:
+        break;
+    }
+  }
   switch (entry.screen) {
     case Screen.home:
       return const HomeScreen();

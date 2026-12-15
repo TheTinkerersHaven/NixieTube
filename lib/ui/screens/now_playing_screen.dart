@@ -11,12 +11,14 @@ import 'package:nixietube/core/innertube/lyrics.dart' show LyricsSource;
 import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/core/player/downloads.dart';
 import 'package:nixietube/core/player/player_state.dart';
+import 'package:nixietube/ui/a11y.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/format.dart';
 import 'package:nixietube/ui/motion.dart';
 import 'package:nixietube/ui/screens/now_playing_desktop.dart';
 import 'package:nixietube/ui/screens/now_playing_mobile.dart';
 import 'package:nixietube/ui/theme.dart';
+import 'package:nixietube/ui/widgets/app_message.dart';
 import 'package:nixietube/ui/widgets/artwork_image.dart';
 import 'package:nixietube/ui/widgets/loading_placeholders.dart';
 import 'package:nixietube/ui/widgets/lyrics_list.dart';
@@ -74,8 +76,28 @@ const double _releaseLineTracking = 0.0;
 const double _artistLineHeight = 1.25;
 const double _releaseLineHeight = 1.2;
 
-/// Width of the right-edge fade on a line that runs past its column.
+/// Width of the edge fade on a line that runs past its column.
 const double _lineFadeWidth = 28;
+
+/// Pace the identity line scrolls at while the pointer rests on it, in
+/// pixels a second: slow enough to read the glyphs going by.
+const double _lineScrollPxPerSecond = 48;
+
+/// Floor for that travel, so even a small overflow is a visible move rather
+/// than a jump.
+const Duration _lineScrollMinDuration = Duration(milliseconds: 350);
+
+/// How the line returns to its start once the pointer leaves: a short glide,
+/// not the reading pace.
+const Duration _lineReturnDuration = Duration(milliseconds: 220);
+
+/// Under this many pixels from an end the line counts as there, so the fade
+/// on that side is off.
+const double _lineEndSlack = 0.5;
+
+/// The most of a line one edge fade may cover: half, so the two fades of a
+/// travelling line never meet.
+const double _maxFadeShare = 0.5;
 
 /// Full Now Playing view with cover, transport, and tabs.
 class NowPlayingScreen extends StatelessWidget {
@@ -609,7 +631,7 @@ class _StageIdentity extends StatelessWidget {
 }
 
 /// One line that never wraps or reflows: content wider than the column
-/// slides under a right-edge fade, so the row keeps a single height and the
+/// slides under an edge fade, so the row keeps a single height and the
 /// block stays centred on the artwork.
 ///
 /// The child is laid out unbounded inside a horizontal, never-scrolling
@@ -617,6 +639,12 @@ class _StageIdentity extends StatelessWidget {
 /// (which would paint the debug stripes), and the fade covers whatever the
 /// viewport clips. A line that fits is painted whole: the fade only runs
 /// when the content actually overflows, measured rather than assumed.
+///
+/// The clipped part is not lost: resting the pointer on the line scrolls it
+/// to its end at a reading pace and leaves it there, and the line glides
+/// back when the pointer leaves. The fade follows the travel — it only sits
+/// on an edge that still has text beyond it — so the end of a long title is
+/// read against the page, not against a fade that would eat its last glyphs.
 class _FadingLine extends StatefulWidget {
   const _FadingLine({required this.child});
 
@@ -627,6 +655,9 @@ class _FadingLine extends StatefulWidget {
 }
 
 class _FadingLineState extends State<_FadingLine> {
+  /// Drives the line under the pointer.
+  final ScrollController _scroll = ScrollController();
+
   /// Whether the child is wider than the column: only then does the fade
   /// run. Measured on post-frame so the layout that decides it is settled.
   bool _overflows = false;
@@ -650,44 +681,110 @@ class _FadingLineState extends State<_FadingLine> {
     });
   }
 
+  /// Scrolls the line to its hidden end while the pointer is on it, and back
+  /// when it leaves. A line that fits, or a reader who asked for less
+  /// motion, is left alone: the fade already says the text runs on, and Song
+  /// info has it in full.
+  void _hover(bool inside) {
+    if (!_overflows || !_scroll.hasClients || readReducedMotion(context)) {
+      return;
+    }
+    final end = _scroll.position.maxScrollExtent;
+    if (end <= 0) return;
+    if (!inside) {
+      _scroll.animateTo(
+        0,
+        duration: _lineReturnDuration,
+        curve: Curves.easeOut,
+      );
+
+      return;
+    }
+    final travel = Duration(
+      milliseconds: (end / _lineScrollPxPerSecond * 1000).round(),
+    );
+    _scroll.animateTo(
+      end,
+      duration: travel < _lineScrollMinDuration
+          ? _lineScrollMinDuration
+          : travel,
+      curve: Curves.easeInOut,
+    );
+  }
+
+  /// The mask over the line: a fade on each edge that still has text beyond
+  /// it, and none where the line has run out.
+  LinearGradient _mask(Rect bounds) {
+    const white = Colors.white;
+    final clear = white.withValues(alpha: 0);
+    if (bounds.width <= 0 || !_overflows) {
+      return const LinearGradient(colors: [white, white], stops: [0, 1]);
+    }
+    final fade = (_lineFadeWidth / bounds.width).clamp(0.0, _maxFadeShare);
+    final position = _scroll.hasClients ? _scroll.position : null;
+    final offset = position?.pixels ?? 0;
+    final end = position?.maxScrollExtent ?? 0;
+    final moreLeft = offset > _lineEndSlack;
+    final moreRight = offset < end - _lineEndSlack;
+    if (!moreLeft && !moreRight) {
+      return const LinearGradient(colors: [white, white], stops: [0, 1]);
+    }
+    final colors = <Color>[];
+    final stops = <double>[];
+    if (moreLeft) {
+      colors.add(clear);
+      stops.add(0);
+    }
+    colors.add(white);
+    stops.add(moreLeft ? fade : 0);
+    colors.add(white);
+    stops.add(moreRight ? 1 - fade : 1);
+    if (moreRight) {
+      colors.add(clear);
+      stops.add(1);
+    }
+
+    return LinearGradient(colors: colors, stops: stops);
+  }
+
   @override
   Widget build(BuildContext context) {
-    return ShaderMask(
-      shaderCallback: (bounds) {
-        final overflows = bounds.width > 0 && _overflows;
-        final fade = overflows
-            ? (_lineFadeWidth / bounds.width).clamp(0.0, 1.0)
-            : 0.0;
+    return MouseRegion(
+      onEnter: (_) => _hover(true),
+      onExit: (_) => _hover(false),
+      child: AnimatedBuilder(
+        animation: _scroll,
+        builder: (context, _) => ShaderMask(
+          shaderCallback: (bounds) => _mask(bounds).createShader(bounds),
+          blendMode: BlendMode.dstIn,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              _columnWidth = constraints.maxWidth;
+              WidgetsBinding.instance.addPostFrameCallback((_) => _measure());
 
-        return LinearGradient(
-          colors: [
-            Colors.white,
-            Colors.white,
-            Colors.white.withValues(alpha: 0),
-          ],
-          stops: [0, 1 - fade, 1],
-        ).createShader(bounds);
-      },
-      blendMode: BlendMode.dstIn,
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          _columnWidth = constraints.maxWidth;
-          WidgetsBinding.instance.addPostFrameCallback((_) => _measure());
-
-          return SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            physics: const NeverScrollableScrollPhysics(),
-            child: _Measure(
-              onWidth: (width) {
-                _childWidth = width;
-                _measure();
-              },
-              child: widget.child,
-            ),
-          );
-        },
+              return SingleChildScrollView(
+                controller: _scroll,
+                scrollDirection: Axis.horizontal,
+                physics: const NeverScrollableScrollPhysics(),
+                child: _Measure(
+                  onWidth: (width) {
+                    _childWidth = width;
+                    _measure();
+                  },
+                  child: widget.child,
+                ),
+              );
+            },
+          ),
+        ),
       ),
     );
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
   }
 }
 
@@ -999,9 +1096,7 @@ Future<void> handleNowMenu(
         ClipboardData(text: 'https://youtu.be/${track.videoId}'),
       );
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Link copied to clipboard.')),
-        );
+        reportAppMessage(context, 'Link copied to clipboard.');
       }
     case NowMenuAction.openYoutube:
       await state.openUrl('https://www.youtube.com/watch?v=${track.videoId}');
@@ -1114,18 +1209,15 @@ class _UpNextTab extends StatelessWidget {
                                 current.videoId) {
                               return;
                             }
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(
-                                content: Text(
-                                  !res.loaded
-                                      ? 'Could not load the station — check '
-                                            'your connection.'
-                                      : res.queued > 0
-                                      ? 'Radio: ${res.queued} station '
-                                            'tracks queued.'
-                                      : 'Station already in queue.',
-                                ),
-                              ),
+                            reportAppMessage(
+                              context,
+                              !res.loaded
+                                  ? 'Could not load the station — check '
+                                        'your connection.'
+                                  : res.queued > 0
+                                  ? 'Radio: ${res.queued} station '
+                                        'tracks queued.'
+                                  : 'Station already in queue.',
                             );
                           },
                   ),
@@ -1310,13 +1402,12 @@ void _removeQueueTrack(
   Track track,
 ) {
   state.player.removeAt(index);
-  ScaffoldMessenger.of(context).showSnackBar(
-    SnackBar(
-      content: const Text('Removed from queue'),
-      action: SnackBarAction(
-        label: 'Undo',
-        onPressed: () => state.player.insertAt(index, track),
-      ),
+  unawaited(
+    showAppMessage(
+      context,
+      'Removed from queue',
+      actionLabel: 'Undo',
+      onAction: () => state.player.insertAt(index, track),
     ),
   );
 }
@@ -1556,8 +1647,9 @@ class _InfoTab extends StatelessWidget {
   }
 }
 
-/// The download state of one queue row: a ring while its bytes are landing,
-/// a check once the whole track is on disk, and nothing otherwise.
+/// The download progress of one queue row: a ring while its bytes are
+/// landing, and nothing otherwise — the row's title already carries the
+/// tick once the song is kept.
 class _DownloadBadge extends StatelessWidget {
   const _DownloadBadge({required this.videoId, required this.downloads});
 
@@ -1568,35 +1660,27 @@ class _DownloadBadge extends StatelessWidget {
   Widget build(BuildContext context) {
     final downloads = this.downloads;
     if (downloads == null || !downloads.enabled) return const SizedBox.shrink();
-    final scheme = Theme.of(context).colorScheme;
 
     return ListenableBuilder(
       listenable: downloads,
       builder: (context, _) {
+        // Only a download the user asked for is reported: the queue fills
+        // the cache by itself, and a ring for that would name work nobody
+        // started.
+        if (!downloads.isDownloading(videoId)) return const SizedBox.shrink();
         final progress = downloads.progressOf(videoId);
-        if (progress != null) {
-          final total = progress.total;
-
-          return Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 6),
-            child: SizedBox(
-              width: 16,
-              height: 16,
-              child: CircularProgressIndicator(
-                strokeWidth: 2,
-                value: total > 0 ? progress.received / total : null,
-              ),
-            ),
-          );
-        }
-        if (!downloads.isCached(videoId)) return const SizedBox.shrink();
+        final received = progress?.received ?? 0;
+        final total = progress?.total ?? 0;
 
         return Padding(
           padding: const EdgeInsets.symmetric(horizontal: 6),
-          child: Icon(
-            Icons.download_done_rounded,
-            size: 16,
-            color: scheme.onSurfaceVariant,
+          child: SizedBox(
+            width: 16,
+            height: 16,
+            child: CircularProgressIndicator(
+              strokeWidth: 2,
+              value: total > 0 ? received / total : null,
+            ),
           ),
         );
       },

@@ -169,4 +169,29 @@ void main() {
     expect(downloads, hasLength(_aheadCeilingRows));
     expect(downloads.last, 'v11');
   });
+
+  test(
+    'a song enqueued into the window downloads without a track change',
+    () async {
+      build();
+      ahead = _aheadRows;
+
+      controller.playTracks(queue(_shortQueueTracks));
+      await _until(() => downloads.isNotEmpty);
+      downloads.clear();
+
+      // Played next, and appended behind the last row: both land inside the
+      // window, and both are asked for now rather than when the next track
+      // opens.
+      controller.enqueueNext(_track('n1'));
+      controller.enqueueTracks([_track('n2')]);
+
+      await _until(
+        () => downloads.contains('n1') && downloads.contains('n2'),
+      );
+      expect(downloads, containsAll(['n1', 'n2']));
+      // The song playing is still the proxy's to capture.
+      expect(downloads, isNot(contains('v1')));
+    },
+  );
 }

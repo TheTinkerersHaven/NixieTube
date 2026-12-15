@@ -10,6 +10,7 @@ import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/album_panel_desktop.dart';
 import 'package:nixietube/ui/widgets/album_panel_mobile.dart';
+import 'package:nixietube/ui/widgets/app_message.dart';
 import 'package:nixietube/ui/widgets/artwork_image.dart';
 import 'package:provider/provider.dart';
 
@@ -282,14 +283,11 @@ void reportEnqueue(
   ({int added, bool started}) result,
 ) {
   if (result.started || result.added == 0) return;
-  ScaffoldMessenger.of(context).showSnackBar(
-    SnackBar(
-      content: Text(
-        result.added == 1
-            ? 'Added 1 song to the queue'
-            : 'Added ${result.added} songs to the queue',
-      ),
-    ),
+  reportAppMessage(
+    context,
+    result.added == 1
+        ? 'Added 1 song to the queue'
+        : 'Added ${result.added} songs to the queue',
   );
 }
 

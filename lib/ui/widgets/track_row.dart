@@ -9,11 +9,13 @@ import 'package:flutter/services.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/models/models.dart';
-import 'package:nixietube/core/player/downloads.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/format.dart';
 import 'package:nixietube/ui/theme.dart';
+import 'package:nixietube/ui/widgets/app_message.dart';
 import 'package:nixietube/ui/widgets/artwork_image.dart';
+import 'package:nixietube/ui/widgets/downloaded_mark.dart';
+import 'package:nixietube/ui/widgets/share_action.dart';
 import 'package:nixietube/ui/widgets/song_info.dart';
 import 'package:nixietube/ui/widgets/track_menu_scope.dart';
 import 'package:provider/provider.dart';
@@ -29,6 +31,9 @@ enum TrackRowAction {
 
   /// Copies the track's youtu.be link to the clipboard.
   copyLink,
+
+  /// Hands the track's link to the system share panel.
+  share,
 
   /// Takes the track out of the playlist the row is shown in, through the
   /// host's callback.
@@ -248,12 +253,21 @@ class _TrackRowState extends State<TrackRow> with TrackMenuHost<TrackRow> {
             ),
         ],
       ),
-      title: Text(
-        track.title,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: Theme.of(context).textTheme.titleMedium
-            ?.copyWith(color: playing ? scheme.primary : scheme.onSurface),
+      title: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Flexible(
+            child: Text(
+              track.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                color: playing ? scheme.primary : scheme.onSurface,
+              ),
+            ),
+          ),
+          DownloadedMark(videoId: track.videoId),
+        ],
       ),
       subtitle: subtitle.isEmpty && !track.explicit
           ? null
@@ -560,7 +574,14 @@ List<Widget> trackMenuItems(
         leadingIcon: const Icon(Icons.playlist_add_rounded),
         child: const Text('Add to playlist'),
       ),
-    ...downloadMenuItems(state.downloads, track),
+    ...downloadMenuItems(state, track),
+    if (shareEntryAvailable())
+      M3EMenuItemButton(
+        onPressed: () =>
+            runTrackAction(context, state, TrackRowAction.share, track),
+        leadingIcon: const Icon(Icons.share_rounded),
+        child: const Text('Share'),
+      ),
     M3EMenuItemButton(
       onPressed: () =>
           runTrackAction(context, state, TrackRowAction.copyLink, track),
@@ -588,39 +609,54 @@ List<Widget> trackMenuItems(
   ];
 }
 
-/// The download entries a track menu carries: none at all while the audio
-/// cache is off, and otherwise one line saying where the track stands.
+/// Where [track] stands as a download, as a track menu shows it: the label,
+/// the icon, and what pressing it does — null while a download is in flight,
+/// because that entry reports rather than restarts it.
 ///
-/// A download already in flight is reported rather than restarted — the
-/// queue row's badge shows how far it has got, and an entry that only said
-/// "downloading" would read as a button that does nothing.
-List<Widget> downloadMenuItems(Downloads? downloads, Track track) {
-  if (downloads == null || !downloads.enabled) return const [];
+/// Null as a whole while the audio cache is off, so no menu offers a
+/// download nobody can make. Every menu that lists a track shares this, so
+/// the row, the card and the Now Playing ⋮ all say the same thing, and a
+/// download asked for here takes the song's lyrics with it.
+({String label, IconData icon, VoidCallback? onTap})? downloadEntry(
+  AppState state,
+  Track track,
+) {
+  final downloads = state.downloads;
+  if (downloads == null || !downloads.enabled) return null;
   final videoId = track.videoId;
-  if (downloads.isCached(videoId)) {
-    return [
-      M3EMenuItemButton(
-        onPressed: () => downloads.remove(videoId),
-        leadingIcon: const Icon(Icons.download_done_rounded),
-        child: const Text('Remove download'),
-      ),
-    ];
+  if (downloads.isDownloaded(videoId)) {
+    return (
+      label: 'Remove download',
+      icon: Icons.download_done_rounded,
+      onTap: () => downloads.remove(videoId),
+    );
   }
   if (downloads.isDownloading(videoId)) {
-    return [
-      const M3EMenuItemButton(
-        onPressed: null,
-        leadingIcon: Icon(Icons.downloading_rounded),
-        child: Text('Downloading…'),
-      ),
-    ];
+    return (
+      label: 'Downloading…',
+      icon: Icons.downloading_rounded,
+      onTap: null,
+    );
   }
+
+  return (
+    label: 'Download',
+    icon: Icons.download_rounded,
+    onTap: () => unawaited(state.downloadTrack(track)),
+  );
+}
+
+/// The download entries a track menu carries: none at all while the audio
+/// cache is off, and otherwise one line saying where the track stands.
+List<Widget> downloadMenuItems(AppState state, Track track) {
+  final entry = downloadEntry(state, track);
+  if (entry == null) return const [];
 
   return [
     M3EMenuItemButton(
-      onPressed: () => unawaited(downloads.download(videoId)),
-      leadingIcon: const Icon(Icons.download_rounded),
-      child: const Text('Download'),
+      onPressed: entry.onTap,
+      leadingIcon: Icon(entry.icon),
+      child: Text(entry.label),
     ),
   ];
 }
@@ -641,8 +677,7 @@ void runTrackAction(
       } else {
         state.player.enqueueNext(track);
         if (context.mounted) {
-          ScaffoldMessenger.of(context)
-              .showSnackBar(const SnackBar(content: Text('Queued next')));
+          reportAppMessage(context, 'Queued next');
         }
       }
     case TrackRowAction.addToPlaylist:
@@ -654,10 +689,12 @@ void runTrackAction(
         ),
       );
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Link copied to clipboard.')),
-        );
+        reportAppMessage(context, 'Link copied to clipboard.');
       }
+    case TrackRowAction.share:
+      unawaited(
+        shareOrCopy(context, shareTextForTrack(track), subject: track.title),
+      );
     case TrackRowAction.songInfo:
       if (!context.mounted) return;
       final theme = Theme.of(context);

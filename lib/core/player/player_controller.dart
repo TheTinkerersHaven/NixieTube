@@ -36,6 +36,12 @@ const _decibelDivisor = 20;
 /// limits those, so the correction stops here.
 const _maxNormalizationGainDb = 12.0;
 
+/// The furthest [PlayerController.engineVolume] can go: a full slider under
+/// the loudest correction the normaliser allows, `100 × 10^(12/20)` ≈ 398.
+/// The engine bounds it again to what the host's player takes
+/// (`engineVolumeCeiling`), so this is only the request's own ceiling.
+const _maxEngineVolume = 399;
+
 /// Shift that puts the clamp ceiling out of reach: 2^62 ms is longer than
 /// any track, so only a real catalog duration can win the clamp.
 const _unboundedCeilingShift = 62;
@@ -555,14 +561,18 @@ class PlayerController implements PlayerEngineListener {
   ///
   /// The correction runs both ways, so a quietly mastered track comes up as
   /// well as a loud one going down, and it is capped at
-  /// [_maxNormalizationGainDb] in either direction. Whatever the correction,
-  /// the engine never sees past full scale: the result stays inside 0–100.
+  /// [_maxNormalizationGainDb] in either direction. A boost needs room the
+  /// slider may not leave: [engineVolume] therefore passes full scale when
+  /// the correction asks for it, and the engine bounds the result by what the
+  /// host's player can actually do (`engineVolumeCeiling`) — mpv, behind the
+  /// desktop backend, reaches about +6.8 dB, while a phone's linear player
+  /// stops at unity, where the boost has nowhere to go.
   int get engineVolume {
     var gain = _amplitudeForGain(-(_attenuationDb?.call() ?? 0));
     final correction = normalizationGainDb;
     if (correction != null) gain *= _amplitudeForGain(correction);
 
-    return (_state.volume * gain).round().clamp(0, 100);
+    return (_state.volume * gain).round().clamp(0, _maxEngineVolume);
   }
 
   /// The correction loudness normalisation applies to the playing track, in
@@ -1451,6 +1461,11 @@ class PlayerController implements PlayerEngineListener {
 
   /// Re-resolves the expected next track for the current queue position
   /// and brings the entry queued in the player in line with it.
+  ///
+  /// The rows ahead are re-offered to the download cache here too, because
+  /// this is what every queue edit calls: a song enqueued into the
+  /// download-ahead window is fetched now rather than being missed until
+  /// the next track opens.
   void refreshPrefetch() {
     final s = _state;
     if (s.current == null || s.stopped) {
@@ -1467,6 +1482,7 @@ class PlayerController implements PlayerEngineListener {
     }
     _schedulePrefetch();
     _syncWindow();
+    _cacheUpcoming();
   }
 
   void _update(PlayerState value) {
@@ -2219,7 +2235,6 @@ class PlayerController implements PlayerEngineListener {
       return;
     }
     refreshPrefetch();
-    _cacheUpcoming();
   }
 
   /// Downloads the next few queue rows so a weak or dead connection only
@@ -2227,7 +2242,9 @@ class PlayerController implements PlayerEngineListener {
   ///
   /// The current track is not downloaded: the stream proxy captures it as
   /// it plays, which stores the same file without a second copy of the
-  /// audio coming down the link.
+  /// audio coming down the link. Called when a track opens and from
+  /// [refreshPrefetch], so a row enqueued into the window is fetched then
+  /// and there rather than on the next change of track.
   void _cacheUpcoming() {
     final download = _downloadTrack;
     if (download == null) return;

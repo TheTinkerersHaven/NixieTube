@@ -162,6 +162,24 @@ bool supportsBackgroundAudio(AppPlatform platform) => switch (platform) {
   _ => false,
 };
 
+/// Whether the host has a system share panel the app can hand a link to.
+///
+/// Android's chooser is the one this build wires up (the channel lives in
+/// `MainActivity`); elsewhere the menus keep Copy link instead of offering a
+/// panel that would only be a stub.
+bool supportsShareSheet(AppPlatform platform) =>
+    platform == AppPlatform.android;
+
+/// Whether app-level messages go to the system's own toast on this host.
+///
+/// Android's bottom edge belongs to the navigation bar, the transport and the
+/// system gesture pill, so news rides the system toast instead of a snackbar
+/// there. A toast cannot carry a button, so a message with an action keeps
+/// the bar (see `showAppMessage`). Small confirmations ("Link copied") keep
+/// their snackbar everywhere: stopping the user for those is worse than the
+/// bar.
+bool messagesAsToasts(AppPlatform platform) => platform == AppPlatform.android;
+
 /// Whether the audio backend applies the volume it is handed on a cubic
 /// curve instead of a linear gain.
 ///
@@ -175,3 +193,19 @@ bool engineVolumeIsCubic(AppPlatform platform) => switch (platform) {
   AppPlatform.linux || AppPlatform.windows => true,
   _ => false,
 };
+
+/// The most a host's player can be asked for, as a percentage of full-scale
+/// amplitude.
+///
+/// A boost below unity always has room; lifting a quietly mastered track
+/// needs somewhere above it. mpv takes its `volume` property up to
+/// `volume-max`, 130 by default, and that property is the cube of the
+/// amplitude — so the desktop can reach `1.3³`, about 219 % of full scale, or
+/// +6.8 dB. A phone's linear player stops at unity, and there the boost has
+/// nowhere to go.
+int engineVolumeCeiling(AppPlatform platform) =>
+    engineVolumeIsCubic(platform) ? _mpvAmplitudeCeilingPercent : 100;
+
+/// mpv's default `volume-max` of 130, as an amplitude percentage:
+/// `(130/100)³` = 2.197, floored so the request never rounds past the clamp.
+const int _mpvAmplitudeCeilingPercent = 219;

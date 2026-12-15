@@ -42,6 +42,7 @@ import 'package:nixietube/ui/app.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/js_solver_host.dart';
+import 'package:nixietube/ui/widgets/player_dock.dart';
 import 'package:nixietube/ui/widgets/track_menu_scope.dart';
 import 'package:provider/provider.dart';
 import 'package:skeletonizer/skeletonizer.dart';
@@ -670,6 +671,15 @@ class _ThemedMaterialAppState extends State<_ThemedMaterialApp> {
           surfaceOverride: themeSurface,
         ),
       ),
+      // Suspended clear of the player bar on a wide window; on a phone the
+      // bar sits at the bottom of the screen instead, just clear of the edge,
+      // because the navigation bar and the transport are the system's and
+      // the player's to own there (and Android takes its news as a toast).
+      snackBarBottomInset: isCompactLayout(context)
+          ? snackBarEdge
+          : playerBarHeight +
+                MediaQuery.viewPaddingOf(context).bottom +
+                snackBarEdge,
     );
     Widget buildHome() => _SkeletonConfig(
       reducedMotion: reducedMotion,

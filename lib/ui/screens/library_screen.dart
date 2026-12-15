@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/theme.dart';
+import 'package:nixietube/ui/widgets/app_message.dart';
 import 'package:nixietube/ui/widgets/artwork_image.dart';
 import 'package:nixietube/ui/widgets/cards.dart';
 import 'package:nixietube/ui/widgets/detail_header.dart';
@@ -31,14 +32,11 @@ class LibraryScreen extends StatelessWidget {
     if (name == null || name.isEmpty) return;
     final id = await state.createPlaylist(name);
     if (!context.mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          id != null
-              ? 'Playlist “$name” created.'
-              : 'Could not create the playlist.',
-        ),
-      ),
+    reportAppMessage(
+      context,
+      id != null
+          ? 'Playlist “$name” created.'
+          : 'Could not create the playlist.',
     );
   }
 

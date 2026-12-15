@@ -14,6 +14,8 @@ import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/album_info.dart';
 import 'package:nixietube/ui/widgets/album_panel.dart' show reportEnqueue;
+import 'package:nixietube/ui/widgets/app_message.dart';
+import 'package:nixietube/ui/widgets/share_action.dart';
 import 'package:nixietube/ui/widgets/track_menu_scope.dart';
 import 'package:provider/provider.dart';
 
@@ -53,13 +55,23 @@ List<Widget> browseMenuItems(BuildContext context, BrowseItem item) {
         unawaited(
           Clipboard.setData(ClipboardData(text: state.browsableLink(item))),
         );
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Link copied to clipboard.')),
-        );
+        reportAppMessage(context, 'Link copied to clipboard.');
       },
       leadingIcon: const Icon(Icons.link_rounded),
       child: const Text('Copy link'),
     ),
+    if (shareEntryAvailable())
+      M3EMenuItemButton(
+        onPressed: () => unawaited(
+          shareOrCopy(
+            context,
+            shareTextFor(item.title, state.browsableLink(item)),
+            subject: item.title,
+          ),
+        ),
+        leadingIcon: const Icon(Icons.share_rounded),
+        child: const Text('Share'),
+      ),
     if (albumInfoAvailable)
       M3EMenuItemButton(
         onPressed: () => unawaited(_showAlbumInfo(context, item)),
@@ -75,14 +87,12 @@ bool _isAlbumId(String id) => id.startsWith('MPRE');
 
 Future<void> _showAlbumInfo(BuildContext context, BrowseItem item) async {
   final state = context.read<AppState>();
-  final messenger = ScaffoldMessenger.of(context);
   final detail = await state.albumDetailFor(item);
   if (!context.mounted) return;
   if (detail == null) {
-    messenger.showSnackBar(
-      const SnackBar(
-        content: Text("Couldn't load this album — check your connection."),
-      ),
+    reportAppMessage(
+      context,
+      "Couldn't load this album — check your connection.",
     );
 
     return;
@@ -113,10 +123,9 @@ Future<void> _playAlbumOrPlaylist(
 ) async {
   final ok = await state.playBrowsable(item);
   if (!ok && context.mounted) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text("Couldn't load this list — check your connection."),
-      ),
+    reportAppMessage(
+      context,
+      "Couldn't load this list — check your connection.",
     );
   }
 }
@@ -128,13 +137,12 @@ Future<void> _enqueueAlbumOrPlaylist(
   BrowseItem item,
 ) async {
   final state = context.read<AppState>();
-  final messenger = ScaffoldMessenger.of(context);
   final result = await state.enqueueBrowsable(item);
   if (result == null) {
-    messenger.showSnackBar(
-      const SnackBar(
-        content: Text("Couldn't load this list — check your connection."),
-      ),
+    if (!context.mounted) return;
+    reportAppMessage(
+      context,
+      "Couldn't load this list — check your connection.",
     );
 
     return;
@@ -150,10 +158,9 @@ Future<void> _shuffleAlbumOrPlaylist(
 ) async {
   final ok = await state.playBrowsableShuffled(item);
   if (!ok && context.mounted) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text("Couldn't load this list — check your connection."),
-      ),
+    reportAppMessage(
+      context,
+      "Couldn't load this list — check your connection.",
     );
   }
 }

@@ -62,7 +62,12 @@ abstract interface class PlayerEngine {
   /// Seeks to an absolute position.
   Future<void> seekTo(int ms);
 
-  /// Sets the output volume, 0..100.
+  /// Sets the output volume as a percentage of full-scale amplitude.
+  ///
+  /// 100 is unity; anything above it is loudness normalisation lifting a
+  /// quiet master, and only a host whose player amplifies takes it — see
+  /// `engineVolumeCeiling`. The engine clamps to that, so a linear phone
+  /// player still lands at full scale.
   Future<void> setVolume(int volume);
 
   /// Current position in milliseconds, 0 when nothing is loaded.

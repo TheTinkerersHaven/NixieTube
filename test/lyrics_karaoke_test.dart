@@ -493,6 +493,81 @@ void main() {
     await _settle(tester);
   });
 
+  testWidgets('a duet gives the left to the voice that sings the most', (
+    tester,
+  ) async {
+    final state = await bootAppState(tube: FakeTube());
+    final ctrl = ScrollController();
+    addTearDown(ctrl.dispose);
+    // The guest opens the song and takes one more line; the lead sings the
+    // rest of it. Sides and hues follow the weight of a part, not whoever
+    // happened to sing first: a guest's three lines must not own the left
+    // column while the lead sings the whole song on the right.
+    const lyrics = [
+      LyricLine(timeMs: 0, text: 'guest one', singerName: 'Ash'),
+      LyricLine(timeMs: 1000, text: 'lead one', singerName: 'Robin'),
+      LyricLine(timeMs: 2000, text: 'lead two', singerName: 'Robin'),
+      LyricLine(timeMs: 3000, text: 'lead three', singerName: 'Robin'),
+      LyricLine(timeMs: 4000, text: 'guest two', singerName: 'Ash'),
+      LyricLine(timeMs: 5000, text: 'lead four', singerName: 'Robin'),
+    ];
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: state,
+        child: MaterialApp(
+          home: Scaffold(
+            body: LyricsList(
+              ctrl: ctrl,
+              lyrics: lyrics,
+              positionMs: 0,
+              state: state,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    TextAlign? alignOf(String text) => tester
+        .widgetList<AnimatedDefaultTextStyle>(
+          find.ancestor(
+            of: find.text(text).first,
+            matching: find.byType(AnimatedDefaultTextStyle),
+          ),
+        )
+        .first
+        .textAlign;
+    Color? rowColor(String text) => tester
+        .widget<AnimatedDefaultTextStyle>(
+          find
+              .ancestor(
+                of: find.text(text),
+                matching: find.byType(AnimatedDefaultTextStyle),
+              )
+              .first,
+        )
+        .style
+        .color;
+    final scheme = Theme.of(tester.element(find.byType(LyricsList)))
+        .colorScheme;
+    // The lead, four lines to the guest's two, holds the left and the lead
+    // accent; the guest sings from the right in the second hue.
+    expect(alignOf('lead one'), TextAlign.start);
+    expect(alignOf('guest one'), TextAlign.end);
+    expect(alignOf('guest two'), TextAlign.end);
+    expect(
+      rowColor('lead three'),
+      scheme.primary.withValues(alpha: _restingAlpha),
+    );
+    expect(
+      rowColor('guest two'),
+      scheme.secondary.withValues(alpha: _restingAlpha),
+    );
+
+    state.player.dispose();
+    await _settle(tester);
+  });
+
   testWidgets('a duet alternates sides on a phone too', (tester) async {
     tester.view.physicalSize = const Size(400, 800);
     tester.view.devicePixelRatio = 1.0;

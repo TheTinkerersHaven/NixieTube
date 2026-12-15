@@ -13,6 +13,7 @@ import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/core/player/player_controller.dart';
 import 'package:nixietube/core/player/player_engine.dart';
 import 'package:nixietube/core/player/player_state.dart';
+import 'package:nixietube/sys/platform_features.dart';
 
 // Fixture numbers, named: each test reads as intent rather than raw
 // milliseconds and decibels.
@@ -137,9 +138,13 @@ const _cappedGainDb = 12.0;
 /// Slack for comparing the decibel corrections, which go through a `pow`.
 const _exactTolerance = 1e-9;
 
-/// The volume a 6 dB boost from [_defaultVolume] reaches before the
-/// engine's own ceiling truncates it.
-const _boostedVolume = 100;
+/// The volume a 6 dB boost from [_defaultVolume] reaches: 80 × 10^(6/20) =
+/// 159.6, past full scale and taken up by the engine where the host allows.
+const _boostedVolume = 160;
+
+/// What a full slider under the whole 12 dB correction asks for:
+/// 100 × 10^(12/20) = 398, which the engine then bounds to the host.
+const _cappedBoostVolume = 398;
 
 /// The unattenuated volume the slider sits at.
 const _defaultVolume = 80;
@@ -1817,6 +1822,25 @@ void main() {
         quiet.normalizationGainDb,
         closeTo(_cappedGainDb, _exactTolerance),
       );
+    });
+
+    test('a boost passes full scale, and the host bounds how far', () async {
+      final engine = FakeEngine();
+      final c = gainController(
+        engine,
+        normalize: () => true,
+        loudnessDb: _veryQuietLoudnessDb,
+      );
+      c.setVolume(100);
+      c.playTracks([_track('v1')]);
+      await _settle();
+
+      // The controller asks for the whole correction; clipping it to the
+      // fader is what left quiet tracks quiet at the top of the slider.
+      expect(engine.volume, _cappedBoostVolume);
+      // The desktop player amplifies; a phone player lands at full scale.
+      expect(engineVolumeCeiling(AppPlatform.linux), greaterThan(100));
+      expect(engineVolumeCeiling(AppPlatform.android), 100);
     });
 
     test('nothing is corrected unless normalisation is on', () async {

@@ -22,6 +22,23 @@ const _black = 0xff000000;
 /// The seed colour `SysConfig` defaults to.
 const _defaultSeed = 0xffff0000;
 
+/// A translucent code: the parser keeps the alpha an eight-digit entry
+/// carries.
+const _translucentBlue = 0x802196f3;
+
+/// The built-in scheme's page and body ink, as `_defaultScheme` paints them.
+const _builtInSurface = Color(0xff131314);
+const _builtInOnSurface = Color(0xfff5f0ee);
+
+/// What readable body text has to clear (WCAG AA), the luminance above
+/// which a colour stops reading as a dark page, and the ends of the
+/// contrast scale with the tolerance the formula is compared at.
+const _bodyTextContrast = 4.5;
+const _darkPageLuminance = 0.05;
+const _contrastFloor = 1.0;
+const _contrastCeiling = 21.0;
+const _contrastTolerance = 0.01;
+
 void main() {
   group('resolveColorScheme', () {
     test('defaults resolve to null (built-in scheme kept)', () {
@@ -239,6 +256,75 @@ void main() {
       config.set('theme.primary', 'xyz');
       expect(config.themeSeedColor, _defaultSeed);
       expect(config.themePrimaryOverride, isNull);
+    });
+  });
+
+  group('surface presets', () {
+    test('are dark neutrals, never one of the accents', () {
+      expect(themeSurfacePresets, isNotEmpty);
+      for (final preset in themeSurfacePresets) {
+        // Dark enough to read as a page, and never a colour the accent
+        // strip offers as a control.
+        expect(
+          Color(preset.argb).computeLuminance(),
+          lessThan(_darkPageLuminance),
+          reason: preset.name,
+        );
+        expect(themeColorPresets, isNot(contains(preset.argb)));
+      }
+    });
+
+    test('carry body text past AA on every one', () {
+      for (final preset in themeSurfacePresets) {
+        expect(
+          contrastRatio(Color(preset.argb), _builtInOnSurface),
+          greaterThan(_bodyTextContrast),
+          reason: preset.name,
+        );
+      }
+    });
+  });
+
+  group('contrastRatio', () {
+    test(
+      'runs from 1 for a colour against itself to 21 for black on white',
+      () {
+        expect(
+          contrastRatio(_builtInSurface, _builtInSurface),
+          closeTo(_contrastFloor, _contrastTolerance),
+        );
+        expect(
+          contrastRatio(const Color(0xff000000), const Color(0xffffffff)),
+          closeTo(_contrastCeiling, _contrastTolerance),
+        );
+      },
+    );
+
+    test('the built-in page reads its body text well past AA', () {
+      expect(
+        contrastRatio(_builtInSurface, _builtInOnSurface),
+        greaterThan(_bodyTextContrast),
+      );
+    });
+  });
+
+  group('hex codes', () {
+    test('parse with or without the hash, at six or eight digits', () {
+      expect(parseHexColor('#2196F3'), _blue);
+      expect(parseHexColor('2196f3'), _blue);
+      expect(parseHexColor('#802196F3'), _translucentBlue);
+    });
+
+    test('anything else is not a colour', () {
+      expect(parseHexColor('#12345'), isNull);
+      expect(parseHexColor('#1234567'), isNull);
+      expect(parseHexColor('#zzzzzz'), isNull);
+      expect(parseHexColor(''), isNull);
+    });
+
+    test('format prints six uppercase digits and drops the alpha', () {
+      expect(formatHexColor(_blue), '#2196F3');
+      expect(formatHexColor(0x00000001), '#000001');
     });
   });
 }

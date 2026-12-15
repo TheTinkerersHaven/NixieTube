@@ -281,7 +281,11 @@ class JustAudioPlayerEngine implements PlayerEngine {
   @override
   Future<void> setVolume(int volume) async {
     if (_released) return;
-    final fraction = volume.clamp(0, 100) / 100.0;
+    // The host's own ceiling, not the fader's: loudness normalisation lifts a
+    // quiet master above full scale where the player allows it (mpv, on the
+    // desktop, takes about +6.8 dB), and a linear phone player takes none.
+    final ceiling = engineVolumeCeiling(currentPlatform());
+    final fraction = volume.clamp(0, ceiling) / 100.0;
     try {
       await _player.setVolume(
         engineVolumeFraction(

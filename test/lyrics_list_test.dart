@@ -14,8 +14,11 @@ import 'package:nixietube/core/player/player_controller.dart';
 import 'package:nixietube/core/player/player_engine.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/lyrics_list.dart';
 import 'package:provider/provider.dart';
+
+import 'fakes.dart';
 
 /// Positions the highlight is driven to: inside the first line, and a
 /// second into the second.
@@ -33,6 +36,28 @@ const _deeperLine = 25;
 
 /// Pumps after an advance, so the follow-scroll can settle.
 const _settlePumps = 5;
+
+/// Pumps the row style animation gets to settle a line change.
+const Duration _swellSettle = Duration(milliseconds: 400);
+
+/// The position where the duet fixture's two spans overlap, and the one
+/// after the answer has ended.
+const int _overlapMs = 3000;
+const int _afterAnswerMs = 9000;
+
+/// The colour the row showing [text] is painted in: the sung accent on a
+/// line that is being sung, the muted ink on one that is not.
+Color? _rowColor(WidgetTester tester, String text) => tester
+    .widget<AnimatedDefaultTextStyle>(
+      find
+          .ancestor(
+            of: find.text(text),
+            matching: find.byType(AnimatedDefaultTextStyle),
+          )
+          .first,
+    )
+    .style
+    .color;
 
 /// What the arrival fade is still under on its first frame.
 const double _fadeInStartOpacity = 0.2;
@@ -549,6 +574,94 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     expect(rowHeight(long), closeTo(idleRow, _rowHeightTolerancePx));
     expect(textSize(long), idleText);
+
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('overlapping voices are sung together', (tester) async {
+    final state = await bootAppState(
+      tube: InnerTube(),
+      lyricFetchers: const {},
+    );
+    const lines = [
+      LyricLine(timeMs: 0, text: 'lead', endMs: 10000),
+      LyricLine(timeMs: 2000, text: 'answer', endMs: 8000),
+      LyricLine(timeMs: 12000, text: 'after', endMs: 14000),
+    ];
+    final ctrl = ScrollController();
+    addTearDown(ctrl.dispose);
+    Widget buildAt(int positionMs) => ChangeNotifierProvider.value(
+      value: state,
+      child: MaterialApp(
+        theme: buildTheme(),
+        home: Scaffold(
+          body: LyricsList(
+            ctrl: ctrl,
+            lyrics: lines,
+            positionMs: positionMs,
+            state: state,
+          ),
+        ),
+      ),
+    );
+    Color? colorOf(String text) => _rowColor(tester, text);
+
+    // Both spans cover 3 s: the lead and the answer are sung at once, and
+    // the line that has not started yet is muted.
+    await tester.pumpWidget(buildAt(_overlapMs));
+    expect(colorOf('lead'), isNot(colorOf('after')));
+    expect(colorOf('answer'), isNot(colorOf('after')));
+
+    // The answer ends at 8 s: only the lead is left holding the line.
+    await tester.pumpWidget(buildAt(_afterAnswerMs));
+    await tester.pump(_swellSettle);
+    expect(colorOf('answer'), colorOf('after'));
+    expect(colorOf('lead'), isNot(colorOf('after')));
+
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('more overlaps than voices keep the newest three', (
+    tester,
+  ) async {
+    final state = await bootAppState(
+      tube: InnerTube(),
+      lyricFetchers: const {},
+    );
+    // Five ends that all run to the same minute: a provider whose ends are
+    // too generous, not five singers.
+    const lines = [
+      LyricLine(timeMs: 0, text: 'one', endMs: 60000),
+      LyricLine(timeMs: 1000, text: 'two', endMs: 60000),
+      LyricLine(timeMs: 2000, text: 'three', endMs: 60000),
+      LyricLine(timeMs: 3000, text: 'four', endMs: 60000),
+      LyricLine(timeMs: 4000, text: 'five', endMs: 60000),
+    ];
+    final ctrl = ScrollController();
+    addTearDown(ctrl.dispose);
+    await tester.pumpWidget(
+      ChangeNotifierProvider.value(
+        value: state,
+        child: MaterialApp(
+          theme: buildTheme(),
+          home: Scaffold(
+            body: LyricsList(
+              ctrl: ctrl,
+              lyrics: lines,
+              positionMs: 5000,
+              state: state,
+            ),
+          ),
+        ),
+      ),
+    );
+    Color? colorOf(String text) => _rowColor(tester, text);
+
+    final idle = colorOf('one');
+    expect(colorOf('two'), idle);
+    expect(colorOf('three'), isNot(idle));
+    expect(colorOf('four'), isNot(idle));
+    expect(colorOf('five'), isNot(idle));
 
     await tester.pump(const Duration(seconds: 1));
   });

@@ -1,7 +1,9 @@
 package dev.t2h.nixietube
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.widget.Toast
 import android.content.ComponentName
 import android.os.Build
 import android.os.PowerManager
@@ -105,6 +107,54 @@ class MainActivity : AudioServiceActivity() {
                     } else {
                         applyLauncherIcon(alias)
                         result.success(alias)
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
+        // Share panel: the menus hand a track's or a record's link to the
+        // system chooser, which is the only way a link reaches another app
+        // without the clipboard (see lib/sys/share.dart).
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "nixietube/share",
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "share" -> {
+                    val text = call.argument<String>("text")
+                    if (text == null) {
+                        result.error("no_text", "nothing to share", null)
+                    } else {
+                        val subject = call.argument<String>("subject")
+                        val send = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, text)
+                            if (subject != null) putExtra(Intent.EXTRA_SUBJECT, subject)
+                        }
+                        startActivity(
+                            Intent.createChooser(send, subject ?: "Share"),
+                        )
+                        result.success(true)
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
+        // System toast: app news on Android is drawn by the system over
+        // whatever is on screen, clear of the navigation bar and the
+        // transport (see lib/sys/toast.dart).
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "nixietube/toast",
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "show" -> {
+                    val text = call.argument<String>("text")
+                    if (text == null) {
+                        result.error("no_text", "nothing to toast", null)
+                    } else {
+                        Toast.makeText(this, text, Toast.LENGTH_LONG).show()
+                        result.success(true)
                     }
                 }
                 else -> result.notImplemented()

@@ -60,6 +60,9 @@ const _amplitudeTolerance = 1e-9;
 /// The measures taken off the command line, in decibels below full scale.
 const _measuredStepsDb = [-2.7, -5.8, -13.3, -24.1, -31.3];
 
+/// The amplitude mpv's own `volume-max` of 130 reaches: `1.3³`.
+const _mpvCeilingAmplitude = 2.19;
+
 void main() {
   test('a linear backend takes the fraction untouched', () {
     expect(engineVolumeFraction(_halfAmplitude, cubic: false), _halfAmplitude);
@@ -76,6 +79,9 @@ void main() {
 
   test('the curve delivers the amplitude that was asked for', () {
     for (final amplitude in <double>[
+      // A quiet master lifted past unity, up to mpv's own headroom.
+      _mpvCeilingAmplitude,
+      1.5,
       1,
       0.9,
       0.8,

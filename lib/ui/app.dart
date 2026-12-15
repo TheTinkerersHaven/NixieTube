@@ -13,7 +13,10 @@ import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/navigation.dart';
 import 'package:nixietube/ui/screens/now_playing_screen.dart';
 import 'package:nixietube/ui/screens/onboarding_screen.dart';
+import 'package:nixietube/ui/state/app_messages.dart';
 import 'package:nixietube/ui/theme.dart';
+import 'package:nixietube/ui/widgets/app_message.dart' show reportAppMessage;
+import 'package:nixietube/ui/widgets/app_message_host.dart';
 import 'package:nixietube/ui/widgets/player_bar.dart';
 import 'package:nixietube/ui/widgets/playlist_dialog.dart';
 import 'package:provider/provider.dart';
@@ -33,6 +36,10 @@ class _AppShellState extends State<AppShell> {
   /// each page in it is a real route, so the platform's predictive-back
   /// gesture can drive a pop itself.
   final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
+
+  /// The message bar's state, provided to the whole shell so any page can
+  /// report news and the host can spring it in.
+  final AppMessages _messages = AppMessages();
 
   /// What a back press does, in the order the user sees it: close what
   /// covers the page, then step back a page, then leave the app.
@@ -91,55 +98,67 @@ class _AppShellState extends State<AppShell> {
         _NowPlayingOverlay(),
         const _DialogWatcher(),
         const _ErrorWatcher(),
+        // The message bar rises from behind the player bar on a wide window,
+        // so it is mounted before the bar that paints over its first pixels.
+        const AppMessageHost(),
         // Pinned to the bottom edge, above everything else.
         if (!compact)
           const Positioned(left: 0, right: 0, bottom: 0, child: PlayerBar()),
       ],
     );
 
-    return PopScope(
-      // The shell owns the platform's back press, because the screens
-      // below live in a nested navigator the system cannot address. It
-      // closes a covering overlay, steps the navigator back a page, and
-      // leaves the app only when both are exhausted. The *gesture*
-      // never reaches here: the Android predictive-back transition on
-      // the top page drives that pop, preview included.
-      canPop: false,
-      onPopInvokedWithResult: (didPop, _) {
-        if (didPop) return;
-        _handleBack();
-      },
-      child: Focus(
-        autofocus: true,
-        onKeyEvent: (node, event) {
-          if (event is KeyDownEvent &&
-              event.logicalKey == LogicalKeyboardKey.escape) {
-            final state = context.read<AppState>();
-            if (state.lyricsFull) {
-              state.collapseLyrics();
-
-              return KeyEventResult.handled;
-            }
-          }
-          if (event is KeyDownEvent &&
-              event.logicalKey == LogicalKeyboardKey.space) {
-            final focused = FocusManager.instance.primaryFocus;
-            final editing = focused != null && _isTextField(focused);
-            if (!editing) {
+    return ChangeNotifierProvider<AppMessages>.value(
+      value: _messages,
+      child: PopScope(
+        // The shell owns the platform's back press, because the screens
+        // below live in a nested navigator the system cannot address. It
+        // closes a covering overlay, steps the navigator back a page, and
+        // leaves the app only when both are exhausted. The *gesture*
+        // never reaches here: the Android predictive-back transition on
+        // the top page drives that pop, preview included.
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) {
+          if (didPop) return;
+          _handleBack();
+        },
+        child: Focus(
+          autofocus: true,
+          onKeyEvent: (node, event) {
+            if (event is KeyDownEvent &&
+                event.logicalKey == LogicalKeyboardKey.escape) {
               final state = context.read<AppState>();
-              if (state.playerState.current != null) {
-                state.player.togglePlayPause();
+              if (state.lyricsFull) {
+                state.collapseLyrics();
 
                 return KeyEventResult.handled;
               }
             }
-          }
+            if (event is KeyDownEvent &&
+                event.logicalKey == LogicalKeyboardKey.space) {
+              final focused = FocusManager.instance.primaryFocus;
+              final editing = focused != null && _isTextField(focused);
+              if (!editing) {
+                final state = context.read<AppState>();
+                if (state.playerState.current != null) {
+                  state.player.togglePlayPause();
 
-          return KeyEventResult.ignored;
-        },
-        child: window,
+                  return KeyEventResult.handled;
+                }
+              }
+            }
+
+            return KeyEventResult.ignored;
+          },
+          child: window,
+        ),
       ),
     );
+  }
+
+  @override
+  void dispose() {
+    _messages.dispose();
+    super.dispose();
   }
 }
 
@@ -633,18 +652,16 @@ class _ErrorWatcherState extends State<_ErrorWatcher> {
       // The engine reports MPV's benign file-cache notice as an error;
       // it resolves on its own and must not page the user.
       if (shown != null && !shown.contains('Failed to create file cache')) {
-        final messenger = ScaffoldMessenger.of(context);
         final action = context.read<AppState>().transientAction;
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted) return;
-          messenger.showSnackBar(
-            SnackBar(
-              behavior: SnackBarBehavior.floating,
-              content: Text(shown),
-              action: action == null
-                  ? null
-                  : SnackBarAction(label: 'Retry', onPressed: action),
-            ),
+          // An alert on a phone, the suspended bar elsewhere; either way the
+          // message does not wait on its own action button to leave.
+          reportAppMessage(
+            context,
+            shown,
+            actionLabel: action == null ? null : 'Retry',
+            onAction: action,
           );
         });
       }

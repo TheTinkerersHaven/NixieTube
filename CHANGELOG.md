@@ -4,6 +4,34 @@ All notable changes to NixieTube are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.5.3] — 2026-12-15
+
+### Added
+
+- **Downloads have a Settings section of their own.** Every song saved for offline listening is listed with its cover, credits and size, and can be downloaded again or deleted from there, with an in-flight download showing its progress in place.
+- **The app has an offline interface.** With no network — or from Settings → Downloads → Work offline — Home, Search and Library become the downloaded library: the songs, and the albums, playlists and artists they belong to, searchable and playable with nothing online and drawn with the same rows, rails, cards and library tabs as the online app. A home load that finds no connection turns it on by itself, and Go online re-reads the profile, the library and the feed, so an app started with no connection fills in the moment there is one.
+- **The Now Playing ⋮ menu downloads the song on screen.** It carries the same entry the track rows do — Download, Downloading…, or Remove download — so a song can be kept from the player itself, and a copy the queue cached by itself still offers Download.
+- **Menus can hand a link to another app.** On Android every track, album and playlist menu — the rows, the cards, the detail page and the Now Playing ⋮ — gains Share, which opens the system chooser with the title and its link; where there is no panel it copies the link instead. The Now Playing ⋮ entry that only ever copied is now named Copy link.
+- **A downloaded song keeps its lyrics.** Downloading a track also asks the lyrics providers for it and stores the best answer beside the audio, so the Lyrics tab works with no network; deleting the download takes the words with it.
+- **A downloaded song wears its tick in every list and rail.** The little download mark now follows a song's name in the track lists, the album and playlist grids and the song cards — outside the ellipsis, so a title that runs out against it never hides the fact that the song is kept. The mark appears and goes with the download itself.
+- **Android gets app news as a system toast.** Failures and notices the app announces — a page that would not load, a rating that could not be saved — ride Android's own toast instead of a bar at the bottom, where the navigation bar and the transport already are. A message that offers Retry keeps the bar, because a toast has no button.
+
+### Fixed
+
+- **A song enqueued ahead downloads with the queue.** Rows added within the download-ahead window — Play next, Add to queue — were only fetched when the next track opened, so a freshly queued song could be missing when the connection dropped; every queue edit re-offers the window now.
+- **The Download entry stays on songs the queue cached by itself.** The cache fills the rows ahead on its own, and that copy counted as a download, so the track menu offered Remove download where Download belonged. Only a download asked for counts as saved now, and asking to keep a track the cache already holds moves its file instead of fetching it again; Up next keeps its ring for a download in flight alone, since the tick now rides on the row's title.
+- **Quiet songs are lifted on the desktop.** Loudness normalisation could only ever take level away: a boost was clipped at the volume slider's full scale, so a quietly mastered track got a decibel or two at most, and turning the volume up brought the next loud song in as a jump. The desktop player now uses the headroom mpv gives it — about +6.8 dB above full scale — so quiet masters come up to the reference; a phone's player still stops at full scale.
+- **A message with an action leaves on its own again.** A failed load's Retry and a queue row's Undo pinned the message on screen until the button was pressed — Flutter keeps a snackbar that carries an action, by default, forever. They now go when their time is up, and every message has a close icon for leaving early.
+- **Singers who overlap are lit together again.** The lyrics list followed one line at a time, so a duet's second voice stayed dark while the first was singing. Every line whose own timing still covers the moment is lit now — up to the three newest at once, so a file with loose line ends cannot light half the page.
+- **A library read that failed no longer leaves the Discover rail shimmering.** The rail holds its slot open until recent activity and liked songs land, and a read that answered nothing returned before closing its half of that wait, so the skeleton could shimmer for the rest of the session. Both halves close now, and the rail either fills in or gives its space back.
+
+### Changed
+
+- **Messages spring in, and spring away.** The shell's message bar is its own surface rather than a snackbar: a spring carries it up from behind the player bar on a wide window and from under the screen on a phone, it rests clear of the transport, and the same spring pulls it back down when it leaves — on its timer, its action or its close button. The small confirmations that keep a snackbar ("Queued next", "Link copied") now float above the player bar on a wide window and at the bottom edge of a phone's screen, each with a close icon, instead of hugging the window's bottom corner under the transport.
+- **A long title in the desktop player scrolls under the pointer.** The identity line stays one line, as it must to keep the cover and the text a single unit, so a title wider than the cover was cut off at the edge; resting the mouse on it now slides it to its end at a reading pace and it glides back when the pointer leaves. The edge fade follows the travel and lifts from the side that has no more text, so the end of a long title is read whole; with reduced motion on, the line stays put.
+- **A duet's columns follow the weight of each part.** The left column went to whoever sang first, so a guest who opened a song with a line or two kept the lead's side and colour while the lead sang the rest of it from the right. The part with the most lines takes the left and the lead accent now, and two parts that sing as much as each other keep the order they first sing in.
+- **The Colour card is a preview, a seed and a folded list of overrides.** It opens with a live strip of the palette — the page, the play button, the progress bar, a chip and the contrast its text carries — then the System/Custom switch with the seed drawer under it, while the manual overrides stay folded behind a header that reports how many roles are pinned. Each role is one row that says what it paints and shows the colour in use; Surface now offers curated darks instead of the saturated accents, and a pick that leaves text or a control below the readable contrast is flagged while still applied as made.
+
 ## [0.5.2] — 2026-12-13
 
 ### Added

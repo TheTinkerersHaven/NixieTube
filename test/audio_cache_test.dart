@@ -4,6 +4,7 @@
 // real sockets and a temp directory, like the rest of the file-cache
 // tests.
 
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -708,6 +709,46 @@ void main() {
       expect(cache.usage().count, 0);
     });
 
+    test('a kept download is listed with its info and removed whole', () async {
+      final cacheDir = await Directory.systemTemp.createTemp('nt-cache-keep');
+      addTearDown(() => cacheDir.deleteSync(recursive: true));
+      final downloadsDir = await Directory.systemTemp.createTemp('nt-dl-keep');
+      addTearDown(() => downloadsDir.deleteSync(recursive: true));
+      final edge = _Edge(_payload(_bigBodyKiB * 1024));
+      await edge.start();
+      addTearDown(() => edge.server.close(force: true));
+      final cache = AudioCache(
+        resolveUrl: (id) async => edge.url(id),
+        dirPath: cacheDir.path,
+        downloadsDirPath: downloadsDir.path,
+      );
+      addTearDown(cache.close);
+
+      await cache.download(
+        'kept1',
+        keep: true,
+        info: const {'videoId': 'kept1', 'title': 'Kept Song'},
+      );
+
+      // Kept outside the cache, with what the manager needs to name it.
+      final file = File('${downloadsDir.path}/kept1.audio');
+      expect(file.existsSync(), isTrue);
+      expect(File('${cacheDir.path}/kept1.audio').existsSync(), isFalse);
+      final listed = cache.downloadedTracks();
+      expect(listed, hasLength(1));
+      expect(listed.single.videoId, 'kept1');
+      expect(listed.single.bytes, _bigBodyKiB * 1024);
+      expect(listed.single.track?['title'], 'Kept Song');
+
+      cache.removeDownload('kept1');
+      expect(file.existsSync(), isFalse);
+      expect(
+        File('${downloadsDir.path}/kept1.audio.json').existsSync(),
+        isFalse,
+      );
+      expect(cache.downloadedTracks(), isEmpty);
+    });
+
     test('a downloaded track plays from its own URL, off the edge', () async {
       final dir = await Directory.systemTemp.createTemp('nt-cache-url');
       addTearDown(() => dir.deleteSync(recursive: true));
@@ -760,5 +801,119 @@ void main() {
         expect(response.statusCode, HttpStatus.notFound);
       },
     );
+  });
+
+  group('AudioCache kept downloads', () {
+    test('a cache copy is on disk but not a download', () async {
+      final cacheDir = await Directory.systemTemp.createTemp('nt-cache-copy');
+      addTearDown(() => cacheDir.deleteSync(recursive: true));
+      final downloadsDir = await Directory.systemTemp.createTemp('nt-copy-dl');
+      addTearDown(() => downloadsDir.deleteSync(recursive: true));
+      final cache = AudioCache(
+        resolveUrl: (_) async => null,
+        dirPath: cacheDir.path,
+        downloadsDirPath: downloadsDir.path,
+      );
+      addTearDown(cache.close);
+      File(
+        '${cacheDir.path}/a1.audio',
+      ).writeAsBytesSync(_payload(_trimFileBytes));
+
+      // Available for playback, and not something the user asked for: the
+      // menu still offers Download on it.
+      expect(cache.isCached('a1'), isTrue);
+      expect(cache.isDownloaded('a1'), isFalse);
+    });
+
+    test(
+      'keeping a cached copy moves it instead of fetching it again',
+      () async {
+        final cacheDir = await Directory.systemTemp.createTemp('nt-cache-move');
+        addTearDown(() => cacheDir.deleteSync(recursive: true));
+        final downloadsDir = await Directory.systemTemp.createTemp(
+          'nt-move-dl',
+        );
+        addTearDown(() => downloadsDir.deleteSync(recursive: true));
+        var resolves = 0;
+        final cache = AudioCache(
+          resolveUrl: (_) async {
+            resolves++;
+
+            return null;
+          },
+          dirPath: cacheDir.path,
+          downloadsDirPath: downloadsDir.path,
+        );
+        addTearDown(cache.close);
+        File(
+          '${cacheDir.path}/a1.audio',
+        ).writeAsBytesSync(_payload(_trimFileBytes));
+
+        await cache.download('a1', keep: true, info: const {'title': 'Moved'});
+
+        // The bytes were already here: no resolve, no transfer.
+        expect(resolves, 0);
+        expect(File('${cacheDir.path}/a1.audio').existsSync(), isFalse);
+        expect(File('${downloadsDir.path}/a1.audio').existsSync(), isTrue);
+        expect(cache.isDownloaded('a1'), isTrue);
+        expect(cache.downloadedTracks().single.track?['title'], 'Moved');
+      },
+    );
+
+    test("an automatic download is not reported as the user's", () async {
+      final cacheDir = await Directory.systemTemp.createTemp('nt-cache-quiet');
+      addTearDown(() => cacheDir.deleteSync(recursive: true));
+      final downloadsDir = await Directory.systemTemp.createTemp('nt-quiet-dl');
+      addTearDown(() => downloadsDir.deleteSync(recursive: true));
+      final gate = Completer<String?>();
+      final cache = AudioCache(
+        resolveUrl: (_) => gate.future,
+        dirPath: cacheDir.path,
+        downloadsDirPath: downloadsDir.path,
+      );
+      addTearDown(cache.close);
+
+      final automatic = cache.download('a1');
+      final kept = cache.download('a2', keep: true);
+
+      expect(cache.isDownloading('a1'), isTrue);
+      expect(cache.isKeeping('a1'), isFalse);
+      expect(cache.isKeeping('a2'), isTrue);
+
+      gate.complete(null);
+      await Future.wait([automatic, kept]);
+      expect(cache.isKeeping('a2'), isFalse);
+    });
+
+    test('a keep request waits for the download already on the wire', () async {
+      final cacheDir = await Directory.systemTemp.createTemp('nt-cache-join');
+      addTearDown(() => cacheDir.deleteSync(recursive: true));
+      final downloadsDir = await Directory.systemTemp.createTemp('nt-join-dl');
+      addTearDown(() => downloadsDir.deleteSync(recursive: true));
+      final edge = _Edge(_payload(_bigBodyKiB * 1024));
+      await edge.start();
+      addTearDown(() => edge.server.close(force: true));
+      var resolves = 0;
+      final cache = AudioCache(
+        resolveUrl: (id) async {
+          resolves++;
+
+          return edge.url(id);
+        },
+        dirPath: cacheDir.path,
+        downloadsDirPath: downloadsDir.path,
+      );
+      addTearDown(cache.close);
+
+      final automatic = cache.download('a1');
+      final kept = cache.download('a1', keep: true);
+      await Future.wait([automatic, kept]);
+
+      // One transfer: the kept request took what the automatic one landed.
+      expect(resolves, 1);
+      expect(cache.isDownloaded('a1'), isTrue);
+      expect(File('${downloadsDir.path}/a1.audio').existsSync(), isTrue);
+      expect(File('${cacheDir.path}/a1.audio').existsSync(), isFalse);
+    });
   });
 }

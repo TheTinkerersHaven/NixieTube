@@ -20,9 +20,12 @@ import 'package:nixietube/sys/platform_features.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/sys/updater.dart';
 import 'package:nixietube/sys/version.dart';
+import 'package:nixietube/ui/a11y.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/theme.dart';
+import 'package:nixietube/ui/widgets/app_message.dart';
 import 'package:nixietube/ui/widgets/browser_login_dialog.dart';
+import 'package:nixietube/ui/widgets/downloads_manager.dart';
 import 'package:nixietube/ui/widgets/lastfm_auth_actions.dart';
 import 'package:nixietube/ui/widgets/page_swap.dart';
 import 'package:nixietube/ui/widgets/screen_list.dart';
@@ -53,9 +56,14 @@ enum _SettingsCategory {
     'Transitions, output and offline audio.',
     Icons.play_circle_rounded,
   ),
+  downloads(
+    'Downloads',
+    'Songs you saved for offline listening.',
+    Icons.download_rounded,
+  ),
   appearance(
     'Appearance',
-    'Color source, seed and manual overrides.',
+    'Colour source, seed and manual overrides.',
     Icons.palette_rounded,
   ),
   accessibility(
@@ -472,6 +480,41 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ],
           ),
         ];
+      case _SettingsCategory.downloads:
+        final downloads = state.downloads;
+        final offline = context.select<AppState, bool>((s) => s.offline);
+
+        return [
+          _SettingsGroup(
+            title: 'Offline mode',
+            subtitle: 'Use only the downloaded songs, with no network.',
+            children: [
+              _ToggleRow(
+                title: 'Work offline',
+                subtitle: offline
+                    ? 'The downloaded library is showing.'
+                    : 'The app is online; turn this on to use downloads only.',
+                value: offline,
+                onChanged: (v) => v ? state.goOffline() : state.goOnline(),
+              ),
+            ],
+          ),
+          _SettingsGroup(
+            title: 'Saved songs',
+            subtitle:
+                'Songs downloaded for offline listening. Each can be '
+                'fetched again or removed.',
+            // The rows carry their own buttons, so they are one surface
+            // rather than segments of a list that rebuilds on focus.
+            segmented: false,
+            children: [
+              if (downloads == null)
+                const Text('Downloads are not available in this build.')
+              else
+                DownloadsManager(downloads: downloads),
+            ],
+          ),
+        ];
       case _SettingsCategory.appearance:
         final artistLogos = context.select<AppState, bool>(
           (s) => s.config.showArtistLogos,
@@ -479,7 +522,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
         return [
           const _SettingsGroup(
             title: 'Colour',
-            subtitle: 'Where the palette comes from and how it is pinned.',
+            subtitle: 'Where the palette comes from and how it is tuned.',
+            // The card keeps state of its own — which accordion is open and
+            // which row's editor is unfolded — and a segmented list rebuilds
+            // its children on focus changes, which would close them.
+            segmented: false,
             children: [_ThemeCard()],
           ),
           _SettingsGroup(
@@ -571,9 +618,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               _DebugCard(
                 onClearArtwork: () {
                   state.clearArtworkCache();
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Artwork cache cleared.')),
-                  );
+                  reportAppMessage(context, 'Artwork cache cleared.');
                 },
               ),
             ],
@@ -1106,229 +1151,1131 @@ class _SettingsModal extends StatelessWidget {
   }
 }
 
-/// What the "System" color source actually follows on this host: the
-/// XDG portal / GTK theme on Linux desktop, wallpaper colors on
-/// Android, and nothing on iOS (the built-in theme is used).
+/// What the "System" colour source actually follows on this host: the XDG
+/// portal / GTK theme on Linux desktop, wallpaper colours on Android, and
+/// nothing on iOS (the built-in theme is used).
 String _systemSourceNote() => switch (currentPlatform()) {
   AppPlatform.android =>
-    'Follows your wallpaper accent color when the system reports one; '
+    'Follows your wallpaper accent colour when the system reports one; '
         'otherwise the built-in theme.',
   AppPlatform.ios =>
-    'iOS reports no system accent color, so the built-in theme is used.',
+    'iOS reports no system accent colour, so the built-in theme is used.',
   _ =>
-    'Follows your desktop accent color when the system reports one '
+    'Follows your desktop accent colour when the system reports one '
         '(XDG portal / GTK theme); otherwise the built-in theme.',
 };
 
-/// Theme card: color source (system accent vs custom seed),
-/// seed swatches, and manual per-role overrides applied on top
-/// of either source. Every control persists to config and
+/// Mask that drops the sign extension a stored ARGB read can carry, so a
+/// preset compares equal to the value the config hands back.
+const int _argbMask = 0xffffffff;
+
+/// How long the accordion and a row's editor take to unfold. Short enough
+/// to feel like a disclosure rather than a page move.
+const Duration _disclosureDuration = Duration(milliseconds: 180);
+
+/// Body text needs 4.5:1 against its background to stay readable (WCAG AA
+/// for normal text); a control needs 3:1 to stay perceivable (AA for
+/// non-text). The colour card warns rather than clamps: the pick is still
+/// applied exactly as made.
+const double _minTextContrast = 4.5;
+const double _minControlContrast = 3.0;
+
+/// One theme role a manual override can pin, with the copy that says what
+/// the role paints and the config accessor pair it persists through.
+enum _ThemeRole {
+  primary(
+    'Primary',
+    'Play button, progress bar, active navigation pill',
+    'theme-primary',
+  ),
+  secondary(
+    'Secondary',
+    'Toggles, filter chips, secondary badges',
+    'theme-secondary',
+  ),
+  tertiary(
+    'Tertiary',
+    'Highlight accents and alternative states',
+    'theme-tertiary',
+  ),
+  surface('Surface', 'Window, sidebar and card backgrounds', 'theme-surface');
+
+  const _ThemeRole(this.label, this.help, this.keyPrefix);
+
+  /// The role's name, as the editor row shows it.
+  final String label;
+
+  /// What the role paints in NixieTube, in the app's own words.
+  final String help;
+
+  /// Prefix of the ValueKeys this card gives the role's controls.
+  final String keyPrefix;
+
+  /// The colour pinned for this role, or null while it follows the scheme.
+  int? pinnedIn(SysConfig config) => switch (this) {
+    primary => config.themePrimaryOverride,
+    secondary => config.themeSecondaryOverride,
+    tertiary => config.themeTertiaryOverride,
+    surface => config.themeSurfaceOverride,
+  };
+
+  /// Pins [argb] for this role, or lets the scheme paint it when null.
+  void pin(SysConfig config, int? argb) {
+    switch (this) {
+      case primary:
+        config.themePrimaryOverride = argb;
+      case secondary:
+        config.themeSecondaryOverride = argb;
+      case tertiary:
+        config.themeTertiaryOverride = argb;
+      case surface:
+        config.themeSurfaceOverride = argb;
+    }
+  }
+
+  /// The role as the live scheme paints it, overrides included.
+  Color inScheme(ColorScheme scheme) => switch (this) {
+    primary => scheme.primary,
+    secondary => scheme.secondary,
+    tertiary => scheme.tertiary,
+    surface => scheme.surface,
+  };
+}
+
+/// How legible a [role] pinned in [argb] is: body text against the surface
+/// when the role *is* the surface, otherwise the control's own stand-out
+/// against the [surface] it sits on.
+double _pinnedContrast(
+  _ThemeRole role,
+  int argb,
+  Color surface,
+  Color onSurface,
+) => role == _ThemeRole.surface
+    ? contrastRatio(Color(argb), onSurface)
+    : contrastRatio(Color(argb), surface);
+
+/// The contrast [role] needs to stay usable: the text ratio on the surface,
+/// the control ratio for the three accents.
+double _roleContrastMinimum(_ThemeRole role) =>
+    role == _ThemeRole.surface ? _minTextContrast : _minControlContrast;
+
+/// Opens the hex editor seeded with [initial] and answers the ARGB picked,
+/// or null when the dialog is dismissed.
+Future<int?> _askHex(
+  BuildContext context, {
+  required String title,
+  required int initial,
+}) => showDialog<int>(
+  context: context,
+  builder: (_) => _HexColorDialog(title: title, initial: initial),
+);
+
+/// Theme card: a live preview of what the palette paints, the colour source
+/// (system accent or a seed), and the manual per-role overrides folded into
+/// an accordion until they are wanted. Every control persists to config and
 /// notifies, so the MaterialApp theme rebuilds in place.
-class _ThemeCard extends StatelessWidget {
+class _ThemeCard extends StatefulWidget {
   const _ThemeCard();
 
   @override
+  State<_ThemeCard> createState() => _ThemeCardState();
+}
+
+class _ThemeCardState extends State<_ThemeCard> {
+  /// Whether the manual-override rows are showing.
+  bool _overridesOpen = false;
+
+  /// The role whose editor is unfolded under its row, if any.
+  _ThemeRole? _editor;
+
+  /// Persists a role's colour and repaints the app with it.
+  void _pin(_ThemeRole role, int? argb) {
+    final state = context.read<AppState>();
+    role.pin(state.config, argb);
+    state.refreshConfig();
+  }
+
+  void _pickSource(ThemeSource source) {
+    final state = context.read<AppState>();
+    state.config.themeSource = source.name;
+    state.refreshConfig();
+  }
+
+  void _pickSeed(int argb) {
+    final state = context.read<AppState>();
+    state.config.themeSeedColor = argb;
+    state.refreshConfig();
+  }
+
+  /// Clears every override in one write, so the theme repaints once.
+  void _resetOverrides() {
+    final state = context.read<AppState>();
+    for (final role in _ThemeRole.values) {
+      role.pin(state.config, null);
+    }
+    state.refreshConfig();
+  }
+
+  /// Asks for a hex code for [role], seeded with the colour it paints now.
+  Future<void> _pickRoleHex(_ThemeRole role) async {
+    final state = context.read<AppState>();
+    final current =
+        role.pinnedIn(state.config) ??
+        role.inScheme(Theme.of(context).colorScheme).toARGB32();
+    final picked = await _askHex(
+      context,
+      title: '${role.label} colour',
+      initial: current,
+    );
+    if (picked == null) return;
+    role.pin(state.config, picked);
+    state.refreshConfig();
+  }
+
+  /// Asks for a hex code for the seed, seeded with the one in use.
+  Future<void> _pickSeedHex() async {
+    final state = context.read<AppState>();
+    final picked = await _askHex(
+      context,
+      title: 'Seed colour',
+      initial: state.config.themeSeedColor,
+    );
+    if (picked == null) return;
+    state.config.themeSeedColor = picked;
+    state.refreshConfig();
+  }
+
+  void _toggleEditor(_ThemeRole role) => setState(() {
+    _editor = _editor == role ? null : role;
+  });
+
+  /// The accordion's header: the chevron, what the section is for, and how
+  /// many roles carry an override. The way to clear them all sits at the
+  /// foot of the list it resets, where a narrow card still has room for it.
+  Widget _overridesHeader(BuildContext context, int active) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+
+    return InkWell(
+      key: const ValueKey('theme-overrides-toggle'),
+      onTap: () => setState(() {
+        _overridesOpen = !_overridesOpen;
+        if (!_overridesOpen) _editor = null;
+      }),
+      borderRadius: const BorderRadius.all(Radius.circular(12)),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Row(
+          children: [
+            AnimatedRotation(
+              turns: _overridesOpen ? 0.25 : 0,
+              duration: readReducedMotion(context)
+                  ? Duration.zero
+                  : _disclosureDuration,
+              child: Icon(
+                Icons.chevron_right_rounded,
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(width: 4),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Manual overrides', style: theme.textTheme.titleMedium),
+                  const SizedBox(height: 2),
+                  Text(
+                    'Fine-tune single theme roles. Auto follows the active '
+                    'scheme.',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            _OverrideCountBadge(active: active),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// The colour source: its name and what it follows, with the System /
+  /// Custom switch beside them on a wide card and under them on a phone,
+  /// where side by side leaves the note three lines deep.
+  Widget _sourceRow(BuildContext context, ThemeSource source) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final copy = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('Colour source', style: theme.textTheme.titleMedium),
+        const SizedBox(height: 2),
+        Text(
+          source == ThemeSource.system
+              ? _systemSourceNote()
+              : 'Built from the seed colour below.',
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: scheme.onSurfaceVariant,
+          ),
+        ),
+      ],
+    );
+    final switchGroup = M3EToggleButtonGroup(
+      type: M3EButtonGroupType.connected,
+      semanticLabel: 'Theme colour source',
+      selectedIndex: source == ThemeSource.system ? 0 : 1,
+      onSelectedIndexChanged: (i) {
+        // Selection-required: tapping the active source keeps it.
+        if (i == null) return;
+        _pickSource(i == 0 ? ThemeSource.system : ThemeSource.custom);
+      },
+      actions: const [
+        M3EToggleButtonGroupAction(label: Text('System')),
+        M3EToggleButtonGroupAction(label: Text('Custom')),
+      ],
+      decoration: toggleButtonGroupDecoration(scheme),
+    );
+
+    if (isCompactLayout(context)) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [copy, const SizedBox(height: 10), switchGroup],
+      );
+    }
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(child: copy),
+        const SizedBox(width: 12),
+        switchGroup,
+      ],
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final source = context.select<AppState, ThemeSource>(
       (s) => ThemeSource.fromKey(s.config.themeSource),
     );
     final seed = context.select<AppState, int>((s) => s.config.themeSeedColor);
-    final primary = context.select<AppState, int?>(
-      (s) => s.config.themePrimaryOverride,
-    );
-    final secondary = context.select<AppState, int?>(
-      (s) => s.config.themeSecondaryOverride,
-    );
-    final tertiary = context.select<AppState, int?>(
-      (s) => s.config.themeTertiaryOverride,
-    );
-    final surface = context.select<AppState, int?>(
-      (s) => s.config.themeSurfaceOverride,
-    );
-    final scheme = Theme.of(context).colorScheme;
-    final state = context.read<AppState>();
+    final pinned = <_ThemeRole, int?>{
+      for (final role in _ThemeRole.values)
+        role: context.select<AppState, int?>((s) => role.pinnedIn(s.config)),
+    };
+    final active = pinned.values.where((argb) => argb != null).length;
+    final reduction = readReducedMotion(context)
+        ? Duration.zero
+        : _disclosureDuration;
+    // The page a pinned control sits on: the surface override when there is
+    // one, so a second pick is judged against it rather than the scheme it
+    // replaced.
+    final surfacePin = pinned[_ThemeRole.surface];
+    final pageSurface = surfacePin == null ? scheme.surface : Color(surfacePin);
 
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text('Color source', style: Theme.of(context).textTheme.titleMedium),
-        const SizedBox(height: 8),
-        M3EToggleButtonGroup(
-          type: M3EButtonGroupType.connected,
-          semanticLabel: 'Theme color source',
-          selectedIndex: source == ThemeSource.system ? 0 : 1,
-          onSelectedIndexChanged: (i) {
-            // Selection-required: tapping the active source keeps it.
-            if (i == null) return;
-            state.config.themeSource = i == 0
-                ? ThemeSource.system.name
-                : ThemeSource.custom.name;
-            state.refreshConfig();
-          },
-          actions: const [
-            M3EToggleButtonGroupAction(label: Text('System')),
-            M3EToggleButtonGroupAction(label: Text('Custom')),
-          ],
-          decoration: toggleButtonGroupDecoration(scheme),
-        ),
-        const SizedBox(height: 6),
-        Text(
-          source == ThemeSource.system
-              ? _systemSourceNote()
-              : 'Built from the seed color below.',
-          style: Theme.of(context).textTheme.bodySmall
-              ?.copyWith(color: scheme.onSurfaceVariant),
-        ),
+        _ThemePreview(scheme: scheme, surface: pageSurface),
+        const SizedBox(height: 16),
+        _sourceRow(context, source),
         if (source == ThemeSource.custom) ...[
-          const SizedBox(height: 12),
-          Text('Seed color', style: Theme.of(context).textTheme.titleMedium),
-          const SizedBox(height: 8),
-          _SwatchRow(
-            keyPrefix: 'theme-seed',
-            selected: seed,
-            onPick: (c) {
-              if (c == null) return;
-              state.config.themeSeedColor = c;
-              state.refreshConfig();
-            },
+          const SizedBox(height: 16),
+          _SeedPicker(seed: seed, onPick: _pickSeed, onHex: _pickSeedHex),
+        ],
+        const SizedBox(height: 8),
+        const Divider(height: 24),
+        _overridesHeader(context, active),
+        AnimatedSize(
+          alignment: Alignment.topCenter,
+          duration: reduction,
+          curve: Curves.easeOutCubic,
+          child: _overridesOpen
+              ? Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (final role in _ThemeRole.values)
+                      _OverrideRow(
+                        role: role,
+                        pinned: pinned[role],
+                        surface: pageSurface,
+                        expanded: _editor == role,
+                        onToggle: () => _toggleEditor(role),
+                        onPick: (argb) => _pin(role, argb),
+                        onHex: () => _pickRoleHex(role),
+                      ),
+                    if (active > 0)
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: M3ETextButton(
+                          key: const ValueKey('theme-overrides-reset'),
+                          onPressed: _resetOverrides,
+                          child: const Text('Reset all'),
+                        ),
+                      ),
+                  ],
+                )
+              : const SizedBox(width: double.infinity),
+        ),
+      ],
+    );
+  }
+}
+
+/// The live preview strip: the scheme's own surface carrying a primary play
+/// button and progress track, a secondary pill and a tertiary badge, so a
+/// pinned role shows what it changes without leaving Settings.
+class _ThemePreview extends StatelessWidget {
+  const _ThemePreview({required this.scheme, required this.surface});
+
+  /// The scheme the whole app is painted in, overrides included.
+  final ColorScheme scheme;
+
+  /// The page colour the strip paints itself in.
+  final Color surface;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    final ratio = contrastRatio(surface, scheme.onSurface);
+    final readable = ratio >= _minTextContrast;
+    final ink = readable ? scheme.onSurfaceVariant : scheme.error;
+
+    return Container(
+      key: const ValueKey('theme-preview'),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: surface,
+        borderRadius: const BorderRadius.all(Radius.circular(16)),
+        border: Border.fromBorderSide(
+          BorderSide(color: scheme.outlineVariant),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(
+                  color: scheme.primary,
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(
+                  Icons.play_arrow_rounded,
+                  size: 22,
+                  color: scheme.onPrimary,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  'Live palette preview',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: text.titleSmall?.copyWith(color: scheme.onSurface),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          ClipRRect(
+            borderRadius: const BorderRadius.all(Radius.circular(2)),
+            child: LinearProgressIndicator(
+              value: 0.4,
+              minHeight: 4,
+              backgroundColor: scheme.surfaceContainerHighest,
+              color: scheme.primary,
+            ),
+          ),
+          const SizedBox(height: 10),
+          // The roles the strip paints, as a legend: it wraps rather than
+          // squeezing the title when the card is phone-wide.
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              _PreviewPill(
+                label: 'Tertiary',
+                background: scheme.tertiaryContainer,
+                foreground: scheme.onTertiaryContainer,
+              ),
+              _PreviewPill(
+                label: 'Secondary',
+                icon: Icons.check_rounded,
+                background: scheme.secondaryContainer,
+                foreground: scheme.onSecondaryContainer,
+              ),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    readable
+                        ? Icons.check_circle_rounded
+                        : Icons.warning_amber_rounded,
+                    size: 14,
+                    color: ink,
+                  ),
+                  const SizedBox(width: 6),
+                  // The strip can be phone-wide: the line wraps under the
+                  // icon rather than running past the card.
+                  Flexible(
+                    child: Text(
+                      'Text on surface · ${ratio.toStringAsFixed(1)}:1',
+                      key: const ValueKey('theme-contrast'),
+                      style: text.bodySmall?.copyWith(color: ink),
+                    ),
+                  ),
+                ],
+              ),
+            ],
           ),
         ],
-        const SizedBox(height: 12),
-        const Divider(),
-        const SizedBox(height: 12),
-        Text(
-          'Manual overrides',
-          style: Theme.of(context).textTheme.titleMedium,
-        ),
-        const SizedBox(height: 2),
-        Text(
-          'Applied on top of either source, exactly as picked. '
-          'Auto follows the scheme.',
-          style: Theme.of(context).textTheme.bodySmall
-              ?.copyWith(color: scheme.onSurfaceVariant),
-        ),
-        const SizedBox(height: 8),
-        _OverrideRow(
-          title: 'Primary',
-          value: primary,
-          keyPrefix: 'theme-primary',
-          onPick: (c) {
-            state.config.themePrimaryOverride = c;
-            state.refreshConfig();
-          },
-        ),
-        const SizedBox(height: 8),
-        _OverrideRow(
-          title: 'Secondary',
-          value: secondary,
-          keyPrefix: 'theme-secondary',
-          onPick: (c) {
-            state.config.themeSecondaryOverride = c;
-            state.refreshConfig();
-          },
-        ),
-        const SizedBox(height: 8),
-        _OverrideRow(
-          title: 'Tertiary',
-          value: tertiary,
-          keyPrefix: 'theme-tertiary',
-          onPick: (c) {
-            state.config.themeTertiaryOverride = c;
-            state.refreshConfig();
-          },
-        ),
-        const SizedBox(height: 8),
-        _OverrideRow(
-          title: 'Surface',
-          value: surface,
-          keyPrefix: 'theme-surface',
-          onPick: (c) {
-            state.config.themeSurfaceOverride = c;
-            state.refreshConfig();
-          },
-        ),
-      ],
+      ),
     );
   }
 }
 
-/// One manual-override row: a role label plus an Auto chip and
-/// the shared preset swatches.
-class _OverrideRow extends StatelessWidget {
-  const _OverrideRow({
-    required this.title,
-    required this.value,
-    required this.onPick,
-    required this.keyPrefix,
+/// One token's pill in the preview, painted in that role's container colour.
+class _PreviewPill extends StatelessWidget {
+  const _PreviewPill({
+    required this.label,
+    required this.background,
+    required this.foreground,
+    this.icon,
   });
 
-  final String title;
-  final int? value;
-  final ValueChanged<int?> onPick;
-  final String keyPrefix;
+  final String label;
+  final Color background;
+  final Color foreground;
+
+  /// A glyph that leads the label, when the role carries one.
+  final IconData? icon;
 
   @override
   Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: background,
+        borderRadius: const BorderRadius.all(Radius.circular(999)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (icon case final IconData glyph) ...[
+            Icon(glyph, size: 12, color: foreground),
+            const SizedBox(width: 4),
+          ],
+          Text(
+            label,
+            style: Theme.of(
+              context,
+            ).textTheme.labelSmall?.copyWith(color: foreground),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// The accordion's status badge: "All Auto", or how many roles are pinned.
+class _OverrideCountBadge extends StatelessWidget {
+  const _OverrideCountBadge({required this.active});
+
+  /// How many roles carry an override.
+  final int active;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final pinned = active > 0;
+
+    return Container(
+      key: const ValueKey('theme-overrides-badge'),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        color: pinned
+            ? scheme.primaryContainer
+            : scheme.surfaceContainerHighest,
+        borderRadius: const BorderRadius.all(Radius.circular(999)),
+      ),
+      child: Text(
+        pinned ? '$active customised' : 'All Auto',
+        style: theme.textTheme.labelSmall?.copyWith(
+          color: pinned ? scheme.onPrimaryContainer : scheme.onSurfaceVariant,
+        ),
+      ),
+    );
+  }
+}
+
+/// The seed picker under a Custom source: the preset dots, and the seed's
+/// own code, which opens the hex editor.
+class _SeedPicker extends StatelessWidget {
+  const _SeedPicker({
+    required this.seed,
+    required this.onPick,
+    required this.onHex,
+  });
+
+  final int seed;
+  final ValueChanged<int> onPick;
+  final VoidCallback onHex;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(title, style: Theme.of(context).textTheme.titleSmall),
-        const SizedBox(height: 8),
-        _SwatchRow(
-          selected: value,
-          showAuto: true,
-          onPick: onPick,
-          keyPrefix: keyPrefix,
+        Text('Seed colour', style: theme.textTheme.titleMedium),
+        const SizedBox(height: 2),
+        Text(
+          'Generates the primary, secondary, tertiary and surface tones.',
+          style: theme.textTheme.bodySmall?.copyWith(
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+        ),
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            for (final preset in themeColorPresets)
+              _SwatchDot(
+                key: ValueKey('theme-seed-${preset.toRadixString(16)}'),
+                value: preset,
+                selected: (seed & _argbMask) == preset,
+                onTap: () => onPick(preset),
+              ),
+            _HexPill(
+              key: const ValueKey('theme-seed-hex'),
+              argb: seed,
+              onTap: onHex,
+            ),
+          ],
         ),
       ],
     );
   }
 }
 
-/// Preset swatch strip (plus an Auto chip for overrides).
-/// Tapping a dot persists the color immediately; the theme
-/// rebuilds through the config notifier.
-class _SwatchRow extends StatelessWidget {
-  const _SwatchRow({
-    required this.selected,
+/// One manual-override row: what the role paints and the colour in use, and
+/// — unfolded — the presets, the hex entry and the way back to Auto.
+class _OverrideRow extends StatelessWidget {
+  const _OverrideRow({
+    required this.role,
+    required this.pinned,
+    required this.surface,
+    required this.expanded,
+    required this.onToggle,
     required this.onPick,
-    required this.keyPrefix,
-    this.showAuto = false,
+    required this.onHex,
   });
 
-  /// Currently picked ARGB value, or null for Auto.
-  final int? selected;
+  final _ThemeRole role;
+
+  /// The colour pinned for the role, or null on Auto.
+  final int? pinned;
+
+  /// The page colour the role is judged against.
+  final Color surface;
+  final bool expanded;
+  final VoidCallback onToggle;
   final ValueChanged<int?> onPick;
-  final String keyPrefix;
-  final bool showAuto;
+  final VoidCallback onHex;
 
   @override
   Widget build(BuildContext context) {
-    return Wrap(
-      spacing: 8,
-      runSpacing: 8,
-      crossAxisAlignment: WrapCrossAlignment.center,
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (showAuto)
-          ChoiceChip(
-            key: ValueKey('$keyPrefix-auto'),
-            label: const Text('Auto'),
-            selected: selected == null,
-            onSelected: (_) => onPick(null),
+        InkWell(
+          key: ValueKey('${role.keyPrefix}-row'),
+          onTap: onToggle,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 10),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(role.label, style: theme.textTheme.titleSmall),
+                      const SizedBox(height: 1),
+                      Text(
+                        role.help,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 12),
+                _OverrideTrigger(
+                  role: role,
+                  pinned: pinned,
+                  surface: surface,
+                  open: expanded,
+                ),
+              ],
+            ),
           ),
-        for (final c in themeColorPresets)
-          _SwatchDot(
-            key: ValueKey('$keyPrefix-${c.toRadixString(16)}'),
-            value: c,
-            selected: selected == c,
-            onTap: () => onPick(c),
-          ),
+        ),
+        AnimatedSize(
+          alignment: Alignment.topCenter,
+          duration: readReducedMotion(context)
+              ? Duration.zero
+              : _disclosureDuration,
+          curve: Curves.easeOutCubic,
+          child: expanded
+              ? _TokenEditor(
+                  role: role,
+                  pinned: pinned,
+                  surface: surface,
+                  onPick: onPick,
+                  onHex: onHex,
+                )
+              : const SizedBox(width: double.infinity),
+        ),
       ],
     );
   }
 }
 
-/// Single 32dp preset dot with a selection ring.
+/// A row's colour control at rest: the colour the role paints now, whether
+/// that is a pick or Auto, and a warning when it cannot be read.
+class _OverrideTrigger extends StatelessWidget {
+  const _OverrideTrigger({
+    required this.role,
+    required this.pinned,
+    required this.surface,
+    required this.open,
+  });
+
+  final _ThemeRole role;
+  final int? pinned;
+
+  /// The page colour a pinned control is judged against.
+  final Color surface;
+  final bool open;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final pinned = this.pinned;
+    final painted = role.inScheme(scheme);
+    final ratio = pinned == null
+        ? null
+        : _pinnedContrast(role, pinned, surface, scheme.onSurface);
+    final minimum = _roleContrastMinimum(role);
+
+    return Container(
+      key: ValueKey('${role.keyPrefix}-trigger'),
+      padding: const EdgeInsets.fromLTRB(5, 4, 6, 4),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHigh,
+        borderRadius: const BorderRadius.all(Radius.circular(999)),
+        border: Border.all(
+          color: open ? scheme.primary : scheme.outlineVariant,
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _ColorDot(argb: painted.toARGB32(), size: 18),
+          const SizedBox(width: 8),
+          Text(
+            pinned == null ? 'Auto' : formatHexColor(pinned),
+            style: theme.textTheme.labelMedium?.copyWith(
+              color: pinned == null
+                  ? scheme.onSurfaceVariant
+                  : scheme.onSurface,
+            ),
+          ),
+          if (ratio case final double weakRatio when weakRatio < minimum) ...[
+            const SizedBox(width: 6),
+            Tooltip(
+              message:
+                  'Only ${weakRatio.toStringAsFixed(1)}:1 here, below the '
+                  '${minimum.toStringAsFixed(1)}:1 it needs.',
+              child: Icon(
+                Icons.warning_amber_rounded,
+                key: ValueKey('${role.keyPrefix}-contrast'),
+                size: 16,
+                color: scheme.error,
+              ),
+            ),
+          ],
+          const SizedBox(width: 2),
+          Icon(
+            open ? Icons.expand_less_rounded : Icons.expand_more_rounded,
+            size: 18,
+            color: scheme.onSurfaceVariant,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// The editor unfolded under a row: the role's presets, its hex entry and
+/// the way back to Auto. The surface gets curated neutrals rather than the
+/// accent strip, which as a page colour leaves body text unreadable.
+class _TokenEditor extends StatelessWidget {
+  const _TokenEditor({
+    required this.role,
+    required this.pinned,
+    required this.surface,
+    required this.onPick,
+    required this.onHex,
+  });
+
+  final _ThemeRole role;
+  final int? pinned;
+
+  /// The page colour a pinned control is judged against.
+  final Color surface;
+  final ValueChanged<int?> onPick;
+  final VoidCallback onHex;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final painted = role.inScheme(scheme);
+    final pinned = this.pinned;
+    final ratio = pinned == null
+        ? null
+        : _pinnedContrast(role, pinned, surface, scheme.onSurface);
+    final minimum = _roleContrastMinimum(role);
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHigh,
+        borderRadius: const BorderRadius.all(Radius.circular(16)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (role == _ThemeRole.surface)
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final preset in themeSurfacePresets)
+                  _SurfaceChip(
+                    key: ValueKey(
+                      '${role.keyPrefix}-${preset.argb.toRadixString(16)}',
+                    ),
+                    preset: preset,
+                    selected: pinned == preset.argb,
+                    onTap: () => onPick(preset.argb),
+                  ),
+              ],
+            )
+          else
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final preset in themeColorPresets)
+                  _SwatchDot(
+                    key: ValueKey(
+                      '${role.keyPrefix}-${preset.toRadixString(16)}',
+                    ),
+                    value: preset,
+                    selected: pinned == preset,
+                    onTap: () => onPick(preset),
+                  ),
+              ],
+            ),
+          const SizedBox(height: 10),
+          // The code and the way back to Auto share a line where there is
+          // one, and take a line each on a phone, where the two together
+          // leave nothing for the text.
+          SizedBox(
+            width: double.infinity,
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                _HexPill(
+                  key: ValueKey('${role.keyPrefix}-hex'),
+                  argb: pinned ?? painted.toARGB32(),
+                  onTap: onHex,
+                ),
+                M3ETextButton(
+                  key: ValueKey('${role.keyPrefix}-auto'),
+                  onPressed: pinned == null ? null : () => onPick(null),
+                  child: const Text('Use Auto'),
+                ),
+              ],
+            ),
+          ),
+          if (ratio case final double weakRatio when weakRatio < minimum) ...[
+            const SizedBox(height: 8),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(
+                  Icons.warning_amber_rounded,
+                  size: 16,
+                  color: scheme.error,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    role == _ThemeRole.surface
+                        ? 'Body text sits at ${weakRatio.toStringAsFixed(1)}:1 '
+                              'on this surface, below the '
+                              '${minimum.toStringAsFixed(1)}:1 it needs. The '
+                              'pick is still applied as made.'
+                        : 'Only ${weakRatio.toStringAsFixed(1)}:1 against the '
+                              'page, below the ${minimum.toStringAsFixed(1)}:1 '
+                              'a control needs to stand out.',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: scheme.error,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// A named surface preset: its own colour as the dot, its name beside it.
+class _SurfaceChip extends StatelessWidget {
+  const _SurfaceChip({
+    super.key,
+    required this.preset,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final SurfacePreset preset;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+
+    return InkWell(
+      onTap: onTap,
+      borderRadius: const BorderRadius.all(Radius.circular(999)),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(5, 4, 10, 4),
+        decoration: BoxDecoration(
+          borderRadius: const BorderRadius.all(Radius.circular(999)),
+          border: Border.all(
+            color: selected ? scheme.primary : scheme.outlineVariant,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _ColorDot(argb: preset.argb, size: 16),
+            const SizedBox(width: 6),
+            Text(
+              preset.name,
+              style: theme.textTheme.labelMedium?.copyWith(
+                color: scheme.onSurface,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// A hex code in a bordered pill: the way into the hex editor for the role
+/// (or the seed) it sits under.
+class _HexPill extends StatelessWidget {
+  const _HexPill({super.key, required this.argb, required this.onTap});
+
+  /// The code it shows, as ARGB.
+  final int argb;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+
+    return InkWell(
+      onTap: onTap,
+      borderRadius: const BorderRadius.all(Radius.circular(999)),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          border: Border.fromBorderSide(BorderSide(color: scheme.outline)),
+          borderRadius: const BorderRadius.all(Radius.circular(999)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.colorize_rounded,
+              size: 14,
+              color: scheme.onSurfaceVariant,
+            ),
+            const SizedBox(width: 6),
+            Text(
+              formatHexColor(argb),
+              style: Theme.of(
+                context,
+              ).textTheme.labelMedium?.copyWith(color: scheme.onSurface),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Hex entry for one theme colour: validates the code as it is typed,
+/// previews the colour, and answers the ARGB picked.
+class _HexColorDialog extends StatefulWidget {
+  const _HexColorDialog({required this.title, required this.initial});
+
+  /// What the dialog is picking, for its title.
+  final String title;
+
+  /// The colour it opens on, as ARGB.
+  final int initial;
+
+  @override
+  State<_HexColorDialog> createState() => _HexColorDialogState();
+}
+
+class _HexColorDialogState extends State<_HexColorDialog> {
+  final TextEditingController _code = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    _code.text = formatHexColor(widget.initial);
+  }
+
+  void _apply() {
+    final parsed = parseHexColor(_code.text);
+    if (parsed == null) return;
+    Navigator.of(context).pop(parsed);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final parsed = parseHexColor(_code.text);
+
+    return AlertDialog(
+      title: Text(widget.title),
+      content: Row(
+        children: [
+          _ColorDot(argb: parsed ?? widget.initial, size: 32),
+          const SizedBox(width: 12),
+          Expanded(
+            child: TextField(
+              key: const ValueKey('theme-hex-field'),
+              controller: _code,
+              autofocus: true,
+              textCapitalization: TextCapitalization.characters,
+              decoration: InputDecoration(
+                labelText: 'Hex code',
+                hintText: '#2196F3',
+                errorText: parsed == null
+                    ? 'Six hex digits, like #2196F3.'
+                    : null,
+              ),
+              onChanged: (_) => setState(() {}),
+              onSubmitted: (_) => _apply(),
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        M3ETextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        M3EFilledButton(
+          onPressed: parsed == null ? null : _apply,
+          child: const Text('Apply'),
+        ),
+      ],
+    );
+  }
+
+  @override
+  void dispose() {
+    _code.dispose();
+    super.dispose();
+  }
+}
+
+/// A round colour chip: the swatch a preset dot and a row's live dot both
+/// paint.
+class _ColorDot extends StatelessWidget {
+  const _ColorDot({
+    required this.argb,
+    required this.size,
+    this.ringed = false,
+  });
+
+  /// The colour it paints, as opaque ARGB.
+  final int argb;
+  final double size;
+
+  /// Whether to ring it in the accent, marking the preset in use.
+  final bool ringed;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: Color(argb),
+        border: Border.all(
+          color: ringed ? scheme.primary : scheme.outlineVariant,
+          width: ringed ? 3 : 1,
+        ),
+      ),
+    );
+  }
+}
+
+/// One tappable preset dot: the colour itself, ringed when it is the one in
+/// use, with its code as the tooltip.
 class _SwatchDot extends StatelessWidget {
   const _SwatchDot({
     super.key,
@@ -1337,32 +2284,19 @@ class _SwatchDot extends StatelessWidget {
     required this.onTap,
   });
 
-  /// Preset color as 32-bit ARGB.
+  /// Preset colour as 32-bit ARGB.
   final int value;
   final bool selected;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-
     return Tooltip(
-      message: '#${value.toRadixString(16).padLeft(8, '0')}',
+      message: formatHexColor(value),
       child: InkWell(
         onTap: onTap,
         borderRadius: const BorderRadius.all(Radius.circular(999)),
-        child: Container(
-          width: 32,
-          height: 32,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: Color(value),
-            border: Border.all(
-              color: selected ? scheme.primary : scheme.outlineVariant,
-              width: selected ? 3 : 1,
-            ),
-          ),
-        ),
+        child: _ColorDot(argb: value, size: 28, ringed: selected),
       ),
     );
   }

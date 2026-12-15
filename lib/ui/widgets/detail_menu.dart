@@ -13,9 +13,11 @@ import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/widgets/album_info.dart';
 import 'package:nixietube/ui/widgets/album_panel.dart' show reportEnqueue;
+import 'package:nixietube/ui/widgets/app_message.dart';
+import 'package:nixietube/ui/widgets/share_action.dart';
 import 'package:provider/provider.dart';
 
-enum _DetailMenuAction { enqueue, copyLink, albumInfo, rename, delete }
+enum _DetailMenuAction { enqueue, share, copyLink, albumInfo, rename, delete }
 
 /// The ⋮ button shown at the top-right of an album or playlist page.
 class DetailMenuButton extends StatelessWidget {
@@ -54,14 +56,20 @@ class DetailMenuButton extends StatelessWidget {
     switch (action) {
       case _DetailMenuAction.enqueue:
         reportEnqueue(context, state.enqueueTracks(tracks, sourceName: title));
+      case _DetailMenuAction.share:
+        unawaited(
+          shareOrCopy(
+            context,
+            shareTextFor(title, state.browsableLink(item)),
+            subject: title,
+          ),
+        );
       case _DetailMenuAction.copyLink:
         unawaited(
           Clipboard.setData(ClipboardData(text: state.browsableLink(item))),
         );
         if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Link copied to clipboard.')),
-          );
+          reportAppMessage(context, 'Link copied to clipboard.');
         }
       case _DetailMenuAction.rename:
         final page = playlist;
@@ -134,12 +142,9 @@ class DetailMenuButton extends StatelessWidget {
     final ok = await state.renamePlaylist(page.id, name);
     if (!context.mounted) return;
     if (ok) state.reloadDetail();
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          ok ? 'Playlist renamed.' : 'Could not rename the playlist.',
-        ),
-      ),
+    reportAppMessage(
+      context,
+      ok ? 'Playlist renamed.' : 'Could not rename the playlist.',
     );
   }
 
@@ -174,9 +179,7 @@ class DetailMenuButton extends StatelessWidget {
     if (ok) {
       state.goBack();
     } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Could not delete the playlist.')),
-      );
+      reportAppMessage(context, 'Could not delete the playlist.');
     }
   }
 
@@ -241,7 +244,18 @@ class DetailMenuButton extends StatelessWidget {
           ),
         ],
         // The liked list is the app's own, with no address to copy.
-        if (item.browseId != likedPlaylistId)
+        if (item.browseId != likedPlaylistId) ...[
+          if (shareEntryAvailable())
+            const M3EPopupMenuItem<_DetailMenuAction>(
+              value: _DetailMenuAction.share,
+              child: Row(
+                children: [
+                  Icon(Icons.share_rounded),
+                  SizedBox(width: 12),
+                  Text('Share'),
+                ],
+              ),
+            ),
           const M3EPopupMenuItem<_DetailMenuAction>(
             value: _DetailMenuAction.copyLink,
             child: Row(
@@ -252,6 +266,7 @@ class DetailMenuButton extends StatelessWidget {
               ],
             ),
           ),
+        ],
       ],
     );
   }

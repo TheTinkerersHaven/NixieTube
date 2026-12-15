@@ -232,6 +232,9 @@ const double playerRadius = ExpressiveCorners.largeIncreased;
 /// over the bottom of full-height content.
 const double playerBarClearance = 150.0;
 
+/// The margin a suspended snackbar keeps from the window's sides.
+const double snackBarEdge = 16.0;
+
 /// Content height of the mobile bottom navigation bar, above the bottom
 /// view inset. Compact enough that the bar plus the gesture area stay
 /// close to the system navigation height.
@@ -288,6 +291,71 @@ const List<int> themeColorPresets = <int>[
   0xffe91e63, // pink
   0xff9e9e9e, // grey
 ];
+
+/// A named surface preset: a neutral or low-chroma dark, never an accent.
+///
+/// The accent presets are unusable as a page colour — a saturated red behind
+/// body text leaves it unreadable — so the surface role gets its own curated
+/// set instead of the shared strip.
+typedef SurfacePreset = ({String name, int argb});
+
+/// The surface role's curated presets (opaque ARGB), tuned for the dark
+/// scheme: near-black through tinted charcoals, all within a couple of
+/// lightness steps of the built-in `#131314`.
+const List<SurfacePreset> themeSurfacePresets = <SurfacePreset>[
+  (name: 'OLED black', argb: 0xff0b0a0c),
+  (name: 'Warm mauve', argb: 0xff161215),
+  (name: 'Charcoal', argb: 0xff141416),
+  (name: 'Graphite', argb: 0xff1a1a1d),
+  (name: 'Slate blue', argb: 0xff10141a),
+  (name: 'Deep forest', argb: 0xff101613),
+  (name: 'Espresso', argb: 0xff171210),
+  (name: 'Indigo night', argb: 0xff13111b),
+];
+
+/// The luminance offset WCAG's contrast formula adds to both sides, so two
+/// identical blacks do not divide by zero.
+const double _contrastOffset = 0.05;
+
+/// Hex is base 16, and a code is either six digits (`RRGGBB`) or eight
+/// (`AARRGGBB`).
+const int _hexRadix = 16;
+const int _rgbHexLength = 6;
+const int _argbHexLength = 8;
+
+/// The bits a six-digit code never carries, and the red/green/blue mask an
+/// eight-digit one is shown without.
+const int _opaqueAlpha = 0xff000000;
+const int _rgbMask = 0xffffff;
+
+/// WCAG 2.1 contrast ratio between two opaque colours: 1.0 for the same
+/// colour, 21.0 for black against white.
+double contrastRatio(Color a, Color b) {
+  final aL = a.computeLuminance();
+  final bL = b.computeLuminance();
+  final lighter = aL > bL ? aL : bL;
+  final darker = aL > bL ? bL : aL;
+
+  return (lighter + _contrastOffset) / (darker + _contrastOffset);
+}
+
+/// Parses `#RRGGBB` or `#AARRGGBB` (the `#` optional) into an ARGB value,
+/// or null when [text] is not a colour. A six-digit code is taken as opaque.
+int? parseHexColor(String text) {
+  final digits = text.trim().replaceFirst('#', '');
+  if (digits.length != _rgbHexLength && digits.length != _argbHexLength) {
+    return null;
+  }
+  final value = int.tryParse(digits, radix: _hexRadix);
+  if (value == null) return null;
+
+  return digits.length == _rgbHexLength ? _opaqueAlpha | value : value;
+}
+
+/// [argb] as the `#RRGGBB` a person types. The alpha channel is left out:
+/// every theme pick is opaque, and the extra pair only makes the code longer.
+String formatHexColor(int argb) =>
+    '#${(argb & _rgbMask).toRadixString(_hexRadix).padLeft(_rgbHexLength, '0').toUpperCase()}';
 
 /// Theme color source (mirrors `SysConfig.themeSource`).
 enum ThemeSource {
@@ -364,7 +432,16 @@ const double _tightLetterSpacing = 0.1;
 /// Builds the app [ThemeData]: the dynamic/system/custom scheme by
 /// default, high-contrast palette when [highContrast], or [scheme]
 /// verbatim when the caller already resolved one.
-ThemeData buildTheme({bool highContrast = false, ColorScheme? scheme}) {
+///
+/// [snackBarBottomInset] is how far a suspended snackbar lifts off the
+/// window's bottom edge. The shell passes the height of the furniture it
+/// pins there (the player bar, plus the phone's navigation bar); the default
+/// keeps only [snackBarEdge], which is what a test window with no bars wants.
+ThemeData buildTheme({
+  bool highContrast = false,
+  ColorScheme? scheme,
+  double snackBarBottomInset = snackBarEdge,
+}) {
   final effective = scheme ?? (highContrast ? _hcScheme : _defaultScheme);
   final base = ThemeData(
     colorScheme: effective,
@@ -394,6 +471,27 @@ ThemeData buildTheme({bool highContrast = false, ColorScheme? scheme}) {
   );
 
   return base.copyWith(
+    // Snackbars in the M3 Expressive suspended form: a rounded bar floating
+    // above the bottom edge instead of the full-width slab attached to it,
+    // with the close affordance the guidelines pair with a bar that can wait
+    // for the user. `persist` is per bar (it is not a theme field) — an
+    // action no longer pins one by default, see `_ErrorWatcher`. The shell
+    // passes the clearance under the bar, so it sits above the player bar
+    // rather than over its controls.
+    snackBarTheme: SnackBarThemeData(
+      behavior: SnackBarBehavior.floating,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.all(Radius.circular(16)),
+      ),
+      insetPadding: EdgeInsets.fromLTRB(
+        snackBarEdge,
+        0,
+        snackBarEdge,
+        snackBarBottomInset,
+      ),
+      showCloseIcon: true,
+      elevation: 3,
+    ),
     // De-bolded hierarchy: nothing above w500 anywhere. Emphasis
     // comes from size, spacing and color instead — heavy weights
     // clump together, especially on dark backgrounds. (A `wdth`
