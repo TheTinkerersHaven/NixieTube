@@ -45,6 +45,13 @@ const Duration _swellSettle = Duration(milliseconds: 400);
 const int _overlapMs = 3000;
 const int _afterAnswerMs = 9000;
 
+/// A position where the duet fixture's first voice sings alone.
+const int _firstVoiceMs = 1000;
+
+/// Slack on a settled scale: the swell spring is nearly, not exactly, at
+/// rest after [_swellSettle].
+const double _scaleTolerance = 0.01;
+
 /// The colour the row showing [text] is painted in: the sung accent on a
 /// line that is being sung, the muted ink on one that is not.
 Color? _rowColor(WidgetTester tester, String text) => tester
@@ -617,6 +624,61 @@ void main() {
     await tester.pump(_swellSettle);
     expect(colorOf('answer'), colorOf('after'));
     expect(colorOf('lead'), isNot(colorOf('after')));
+
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('overlapping lines are highlighted without swelling', (
+    tester,
+  ) async {
+    final state = await bootAppState(
+      tube: InnerTube(),
+      lyricFetchers: const {},
+    );
+    const lines = [
+      LyricLine(timeMs: 0, text: 'lead', endMs: 10000),
+      LyricLine(timeMs: 2000, text: 'answer', endMs: 8000),
+      LyricLine(timeMs: 12000, text: 'after', endMs: 14000),
+    ];
+    final ctrl = ScrollController();
+    addTearDown(ctrl.dispose);
+    Widget buildAt(int positionMs) => ChangeNotifierProvider.value(
+      value: state,
+      child: MaterialApp(
+        theme: buildTheme(),
+        home: Scaffold(
+          body: LyricsList(
+            ctrl: ctrl,
+            lyrics: lines,
+            positionMs: positionMs,
+            state: state,
+          ),
+        ),
+      ),
+    );
+
+    // The row's own scale: the swell is the Transform nearest the text.
+    double scaleOf(String text) => tester
+        .widget<Transform>(
+          find
+              .ancestor(of: find.text(text), matching: find.byType(Transform))
+              .first,
+        )
+        .transform
+        .getMaxScaleOnAxis();
+
+    // The first voice alone swells past an idle line.
+    await tester.pumpWidget(buildAt(_firstVoiceMs));
+    await tester.pump(_swellSettle);
+    expect(scaleOf('lead'), greaterThan(scaleOf('after')));
+
+    // The answer joins: both are singing, and neither is swollen any more,
+    // so no word moves while the duet is read. The highlight still marks
+    // them (see the colour test above).
+    await tester.pumpWidget(buildAt(_overlapMs));
+    await tester.pump(_swellSettle);
+    expect(scaleOf('lead'), closeTo(scaleOf('after'), _scaleTolerance));
+    expect(scaleOf('answer'), closeTo(scaleOf('after'), _scaleTolerance));
 
     await tester.pump(const Duration(seconds: 1));
   });

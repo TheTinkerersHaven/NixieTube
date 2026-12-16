@@ -1,0 +1,29 @@
+lint:
+  (description): dart analyze, Dart Code Linter, then dependency_validator
+  (scripts):
+    - dart analyze
+    - dart run dart_code_linter:metrics analyze lib test integration_test tool
+    - dart run dependency_validator
+format:
+  (description): rewrite the formatting of lib, test, integration_test and tool
+  (scripts):
+    - dart format lib test integration_test tool
+format-check:
+  (description): fail if anything is unformatted
+  (scripts):
+    - dart format --output=none --set-exit-if-changed lib test integration_test tool
+test:
+  (description): the widget and unit suite
+  (scripts):
+    - flutter test
+build:
+  (description): release build, the last gate before work counts as done
+  (scripts):
+    - flutter build linux --release
+check:
+  (description): every gate above, in order
+  (scripts):
+    - $lint
+    - $format-check
+    - $test
+    - $build

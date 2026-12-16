@@ -1,7 +1,7 @@
 name: nixietube
 description: "NixieTube - Material 3 Expressive YouTube Music desktop client."
 publish_to: 'none'
-version: 0.5.3+24
+version: 0.5.3+28
 
 environment:
   sdk: ^3.14.0
@@ -31,11 +31,11 @@ dependencies:
   # Structured logging to console and a rotating file.
   logger: ^2.8.0
   m3e_core: ^1.1.6
-  material_ui: ^1.13.0
+  material_ui: ^1.14.0
   media_kit_libs_linux: ^1.2.1
   # Motion controllers behind m3e_core's springs; the local
   # downward FAB menu drives them directly.
-  motor: ^1.1.0
+  motor: ^2.0.0
   # window_manager's native API re-exports the window surface but not the
   # application-level one; the tray sets the window icon through Application.
   nativeapi: ^0.6.3
@@ -67,39 +67,14 @@ dev_dependencies:
   # include; the flutter_lints rules it leaves out are declared there.
   solid_lints: ^2.0.0
 
-# Shortcut scripts, npm-style: `dart run derry <name>`, or `derry <name>`
-# after `dart pub global activate derry`. `check` runs every gate AGENTS.md
-# asks for before work counts as done; the others are one gate at a time.
-scripts:
-  lint:
-    (description): dart analyze, Dart Code Linter, then dependency_validator
-    (scripts):
-      - dart analyze
-      - dart run dart_code_linter:metrics analyze lib test integration_test tool
-      - dart run dependency_validator
-  format:
-    (description): rewrite the formatting of lib, test, integration_test and tool
-    (scripts):
-      - dart format lib test integration_test tool
-  format-check:
-    (description): fail if anything is unformatted
-    (scripts):
-      - dart format --output=none --set-exit-if-changed lib test integration_test tool
-  test:
-    (description): the widget and unit suite
-    (scripts):
-      - flutter test
-  build:
-    (description): release build, the last gate before work counts as done
-    (scripts):
-      - flutter build linux --release
-  check:
-    (description): every gate above, in order
-    (scripts):
-      - $lint
-      - $format-check
-      - $test
-      - $build
+# m3e_core still declares motor ^1.1.0, but 2.0.0 stays source-compatible for
+# the APIs it uses (the 2.0.0 changelog's own note); the override lets the app
+# run the newer motion engine. Drop it once m3e_core widens its constraint.
+dependency_overrides:
+  motor: ^2.0.0
+
+# Shortcut scripts are kept in derry.yaml.
+scripts: derry.yaml
 
 # Launcher icons, generated from the app's own mark (the 4-sided M3E
 # cookie with the rounded play glyph, the same shape the tray icon draws).

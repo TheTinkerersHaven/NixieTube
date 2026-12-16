@@ -69,6 +69,18 @@ Future<AppState> _bootShell(WidgetTester tester) async {
   return state;
 }
 
+/// The message bar's own opacity, which the spring drives.
+double _barOpacity(WidgetTester tester) => tester
+    .widget<Opacity>(
+      find
+          .descendant(
+            of: find.byType(AppMessageHost),
+            matching: find.byType(Opacity),
+          )
+          .first,
+    )
+    .opacity;
+
 void main() {
   testWidgets('a message springs in above the bar and leaves on its own', (
     tester,
@@ -76,9 +88,18 @@ void main() {
     final state = await _bootShell(tester);
     state.showTransient("Couldn't load more", action: () {});
     // The shell shows it from a post-frame callback, so the next frame is
-    // where the spring starts.
+    // where the host mounts and the spring starts.
     await tester.pump();
+    await tester.pump();
+    // Rising, not spawned: a freshly mounted spring used to start at its
+    // target, so the bar appeared at rest with no way in to animate.
+    await tester.pump(const Duration(milliseconds: 50));
+    final early = _barOpacity(tester);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(early, lessThan(1.0));
+    expect(_barOpacity(tester), greaterThan(early));
     await tester.pump(const Duration(milliseconds: 600));
+    expect(_barOpacity(tester), 1.0);
 
     final message = find.text("Couldn't load more");
     expect(message, findsOneWidget);

@@ -55,6 +55,11 @@ class AppMessageHost extends StatelessWidget {
             constraints: const BoxConstraints(maxWidth: _maxBarWidth),
             child: SingleMotionBuilder(
               motion: _arrival.toMotion(),
+              // The builder only mounts when a message arrives, so without
+              // this the first spring would start at its target and the bar
+              // would spawn in place instead of rising. The way out already
+              // animates: it is a value change on the mounted builder.
+              from: 0,
               value: visible ? 1.0 : 0.0,
               active: !reduced,
               builder: (context, t, _) {

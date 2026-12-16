@@ -280,7 +280,7 @@ class _NowStageState extends State<NowStage> {
                           // playback.
                           1 => _DesktopLyricsPane(ctrl: _lyrics.ctrl),
                           2 => _InfoTab(theme: Theme.of(context)),
-                          _ => _UpNextTab(),
+                          _ => const _UpNextTab(),
                         },
                       ),
                     )
@@ -1046,7 +1046,7 @@ class _TabsContentState extends State<_TabsContent>
           child: TabBarView(
             controller: _tabController,
             children: [
-              _UpNextTab(),
+              const _UpNextTab(),
               _LyricsTab(lyrics: _lyrics, tabController: _tabController),
               _InfoTab(theme: Theme.of(context), onNavigate: widget.onNavigate),
             ],
@@ -1129,12 +1129,78 @@ String sleepMenuLabel(SleepTimerMode mode, int? endsAtMs) {
   }
 }
 
-class _UpNextTab extends StatelessWidget {
+class _UpNextTab extends StatefulWidget {
+  const _UpNextTab();
+
+  @override
+  State<_UpNextTab> createState() => _UpNextTabState();
+}
+
+class _UpNextTabState extends State<_UpNextTab> {
   /// Opacity of the black fill behind a queue chip, and of its white edge:
   /// enough to separate the chip from a cover-tinted backdrop without
   /// reading as a solid panel.
   static const double _chipFillAlpha = 0.35;
   static const double _chipEdgeAlpha = 0.16;
+
+  /// The list, moved once by [_landOn] when the pane opens.
+  final ScrollController _scroll = ScrollController();
+
+  /// The first row, whose height every row shares, and the playing row,
+  /// which the landing corrects itself against.
+  final GlobalKey _firstRowKey = GlobalKey();
+  final GlobalKey _currentRowKey = GlobalKey();
+
+  /// Whether the list has been put on the playing row already. Opening is
+  /// the only time it moves: a skip while the pane is open must not yank the
+  /// list out from under someone reading it.
+  bool _landed = false;
+
+  /// The height one row takes, read off the first, or null before layout.
+  double? get _rowExtent {
+    final box = _firstRowKey.currentContext?.findRenderObject();
+    if (box is RenderBox && box.hasSize) return box.size.height;
+
+    return null;
+  }
+
+  /// Puts the playing row at the top of the list once, when it opens.
+  ///
+  /// Driven by the list's own [ScrollMetricsNotification], which arrives
+  /// after any layout that changed its dimensions: the pane's entrance can
+  /// take several frames before the list has a real viewport, and counting
+  /// frames for that was a race. The rows share one height, so
+  /// `index × extent` is the offset the playing row starts at; the exact
+  /// `ensureVisible` after the jump is the safety net for a row that turns
+  /// out taller (a wrapped credit line), and does nothing when the estimate
+  /// was right.
+  void _landOn(int index, ScrollMetrics metrics) {
+    if (_landed) return;
+    if (index <= 0) {
+      _landed = true;
+
+      return;
+    }
+    // The extent has to be measured, never guessed: a constant a few dp off
+    // lands the playing row just outside the viewport, where it is not
+    // built and the exact correction below cannot reach it.
+    final extent = _rowExtent;
+    if (extent == null) return;
+    final target = index * extent;
+    // Not enough content laid out yet to reach it: a later notification,
+    // from the layout that knows the whole queue, will say otherwise.
+    if (metrics.maxScrollExtent < target) return;
+    _landed = true;
+    _scroll.jumpTo(
+      target.clamp(metrics.minScrollExtent, metrics.maxScrollExtent),
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final row = _currentRowKey.currentContext;
+      if (row == null) return;
+      Scrollable.ensureVisible(row, alignment: 0);
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1235,42 +1301,68 @@ class _UpNextTab extends StatelessWidget {
                     style: TextStyle(color: scheme.onSurfaceVariant),
                   ),
                 )
-              : ReorderableListView.builder(
-                  buildDefaultDragHandles: false,
-                  padding: const EdgeInsets.only(bottom: 16),
-                  itemCount: queue.length,
-                  onReorderItem: (oldIndex, newIndex) =>
-                      state.player.moveQueue(oldIndex, newIndex),
-                  itemBuilder: (context, i) {
-                    final t = queue[i];
+              : NotificationListener<ScrollMetricsNotification>(
+                  // The list's own layout says when there is a viewport to
+                  // land in; see [_landOn].
+                  onNotification: (note) {
+                    _landOn(index, note.metrics);
 
-                    return Dismissible(
-                      key: ValueKey('${t.videoId}#${occurrences[i]}'),
-                      direction: DismissDirection.endToStart,
-                      background: Container(
-                        alignment: Alignment.centerRight,
-                        padding: const EdgeInsets.only(right: 16),
-                        color: scheme.errorContainer,
-                        child: Icon(
-                          Icons.delete_outline_rounded,
-                          color: scheme.onErrorContainer,
-                        ),
-                      ),
-                      onDismissed: (_) =>
-                          _removeQueueTrack(context, state, i, t),
-                      child: _QueueRow(
-                        index: i,
-                        track: t,
-                        playing: i == index,
-                        onPlay: () => state.player.playAt(i),
-                        state: state,
-                      ),
-                    );
+                    return false;
                   },
+                  child: ReorderableListView.builder(
+                    scrollController: _scroll,
+                    buildDefaultDragHandles: false,
+                    padding: const EdgeInsets.only(bottom: 16),
+                    itemCount: queue.length,
+                    onReorderItem: (oldIndex, newIndex) =>
+                        state.player.moveQueue(oldIndex, newIndex),
+                    itemBuilder: (context, i) {
+                      final t = queue[i];
+
+                      return Dismissible(
+                        key: ValueKey('${t.videoId}#${occurrences[i]}'),
+                        direction: DismissDirection.endToStart,
+                        background: Container(
+                          alignment: Alignment.centerRight,
+                          padding: const EdgeInsets.only(right: 16),
+                          color: scheme.errorContainer,
+                          child: Icon(
+                            Icons.delete_outline_rounded,
+                            color: scheme.onErrorContainer,
+                          ),
+                        ),
+                        onDismissed: (_) =>
+                            _removeQueueTrack(context, state, i, t),
+                        // The first row measures the shared extent, the
+                        // playing row is where the opening landing corrects
+                        // itself to; every other row needs no key.
+                        child: KeyedSubtree(
+                          key: i == 0
+                              ? _firstRowKey
+                              : i == index
+                              ? _currentRowKey
+                              : null,
+                          child: _QueueRow(
+                            index: i,
+                            track: t,
+                            playing: i == index,
+                            onPlay: () => state.player.playAt(i),
+                            state: state,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
                 ),
         ),
       ],
     );
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
   }
 }
 
