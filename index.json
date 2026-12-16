@@ -1,6 +1,24 @@
 {
-  "latest": "6a2b8527",
+  "latest": "1ba5f3ca",
   "players": {
+    "1ba5f3ca": {
+      "created": "2026-12-16T13:50:34.114Z",
+      "solvedAt": "2026-12-16T13:50:34.114Z",
+      "bytes": 4260529,
+      "sha256": "4010da03b03ec77269e6a86bb2903fcfc3dbc513a55f8da248ed5ff6ac16a4fe",
+      "playerBytes": 3019711,
+      "playerSha256": "dec3f60844606683502f6ddeb6f92031e8aa0b1200b8364e7b051c3c95f45a1b",
+      "jsPath": "/s/player/1ba5f3ca/player_es6_tcl.vflset/en_US/base.js"
+    },
+    "fa0822aa": {
+      "created": "2026-12-16T13:50:32.841Z",
+      "solvedAt": "2026-12-16T13:50:32.841Z",
+      "bytes": 4257157,
+      "sha256": "6930cdf41fa855fc0ff0f277841ec4250a400f0f31817a88990357328f577f2c",
+      "playerBytes": 3016841,
+      "playerSha256": "3dcc780ab65c30e28ec79c877c8731f1182f01a5c3b9a6f5dc4829ed5e7c64fe",
+      "jsPath": "/s/player/fa0822aa/player_es6_tcl.vflset/en_US/base.js"
+    },
     "6a2b8527": {
       "created": "2026-12-14T18:13:09.556Z",
       "solvedAt": "2026-12-14T18:13:09.556Z",
@@ -27,24 +45,6 @@
       "playerBytes": 2765031,
       "playerSha256": "9c891d6438b6f6a2d52047b3c00e3bca5f923b64958716542dfc0df596ca900e",
       "jsPath": "/s/player/4478f82b/player_es6.vflset/en_US/base.js"
-    },
-    "05692067": {
-      "created": "2026-12-04T03:43:56.124Z",
-      "solvedAt": "2026-12-12T23:38:22.009Z",
-      "bytes": 3906613,
-      "sha256": "d5e25d34553585ce57b239362ef1b70d07722cf49a58b40699a539395d53eff0",
-      "playerBytes": 2762566,
-      "playerSha256": "68b1b891da03d9a9b9448c4462623dbe4eed88073e593775652f8d40bd99f018",
-      "jsPath": "/s/player/05692067/player_es6.vflset/en_US/base.js"
-    },
-    "21c1f4b5": {
-      "created": "2026-12-03T01:19:35.566Z",
-      "solvedAt": "2026-12-12T23:38:22.495Z",
-      "bytes": 3904880,
-      "sha256": "45c53e4663597895df1584e5b3b887317451756f405b01627b09fcacbb87471f",
-      "playerBytes": 2761208,
-      "playerSha256": "fd6e3f658b8608419a9cb32f593e64af2c20834f30e7117e718786b1286dd604",
-      "jsPath": "/s/player/21c1f4b5/player_es6.vflset/en_US/base.js"
     }
   }
 }
