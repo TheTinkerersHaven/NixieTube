@@ -1,6 +1,15 @@
 {
-  "latest": "1ba5f3ca",
+  "latest": "32ecd6ef",
   "players": {
+    "32ecd6ef": {
+      "created": "2026-12-18T08:59:27.455Z",
+      "solvedAt": "2026-12-18T08:59:27.455Z",
+      "bytes": 4265471,
+      "sha256": "7c27affb74d1cab27db19b0149d5a831bc14002578c3da306fa9e311833521d9",
+      "playerBytes": 3022971,
+      "playerSha256": "c63dc0c0f085ddd4def44d3d3d8ff5c731262198ae730b4ae510c2f896512d84",
+      "jsPath": "/s/player/32ecd6ef/player_es6_tcl.vflset/en_US/base.js"
+    },
     "1ba5f3ca": {
       "created": "2026-12-16T13:50:34.114Z",
       "solvedAt": "2026-12-16T13:50:34.114Z",
@@ -36,15 +45,6 @@
       "playerBytes": 2995178,
       "playerSha256": "0a2dc16a1d79d9dfa7dce7008d762826cf298ab8659ac63ff3180b3a23cbb6b8",
       "jsPath": "/s/player/b6fad11a/player_es6_tcl.vflset/en_US/base.js"
-    },
-    "4478f82b": {
-      "created": "2026-12-08T13:48:54.942Z",
-      "solvedAt": "2026-12-12T23:38:21.444Z",
-      "bytes": 3911320,
-      "sha256": "d2e7622e03c7ba01e11afa160f76240b7a8f56a19e6bfe73f180d57b935a830d",
-      "playerBytes": 2765031,
-      "playerSha256": "9c891d6438b6f6a2d52047b3c00e3bca5f923b64958716542dfc0df596ca900e",
-      "jsPath": "/s/player/4478f82b/player_es6.vflset/en_US/base.js"
     }
   }
 }
