@@ -29,7 +29,6 @@ import 'package:nixietube/ui/widgets/album_panel_desktop.dart';
 import 'package:nixietube/ui/widgets/album_panel_mobile.dart';
 import 'package:nixietube/ui/widgets/player_bar_mobile.dart';
 import 'package:provider/provider.dart';
-import 'package:silky_scroll/silky_scroll.dart';
 
 import 'fakes.dart';
 
@@ -100,7 +99,7 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
       await tester.drag(
-        find.byType(SilkySingleChildScrollView),
+        find.byType(SingleChildScrollView),
         const Offset(0, -600),
       );
       await tester.pump();

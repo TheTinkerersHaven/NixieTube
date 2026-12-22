@@ -8,6 +8,7 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
@@ -831,7 +832,7 @@ void main() {
   group('stage identity', () {
     /// The title's size, as the stage sets it: the same number the style
     /// carries, pinned so a quiet change to the scale shows up here.
-    const titleSize = 23.0;
+    const titleSize = 25.0;
 
     /// The ceiling a line that fits stays well under, as a share of the
     /// window the test opens: a quarter of it, while the column itself is
@@ -911,5 +912,73 @@ void main() {
       expect(find.text(long.title), findsOneWidget);
       expect(find.byType(ShaderMask), findsWidgets);
     });
+
+    testWidgets(
+      'an overflowing line scrolls linearly with pauses at the ends',
+      (
+        tester,
+      ) async {
+        const long = Track(
+          videoId: 'v2',
+          title: 'An Extremely Long Track Title That Keeps Going And Going And Going',
+          artists: [ArtistRef('ISOxo')],
+          album: AlbumRef('Some Album'),
+          durationSec: 180,
+        );
+        await open(tester, long);
+        // Let post-frame overflow measurement settle.
+        await tester.pump();
+
+        final scrollView = tester.widget<SingleChildScrollView>(
+          find.ancestor(
+            of: find.text(long.title),
+            matching: find.byType(SingleChildScrollView),
+          ),
+        );
+        final controller = scrollView.controller;
+        expect(controller, isNotNull);
+        if (controller == null) return;
+        expect(controller.offset, 0);
+
+        final gesture = await tester.createGesture(
+          kind: PointerDeviceKind.mouse,
+        );
+        await gesture.addPointer(location: Offset.zero);
+        addTearDown(gesture.removePointer);
+        await gesture.moveTo(
+          tester.getTopLeft(find.text(long.title)) + const Offset(16, 8),
+        );
+        await tester.pump();
+
+        // Advance past the short soft-start ramp into the linear middle:
+        // two equal intervals advance by the same distance.
+        const paceTolerance = 2.0;
+        const endTolerance = 0.5;
+        await tester.pump(const Duration(seconds: 4));
+        final firstOffset = controller.offset;
+        expect(firstOffset, greaterThan(0));
+        await tester.pump(const Duration(milliseconds: 500));
+        final midOffset = controller.offset;
+        await tester.pump(const Duration(milliseconds: 500));
+        final laterOffset = controller.offset;
+        expect(
+          laterOffset - midOffset,
+          closeTo(midOffset - firstOffset, paceTolerance),
+        );
+
+        // Finish scrolling to the end and verify it pauses at maxScrollExtent.
+        await tester.pump(const Duration(seconds: 22));
+        final endOffset = controller.position.maxScrollExtent;
+        expect(controller.offset, closeTo(endOffset, endTolerance));
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(controller.offset, closeTo(endOffset, endTolerance));
+
+        // Leaving cancels the loop and glides back to 0.
+        await gesture.moveTo(Offset.zero);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(controller.offset, 0);
+      },
+    );
   });
 }

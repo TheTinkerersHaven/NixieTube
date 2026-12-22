@@ -101,9 +101,8 @@ enum _SettingsCategory {
 
 /// Whether the index offers [category] on this host.
 ///
-/// Only App updates is host-dependent: a phone build cannot replace its own
-/// binary, and the release page it would send the user to carries the Linux
-/// AppImage alone.
+/// Only App updates is host-dependent: Android has an APK installer flow,
+/// while iOS has no sideloading path in this build.
 bool _offeredHere(_SettingsCategory category) =>
     category != _SettingsCategory.updates ||
     supportsSelfUpdate(currentPlatform());
@@ -128,10 +127,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   /// The categories this host offers, in the order the index shows them.
   ///
-  /// A phone drops App updates: the release page carries the Linux
-  /// AppImage, and a phone build has no executable of its own to replace,
-  /// so the row would open a page with nothing usable on it. The version is
-  /// still on the index footer.
+  /// iOS drops App updates because it has no install path here. Android
+  /// keeps the row and hands its APK to the system installer; the version
+  /// remains on the index footer everywhere.
   List<_SettingsCategory> _categories() => [
     for (final category in _SettingsCategory.values)
       if (_offeredHere(category)) category,
@@ -3174,6 +3172,7 @@ class _AppUpdatesCard extends StatelessWidget {
     final applied = context.select<AppState, bool>((s) => s.updateApplied);
     final failed = context.select<AppState, bool>((s) => s.updateFailed);
     final canInstall = state.canInstallUpdates;
+    final inPlace = state.canInstallUpdatesInPlace;
     final busy = checking || applying;
     final bodyStyle = Theme.of(context).textTheme.bodySmall
         ?.copyWith(color: scheme.onSurfaceVariant);
@@ -3188,9 +3187,8 @@ class _AppUpdatesCard extends StatelessWidget {
         Text(_currentVersion, style: bodyStyle),
         const SizedBox(height: 12),
         if (!canInstall) ...[
-          // A phone (or a build run from the SDK) has no executable of
-          // its own to replace, so "install" would be a dead button:
-          // the release page is the whole flow.
+          // A build run from the SDK has no AppImage to replace, so
+          // "install" would be a dead button: the release page is the flow.
           Text(
             'This build cannot replace its own binary, so updates are '
             'installed from the release page.',
@@ -3224,16 +3222,37 @@ class _AppUpdatesCard extends StatelessWidget {
             const LinearProgressIndicator()
           else if (applied)
             Text(
-              'Update installed. Restart NixieTube to use the new version.',
+              inPlace
+                  ? 'Update installed. Restart NixieTube to use the new version.'
+                  : 'Update downloaded. Confirm the installation in Android.',
               style: Theme.of(context).textTheme.bodySmall
                   ?.copyWith(color: scheme.primary),
             )
           else if (failed)
-            Text(
-              'The update could not be installed. Download the new AppImage '
-              'from the release page instead.',
-              style: Theme.of(context).textTheme.bodySmall
-                  ?.copyWith(color: scheme.error),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  inPlace
+                      ? 'The update could not be installed. Download the new '
+                            'AppImage from the release page instead.'
+                      : 'The update could not be opened. Allow NixieTube to '
+                            'install apps in Android settings, then try again.',
+                  style: Theme.of(context).textTheme.bodySmall
+                      ?.copyWith(color: scheme.error),
+                ),
+                if (!inPlace) ...[
+                  const SizedBox(height: 8),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: M3EOutlinedButton.icon(
+                      onPressed: () => unawaited(state.openReleasesPage()),
+                      icon: const Icon(Icons.open_in_new_rounded),
+                      label: const Text('Open the download page'),
+                    ),
+                  ),
+                ],
+              ],
             )
           else if (info != null)
             Column(

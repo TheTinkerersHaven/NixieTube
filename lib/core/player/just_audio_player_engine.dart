@@ -261,6 +261,14 @@ class JustAudioPlayerEngine implements PlayerEngine {
   @override
   Future<void> stop() async {
     if (_released) return;
+    // A load can finish after the platform has been stopped. Invalidate its
+    // generation and wake the open waiter so that continuation cannot issue
+    // a fresh play over the stopped state.
+    _playGen++;
+    final open = _openFailure;
+    if (open != null && !open.isCompleted) {
+      open.complete('superseded');
+    }
     try {
       await _player.stop();
     } on Object catch (_) {}

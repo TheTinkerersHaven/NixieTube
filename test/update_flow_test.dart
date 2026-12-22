@@ -7,6 +7,7 @@ import 'package:nixietube/main.dart';
 import 'package:nixietube/sys/discord.dart';
 import 'package:nixietube/sys/lastfm.dart';
 import 'package:nixietube/sys/mpris.dart';
+import 'package:nixietube/sys/platform_features.dart';
 import 'package:nixietube/sys/updater.dart';
 import 'package:nixietube/ui/app_state.dart';
 
@@ -22,18 +23,27 @@ const _info = UpdateInfo(
 );
 
 class _FakeUpdater extends Updater {
-  _FakeUpdater(this.info, {this.installable = true});
+  _FakeUpdater(
+    this.info, {
+    this.installable = true,
+    this.packageInstallable = false,
+  });
 
   final UpdateInfo? info;
 
-  /// Whether this build can replace its own binary. Phones cannot, and
-  /// the UI then offers the release page instead of an install button.
+  /// Whether this build can replace its own binary directly.
   final bool installable;
+
+  /// Whether this build can hand an APK to Android's installer.
+  final bool packageInstallable;
   int checks = 0;
   UpdateInfo? applied;
 
   @override
   bool get canInstallInPlace => installable;
+
+  @override
+  bool get canInstallPackage => packageInstallable;
 
   @override
   Future<UpdateInfo?> checkForUpdates() async {
@@ -46,7 +56,9 @@ class _FakeUpdater extends Updater {
   Future<String?> applyUpdate(UpdateInfo info) async {
     applied = info;
 
-    return '/tmp/NixieTube.AppImage';
+    return packageInstallable
+        ? '/tmp/NixieTube.apk'
+        : '/tmp/NixieTube.AppImage';
   }
 }
 
@@ -56,9 +68,14 @@ class _FakeUpdater extends Updater {
 Future<(AppState, _FakeUpdater)> _pumpApp(
   WidgetTester tester, {
   bool installable = true,
+  bool packageInstallable = false,
   List<String>? opened,
 }) async {
-  final updater = _FakeUpdater(_info, installable: installable);
+  final updater = _FakeUpdater(
+    _info,
+    installable: installable,
+    packageInstallable: packageInstallable,
+  );
   final state = await bootAppState(
     tube: FakeTube(),
     updater: updater,
@@ -147,6 +164,39 @@ void main() {
     expect(
       find.text('Update installed. Restart NixieTube to use the new version.'),
       findsOneWidget,
+    );
+  });
+
+  testWidgets('Android hands the APK to the system installer', (tester) async {
+    debugHostOverride = AppPlatform.android;
+    addTearDown(() => debugHostOverride = null);
+    final (state, updater) = await _pumpApp(
+      tester,
+      installable: false,
+      packageInstallable: true,
+    );
+    await state.checkForUpdates();
+    await tester.pump();
+
+    expect(find.text('Install'), findsOneWidget);
+    state.openAppUpdates();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('Check for updates'), findsOneWidget);
+
+    await _tapText(tester, 'Install update');
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    expect(updater.applied, same(_info));
+    expect(
+      find.text('Update downloaded. Confirm the installation in Android.'),
+      findsOneWidget,
+    );
+    expect(
+      find.text('Update installed. Restart NixieTube to use the new version.'),
+      findsNothing,
     );
   });
 

@@ -192,6 +192,7 @@ class ResolvedStream {
     this.cacheable = true,
     this.rangeLimited = false,
     this.loudnessDb,
+    this.hlsUrl,
   });
 
   /// The direct audio URL the engine opens; it carries the signature the edge
@@ -222,7 +223,8 @@ class ResolvedStream {
   /// The player response of the web client names it per format, or once
   /// for the whole track (`playerConfig.audioConfig`), and YouTube's own
   /// player scales the output by `-loudnessDb` to reach the reference.
-  /// The native clients omit it, so normalisation is a no-op there.
+  /// VISIONOS carries it per format too (probed live); the VR/TV clients
+  /// may omit it, and there normalisation has nothing to apply.
   final double? loudnessDb;
 
   /// Track length from the same player response, or 0 when absent. The
@@ -230,6 +232,33 @@ class ResolvedStream {
   /// gets its length for free; that is the only source signed-out
   /// sessions have (list rows themselves never carry one).
   final int durationSec;
+
+  /// The HLS manifest the same response offered, or null when it named
+  /// none. Playback prefers its rendition (see `_finish`): segments are
+  /// separate requests, so the edge's per-URL byte budget never comes
+  /// up, at the cost of the proxy capture a progressive play makes.
+  final String? hlsUrl;
+
+  /// This stream with some fields replaced — the url fixes answer back.
+  ResolvedStream copyWith({
+    String? url,
+    int? bitrate,
+    String? codec,
+    int? durationSec,
+    bool? cacheable,
+    bool? rangeLimited,
+    double? loudnessDb,
+    String? hlsUrl,
+  }) => ResolvedStream(
+    url: url ?? this.url,
+    bitrate: bitrate ?? this.bitrate,
+    codec: codec ?? this.codec,
+    durationSec: durationSec ?? this.durationSec,
+    cacheable: cacheable ?? this.cacheable,
+    rangeLimited: rangeLimited ?? this.rangeLimited,
+    loudnessDb: loudnessDb ?? this.loudnessDb,
+    hlsUrl: hlsUrl ?? this.hlsUrl,
+  );
 }
 
 /// Why a [StreamResolver.resolve] answered nothing.
@@ -260,6 +289,15 @@ double? _numOf(dynamic node) => switch (node) {
 /// The reference level YouTube normalises to, used when a response names
 /// the track's absolute loudness but not the distance from that target.
 const _defaultLoudnessTargetLkfs = -14.0;
+
+/// Bits in a byte, for turning a rendition's `clen` over its `dur` into
+/// a bitrate estimate.
+const _bitsPerByte = 8;
+
+/// Milliseconds in a second and bits in a kilobit, for the media
+/// playlist's bitrate sums.
+const _msPerSecond = 1000;
+const _bitsPerKilo = 1000;
 
 /// How far [format] of [res] sits above YouTube's loudness reference.
 ///
@@ -306,6 +344,28 @@ class _CacheEntry {
 
   final ResolvedStream stream;
   final DateTime expiry;
+}
+
+/// One HLS master-playlist choice. [bandwidth] drives the quality ceiling;
+/// [bitrate] is what the interface reports, preferring the declared average.
+/// A rendition that names neither is 0: the interface then shows no number,
+/// rather than the direct format's bitrate, which is another stream's.
+class _HlsRendition {
+  const _HlsRendition({
+    required this.url,
+    required this.bandwidth,
+    this.averageBandwidth,
+    this.audioOnly = true,
+    this.isDefault = false,
+  });
+
+  final String url;
+  final int bandwidth;
+  final int? averageBandwidth;
+  final bool audioOnly;
+  final bool isDefault;
+
+  int get bitrate => averageBandwidth ?? bandwidth;
 }
 
 /// The stream to play from [streams] at [quality].
@@ -355,6 +415,7 @@ class StreamResolver {
     this.challengeSolver,
     this.presolvedPlayers,
     this.quality,
+    this.hlsManifestTimeout = const Duration(seconds: 30),
   }) : _dio = dio ?? newHttpClient(),
        _auth = cookie == null
            ? auth
@@ -385,6 +446,11 @@ class StreamResolver {
   /// settings change applies to the next track. Null or [AudioQuality.auto]
   /// takes whatever is best.
   final AudioQuality Function()? quality;
+
+  /// Upper bound for reading an HLS manifest. The default client has no
+  /// socket timeouts of its own, so without this a blackholed manifest can
+  /// hold the whole play request open instead of falling back to progressive.
+  final Duration hlsManifestTimeout;
 
   /// Why the last [resolve] answered nothing, so the player can say whether
   /// to check the connection or the track. [ResolveFailure.none] after a
@@ -428,6 +494,10 @@ class StreamResolver {
 
   /// The visitor fetch in flight, shared by every caller that needs one.
   Future<String?>? _visitorFetch;
+
+  /// A forced refresh queued behind an older fetch, shared by all callers
+  /// that asked for the new visitor generation.
+  Future<String?>? _visitorRefresh;
 
   /// Updates the complete auth session used by authenticated player clients.
   set auth(AuthSession value) => _auth = value;
@@ -513,10 +583,13 @@ class StreamResolver {
   /// [proxy] wraps range-limited URLs in the loopback proxy (the default).
   /// [force] bypasses the cache; the proxy uses it when it needs a fresh
   /// raw URL after the edge's per-URL budget runs out.
+  /// [preferHls] (the default) hands back the response's HLS rendition
+  /// when it offered one; the proxy's re-resolve passes false.
   Future<ResolvedStream?> resolve(
     String videoId, {
     bool proxy = true,
     bool force = false,
+    bool preferHls = true,
   }) async {
     lastFailure = ResolveFailure.none;
     // Shared by every client this resolve tries, so the visitor id is
@@ -533,7 +606,12 @@ class StreamResolver {
       // back instead skips the proxy, and a range-limited URL opens, plays
       // a fraction of a second and then stalls — every skip served from
       // this cache played the wrong thing or nothing at all.
-      return await _finish(videoId, entry.stream, proxy);
+      return await _finish(
+        videoId,
+        entry.stream,
+        proxy,
+        preferHls: preferHls,
+      );
     }
 
     final provider = _authProvider;
@@ -557,7 +635,7 @@ class StreamResolver {
     if (anonymous != null) {
       _rememberStream(videoId, anonymous);
 
-      return await _finish(videoId, anonymous, proxy);
+      return await _finish(videoId, anonymous, proxy, preferHls: preferHls);
     }
     final hasCookie = _auth.cookie?.isNotEmpty ?? false;
     if (hasCookie) {
@@ -581,7 +659,7 @@ class StreamResolver {
       if (solved != null) {
         _rememberStream(videoId, solved);
 
-        return await _finish(videoId, solved, proxy);
+        return await _finish(videoId, solved, proxy, preferHls: preferHls);
       }
       // The cookie session's other clients, for tracks WEB_REMIX refuses
       // or the solver cannot read. Their URLs are range-limited too.
@@ -599,7 +677,7 @@ class StreamResolver {
         if (stream != null) {
           _rememberStream(videoId, stream);
 
-          return await _finish(videoId, stream, proxy);
+          return await _finish(videoId, stream, proxy, preferHls: preferHls);
         }
       }
     } else {
@@ -615,7 +693,7 @@ class StreamResolver {
         if (stream != null) {
           _rememberStream(videoId, stream);
 
-          return await _finish(videoId, stream, proxy);
+          return await _finish(videoId, stream, proxy, preferHls: preferHls);
         }
       }
     }
@@ -626,6 +704,58 @@ class StreamResolver {
     _log.w('No playable stream for $videoId (${lastFailure.name})');
 
     return null;
+  }
+
+  /// Resolves [videoId]'s HLS manifest as a stream, or null when the player
+  /// offers none.
+  ///
+  /// The manifest's segments are separate requests, each with its own
+  /// delivery budget, so this is the way past the edge's megabyte ceiling
+  /// that cuts a progressive URL mid-track: the same track resolves to one
+  /// long response there, and only replacing the player's source can switch.
+  /// Never cacheable and never proxied: the engine reads the manifest and
+  /// its segments itself.
+  Future<ResolvedStream?> resolveHls(String videoId) async {
+    final visitor = await _visitorData(false);
+    dynamic res;
+    try {
+      res = await _playerRequest(videoId, _visionos, visitor);
+    } on Object catch (error) {
+      _noteTransportFailure(error);
+      _log.w('HLS probe failed for $videoId: $error');
+
+      return null;
+    }
+    final status = str(nav(res, const ['playabilityStatus', 'status']));
+    if (status != null && status != 'OK') {
+      _log.d('HLS probe for $videoId: status=$status');
+
+      return null;
+    }
+    final hls = str(nav(res, const ['streamingData', 'hlsManifestUrl']));
+    if (hls == null || hls.isEmpty) {
+      _log.d('No HLS manifest for $videoId');
+
+      return null;
+    }
+    // The media playlist, not the master: the engine then never chooses
+    // for itself (a master could hand it a video rendition again). The
+    // cache parses it as a playlist with no variants and takes it as is.
+    final rendition = await _hlsRendition(hls);
+    if (rendition == null) {
+      _log.d('HLS manifest for $videoId did not answer');
+
+      return null;
+    }
+    _log.i('HLS manifest for $videoId');
+
+    return ResolvedStream(
+      url: rendition.url,
+      bitrate: rendition.bitrate,
+      codec: 'hls',
+      durationSec: _lengthOf(res) ?? 0,
+      cacheable: false,
+    );
   }
 
   /// Records a failure that never reached YouTube, which is the one the
@@ -664,17 +794,41 @@ class StreamResolver {
         DateTime.now().difference(visitorAt) < visitorTtl) {
       return _visitor;
     }
+    final pendingRefresh = _visitorRefresh;
+    if (pendingRefresh != null) return pendingRefresh;
     // One fetch at a time: a burst of resolves (a shelf of tiles, a retry
     // racing the prefetch) would otherwise each download the homepage.
     final running = _visitorFetch;
-    if (running != null) return running;
-    final fetch = _fetchVisitor();
-    _visitorFetch = fetch;
-    try {
-      return await fetch;
-    } finally {
-      if (identical(_visitorFetch, fetch)) _visitorFetch = null;
+    if (running != null) {
+      if (!refresh) return running;
+      // A refresh must not inherit the visitor the old fetch was already
+      // bringing back. Queue one new generation and share it with every
+      // other caller that asks for a refresh while this one is pending.
+      late final Future<String?> next;
+      next = running.then((_) => _startVisitorFetch()).whenComplete(() {
+        if (identical(_visitorRefresh, next)) _visitorRefresh = null;
+      });
+      _visitorRefresh = next;
+
+      return next;
     }
+    final fetch = _startVisitorFetch();
+    if (refresh) _visitorRefresh = fetch;
+
+    return fetch;
+  }
+
+  /// Starts one tracked homepage read. Cleanup is part of the returned
+  /// future, so a refresh chained behind it cannot observe a stale handle.
+  Future<String?> _startVisitorFetch() {
+    late final Future<String?> tracked;
+    tracked = _fetchVisitor().whenComplete(() {
+      if (identical(_visitorFetch, tracked)) _visitorFetch = null;
+      if (identical(_visitorRefresh, tracked)) _visitorRefresh = null;
+    });
+    _visitorFetch = tracked;
+
+    return tracked;
   }
 
   Future<String?> _fetchVisitor() async {
@@ -1149,27 +1303,14 @@ class StreamResolver {
     // request, while the same URL answers the proxy's own request.
     final tokenized = streamToken != null && streamToken.isNotEmpty;
     if (tokenized && stream.codec != 'hls') {
-      return ResolvedStream(
+      return stream.copyWith(
         url: _appendQuery(stream.url, 'pot', streamToken),
-        bitrate: stream.bitrate,
-        codec: stream.codec,
-        durationSec: stream.durationSec,
-        cacheable: stream.cacheable,
         rangeLimited: client.rangeLimited,
-        loudnessDb: stream.loudnessDb,
       );
     }
     if (!client.rangeLimited) return stream;
 
-    return ResolvedStream(
-      url: stream.url,
-      bitrate: stream.bitrate,
-      codec: stream.codec,
-      durationSec: stream.durationSec,
-      cacheable: stream.cacheable,
-      rangeLimited: true,
-      loudnessDb: stream.loudnessDb,
-    );
+    return stream.copyWith(rangeLimited: true);
   }
 
   /// Solves the raw player script after a published artifact failed.
@@ -1181,8 +1322,9 @@ class StreamResolver {
     _ChallengeSource source,
     List<_CipherFormat> ciphered,
     Set<String> nChallenges,
-    ChallengeSolver solver,
-  ) async {
+    ChallengeSolver solver, {
+    String? hlsUrl,
+  }) async {
     try {
       await _presolvedFor(source.playerId, invalidate: true);
       final js = await _playerScript(authenticated: true);
@@ -1195,7 +1337,7 @@ class StreamResolver {
       );
 
       // Reuse the ordinary post-solve URL assembly.
-      return _streamFromSolved(ciphered, solved);
+      return _streamFromSolved(ciphered, solved, hlsUrl: hlsUrl);
     } on Object catch (error) {
       _log.w('Cipher solve fallback failed: $error');
 
@@ -1210,12 +1352,36 @@ class StreamResolver {
   /// when its URL serves ranges directly: the cache only sees what the
   /// proxy relays, and a loopback URL stays valid for the whole track
   /// instead of expiring with the signed one underneath it.
+  ///
+  /// Playback prefers the response's HLS rendition when one was offered
+  /// ([preferHls]): the engine fetches the manifest and its segments
+  /// itself, each segment its own request with its own delivery budget —
+  /// the megabyte wall, the bounded-chunk proxying and the re-resolve on
+  /// refusal all fall away, and a deciphered track needs no solver at
+  /// all when its response carries a manifest. The cost is the proxy
+  /// capture: a streamed track is no longer stored by being heard (the
+  /// queue-ahead downloads still fill the cache). Callers that splice
+  /// ranges of one file — the proxy's own re-resolve — pass
+  /// `preferHls: false` and get the progressive URL untouched.
   Future<ResolvedStream?> _finish(
     String videoId,
     ResolvedStream? stream,
-    bool proxy,
-  ) async {
+    bool proxy, {
+    bool preferHls = true,
+  }) async {
     if (stream == null) return null;
+    final hlsUrl = stream.hlsUrl;
+    if (preferHls && hlsUrl != null) {
+      final hls = await _hlsVariantStream(videoId, stream, hlsUrl);
+      if (hls != null) {
+        // The rendition replaces the direct URL as the reusable form:
+        // replaying it needs no manifest fetch until the TTL lands.
+        _rememberStream(videoId, hls);
+        _log.d('stream for $videoId: hls ${_shapeOf(hls.url)}');
+
+        return hls;
+      }
+    }
     final cached = StreamProxy.instance.servesCache;
     final wanted =
         proxy && stream.codec != 'hls' && (stream.rangeLimited || cached);
@@ -1230,6 +1396,288 @@ class StreamResolver {
     }
 
     return proxied;
+  }
+
+  /// The HLS rendition of [source]: the media playlist its manifest
+  /// names for the bitrate the quality setting allows, carrying the
+  /// direct format's duration and loudness (the rendition itself names
+  /// neither where the pill and the normaliser can read them). Null
+  /// when the manifest does not answer or names no variant — the caller
+  /// keeps the progressive stream then.
+  Future<ResolvedStream?> _hlsVariantStream(
+    String videoId,
+    ResolvedStream source,
+    String manifestUrl,
+  ) async {
+    final rendition = await _hlsRendition(manifestUrl);
+    if (rendition == null) {
+      _log.d('HLS manifest for $videoId unavailable');
+
+      return null;
+    }
+
+    // The rendition's own number, else what its media playlist states.
+    // The direct format's bitrate describes another stream, and borrowing
+    // it made every HLS song read the same constant.
+    final bitrate = rendition.bitrate > 0
+        ? rendition.bitrate
+        : await _playlistBitrate(rendition.url);
+
+    return ResolvedStream(
+      url: rendition.url,
+      bitrate: bitrate,
+      codec: 'hls',
+      durationSec: source.durationSec,
+      loudnessDb: source.loudnessDb,
+    );
+  }
+
+  /// The media playlist [manifestUrl] names, at the quality ceiling's
+  /// rendition: the master itself when it is already a media playlist or
+  /// names no variants, with any bitrate its own URI carries. Null when it
+  /// does not answer or is not an HLS playlist at all.
+  Future<_HlsRendition?> _hlsRendition(String manifestUrl) async {
+    final master = await _manifestText(manifestUrl);
+    if (master == null) return null;
+    final firstLine = master
+        .split('\n')
+        .map((l) => l.trim())
+        .firstWhere((l) => l.isNotEmpty, orElse: () => '');
+    if (!firstLine.startsWith('#EXTM3U')) return null;
+    final picked = _pickHlsVariant(
+      master,
+      manifestUrl,
+      quality?.call().maxBitrate,
+    );
+
+    if (picked != null) return picked;
+    final estimated = _estimateBandwidth(manifestUrl);
+
+    return _HlsRendition(
+      url: manifestUrl,
+      bandwidth: estimated,
+      // The media playlist is already in hand: read the bitrate it states
+      // here instead of fetching the same URL a second time.
+      averageBandwidth: estimated > 0 ? null : _bitrateFromPlaylist(master),
+    );
+  }
+
+  /// A rendition's bitrate read from its own media playlist, or 0 when it
+  /// states none. The master often names no bandwidth for its audio
+  /// renditions; their playlists are the next honest source.
+  Future<int> _playlistBitrate(String url) async {
+    final text = await _manifestText(url);
+
+    return text == null ? 0 : _bitrateFromPlaylist(text) ?? 0;
+  }
+
+  /// Fetches a playlist body, bounded by [hlsManifestTimeout] like the
+  /// master read. Null when it does not answer.
+  Future<String?> _manifestText(String url) async {
+    try {
+      final res = await _dio
+          .get<String>(url, options: Options(responseType: ResponseType.plain))
+          .timeout(hlsManifestTimeout);
+
+      return res.data ?? '';
+    } on Object catch (error) {
+      _log.d('HLS playlist unavailable: $error');
+
+      return null;
+    }
+  }
+
+  /// The bitrate a media playlist states or implies, in bps: the
+  /// `#EXT-X-BITRATE` tags weighted by the durations they cover, else the
+  /// bytes the segments name (`#EXT-X-BYTERANGE`, or `clen` in the URI)
+  /// over those durations. Null when it names neither.
+  static int? _bitrateFromPlaylist(String playlist) {
+    const bitrateTag = '#EXT-X-BITRATE:';
+    const rangeTag = '#EXT-X-BYTERANGE:';
+    const durationTag = '#EXTINF:';
+    var statedBpsMs = 0;
+    var statedMs = 0;
+    var segmentBytes = 0;
+    var segmentMs = 0;
+    var pendingKbps = 0;
+    int? pendingRange;
+    var lastMs = 0;
+    for (final raw in playlist.split('\n')) {
+      final line = raw.trim();
+      if (line.startsWith(bitrateTag)) {
+        pendingKbps = int.tryParse(line.substring(bitrateTag.length)) ?? 0;
+      } else if (line.startsWith(rangeTag)) {
+        pendingRange = int.tryParse(
+          line.substring(rangeTag.length).split('@').first.trim(),
+        );
+      } else if (line.startsWith(durationTag)) {
+        final seconds = double.tryParse(
+          line.substring(durationTag.length).split(',').first,
+        );
+        lastMs = ((seconds ?? 0) * _msPerSecond).round();
+        if (pendingKbps > 0) {
+          statedBpsMs += pendingKbps * _bitsPerKilo * lastMs;
+          statedMs += lastMs;
+        }
+      } else if (line.isNotEmpty && !line.startsWith('#')) {
+        segmentBytes += pendingRange ?? _uriParam(line, 'clen') ?? 0;
+        pendingRange = null;
+        segmentMs += lastMs;
+      }
+    }
+    if (statedMs > 0) return statedBpsMs ~/ statedMs;
+    if (segmentMs > 0 && segmentBytes > 0) {
+      return segmentBytes * _bitsPerByte * _msPerSecond ~/ segmentMs;
+    }
+
+    return null;
+  }
+
+  /// The variant of [master] to play: an audio rendition (`EXT-X-MEDIA`
+  /// `TYPE=AUDIO`) when the master names any — those are the music
+  /// renditions, estimated from the `clen`/`dur` their URI carries — else
+  /// the highest-bandwidth variant with no video codec. Within the pool
+  /// the highest bandwidth the ceiling allows wins, or the lowest when
+  /// every rendition sits above it (mirroring [bestStreamFor]). Null when
+  /// the master names neither — it is a media playlist already.
+  static _HlsRendition? _pickHlsVariant(
+    String master,
+    String manifestUrl,
+    int? ceilingBps,
+  ) {
+    final lines = master.split('\n');
+    final audios = <_HlsRendition>[];
+    final variants = <_HlsRendition>[];
+    for (var i = 0; i < lines.length; i++) {
+      final line = lines[i].trim();
+      if (line.startsWith('#EXT-X-MEDIA:')) {
+        if (!line.contains('TYPE=AUDIO')) continue;
+        final uri = RegExp('URI="([^"]+)"').firstMatch(line)?.group(1);
+        if (uri == null) continue;
+        audios.add(
+          _HlsRendition(
+            url: Uri.parse(manifestUrl).resolve(uri).toString(),
+            bandwidth: _estimateBandwidth(uri),
+            isDefault: line.contains('DEFAULT=YES'),
+          ),
+        );
+        continue;
+      }
+      if (!line.startsWith('#EXT-X-STREAM-INF')) continue;
+      String? uri;
+      for (var j = i + 1; j < lines.length; j++) {
+        final candidate = lines[j].trim();
+        if (candidate.isEmpty || candidate.startsWith('#')) continue;
+        uri = candidate;
+        break;
+      }
+      if (uri == null) continue;
+      final bandwidth =
+          int.tryParse(
+            RegExp(
+                  r'(?:^|[:,])BANDWIDTH=(\d+)',
+                ).firstMatch(line)?.group(1) ??
+                '',
+          ) ??
+          0;
+      final declaredAverage = int.tryParse(
+        RegExp(
+              r'(?:^|[:,])AVERAGE-BANDWIDTH=(\d+)',
+            ).firstMatch(line)?.group(1) ??
+            '',
+      );
+      final estimated = _estimateBandwidth(uri);
+      final codecs =
+          RegExp('CODECS="([^"]*)"').firstMatch(line)?.group(1) ?? '';
+      final audioOnly =
+          !line.contains('RESOLUTION=') && !_hasVideoCodec(codecs);
+      variants.add(
+        _HlsRendition(
+          url: Uri.parse(manifestUrl).resolve(uri).toString(),
+          bandwidth: bandwidth,
+          averageBandwidth:
+              declaredAverage ?? (estimated > 0 ? estimated : null),
+          audioOnly: audioOnly,
+        ),
+      );
+    }
+
+    if (audios.isNotEmpty) {
+      if (audios.every((a) => a.bandwidth <= 0)) {
+        return audios.where((a) => a.isDefault).firstOrNull ?? audios.first;
+      }
+
+      return _pickByCeiling(audios, ceilingBps);
+    }
+    if (variants.isEmpty) return null;
+    final pool = variants.any((v) => v.audioOnly)
+        ? variants.where((v) => v.audioOnly).toList()
+        : variants;
+
+    return _pickByCeiling(pool, ceilingBps);
+  }
+
+  /// The highest-bandwidth entry at or under [ceilingBps], or the lowest
+  /// when every entry sits above it.
+  static _HlsRendition? _pickByCeiling(
+    List<_HlsRendition> pool,
+    int? ceilingBps,
+  ) {
+    _HlsRendition? best;
+    _HlsRendition? lowest;
+    for (final v in pool) {
+      if (lowest == null || v.bandwidth < lowest.bandwidth) lowest = v;
+      if (ceilingBps != null && v.bandwidth > ceilingBps) continue;
+      if (best == null || v.bandwidth > best.bandwidth) best = v;
+    }
+
+    return best ?? lowest;
+  }
+
+  /// Whether a `CODECS` list names a video codec. Token-based, because
+  /// the substrings lie: `vp09` does not contain `vp9`, and `mp4a` must
+  /// not match a video prefix hunt.
+  static bool _hasVideoCodec(String codecs) {
+    const videoPrefixes = [
+      'avc',
+      'hev',
+      'hvc',
+      'vp8',
+      'vp9',
+      'vp09',
+      'av01',
+      'mp4v',
+    ];
+
+    return codecs
+        .split(',')
+        .map((t) => t.trim())
+        .any(
+          (token) => videoPrefixes.any((prefix) => token.startsWith(prefix)),
+        );
+  }
+
+  /// Bitrate estimated from the `clen`/`dur` path parameters a
+  /// googlevideo rendition URI carries, in bps; 0 when it names neither.
+  static int _estimateBandwidth(String uri) {
+    final clen = _uriParam(uri, 'clen');
+    final dur = _uriParam(uri, 'dur');
+    if (clen == null || dur == null || dur <= 0) return 0;
+
+    return clen * _bitsPerByte ~/ dur;
+  }
+
+  /// The integer a googlevideo URI path parameter carries, written
+  /// either plainly (`clen=123`) or percent-encoded (`clen%3D123%3B`).
+  static int? _uriParam(String uri, String name) {
+    final at = uri.indexOf(name);
+    if (at < 0) return null;
+    final match = RegExp(
+      r'^(?:%3D|=)(\d+)',
+    ).firstMatch(uri.substring(at + name.length));
+    final digits = match?.group(1);
+
+    return digits == null ? null : int.tryParse(digits);
   }
 
   /// What a resolved URL carries, for the log: the host, and whether the
@@ -1292,6 +1740,7 @@ class StreamResolver {
     dynamic res,
   ) {
     final length = _lengthOf(res);
+    final hlsUrl = str(nav(res, ['streamingData', 'hlsManifestUrl']));
     final direct = <ResolvedStream>[];
     final ciphered = <_CipherFormat>[];
     for (final key in ['adaptiveFormats', 'formats']) {
@@ -1311,6 +1760,7 @@ class StreamResolver {
               codec: _codecOf(mime),
               durationSec: length ?? 0,
               loudnessDb: _loudnessOf(res, format),
+              hlsUrl: hlsUrl,
             ),
           );
           continue;
@@ -1418,6 +1868,7 @@ class StreamResolver {
           ciphered,
           nChallenges,
           solver,
+          hlsUrl: str(nav(res, const ['streamingData', 'hlsManifestUrl'])),
         );
         if (retried != null) return retried;
       }
@@ -1426,20 +1877,18 @@ class StreamResolver {
     }
 
     for (final format in ciphered) {
-      final signed = _solvedStream(format, solved);
+      final signed = _solvedStream(
+        format,
+        solved,
+        hlsUrl: str(nav(res, const ['streamingData', 'hlsManifestUrl'])),
+      );
       if (signed != null) direct.add(signed);
     }
     for (var i = 0; i < direct.length; i++) {
       final stream = direct[i];
       final fixed = _replaceQueryIfSolved(stream.url, 'n', solved);
       if (fixed != stream.url) {
-        direct[i] = ResolvedStream(
-          url: fixed,
-          bitrate: stream.bitrate,
-          codec: stream.codec,
-          durationSec: stream.durationSec,
-          loudnessDb: stream.loudnessDb,
-        );
+        direct[i] = stream.copyWith(url: fixed);
       }
     }
 
@@ -1450,8 +1899,9 @@ class StreamResolver {
   /// solver had no answer for it.
   ResolvedStream? _solvedStream(
     _CipherFormat format,
-    Map<String, String> solved,
-  ) {
+    Map<String, String> solved, {
+    String? hlsUrl,
+  }) {
     final sig = solved[format.challenge];
     if (sig == null || sig.isEmpty) return null;
     final url = _appendQuery(
@@ -1466,6 +1916,7 @@ class StreamResolver {
       codec: format.codec,
       durationSec: format.durationSec,
       loudnessDb: format.loudnessDb,
+      hlsUrl: hlsUrl,
       // Deciphered URLs are single-use-ish: never serve them from the
       // cache, or a replay minutes later gets a 403.
       cacheable: false,
@@ -1476,10 +1927,12 @@ class StreamResolver {
   /// [_streamFromWithCiphers] (the raw-script fallback).
   ResolvedStream? _streamFromSolved(
     List<_CipherFormat> ciphered,
-    Map<String, String> solved,
-  ) {
+    Map<String, String> solved, {
+    String? hlsUrl,
+  }) {
     final streams = [
-      for (final format in ciphered) ?_solvedStream(format, solved),
+      for (final format in ciphered)
+        ?_solvedStream(format, solved, hlsUrl: hlsUrl),
     ];
 
     return streams.isEmpty ? null : _bestStream(streams);
@@ -1512,6 +1965,8 @@ class StreamResolver {
       bitrate: 0,
       codec: 'hls',
       durationSec: length ?? 0,
+      loudnessDb: _loudnessOf(res, const {}),
+      hlsUrl: hls,
     );
   }
 

@@ -6,6 +6,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
@@ -13,6 +14,8 @@ import 'package:nixietube/core/artwork/artwork_store.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/innertube/stream_resolver.dart';
 import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/core/player/audio_cache.dart';
+import 'package:nixietube/core/player/downloads.dart';
 import 'package:nixietube/core/player/player_controller.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
@@ -72,6 +75,23 @@ class _QuietTube extends InnerTube {
   Future<RatingStatus> rating(String videoId) async => RatingStatus.unknown;
 }
 
+class _FakeCache extends AudioCache {
+  _FakeCache() : super(resolveUrl: (_) async => null);
+
+  bool enabledValue = true;
+  bool downloaded = false;
+  double? fraction;
+
+  @override
+  bool get enabled => enabledValue;
+
+  @override
+  bool isDownloaded(String videoId) => enabledValue && downloaded;
+
+  @override
+  double? fractionOf(String videoId) => fraction;
+}
+
 const _t1 = Track(videoId: 'v1', title: 'One', durationSec: 200);
 const _t2 = Track(videoId: 'v2', title: 'Two', durationSec: 200);
 
@@ -106,6 +126,10 @@ const _droppedBelowFraction = 0.5;
 const _roseAgainAboveFraction = 0.75;
 const _startFraction = 0.01;
 const _startTolerance = 0.02;
+const _quarterDownloaded = 0.25;
+const _halfDownloaded = 0.5;
+const _geometryTolerance = 0.0001;
+const _hoveredThumbHalfWidth = M3ESliderDefaults.thumbWidth / 2 / 2;
 
 // Frames and samples a test pumps through.
 const _travelSamples = 30;
@@ -118,7 +142,11 @@ const _progressResumeFrame = 20;
 /// one loaded track (200s), returning the state and the
 /// controllable engine.
 Future<({AppState state, _FakeEngine engine, PlayerController player})>
-_setupSlider(WidgetTester tester, {Future<void>? gate}) async {
+_setupSlider(
+  WidgetTester tester, {
+  Future<void>? gate,
+  Downloads? downloads,
+}) async {
   final dir = Directory.systemTemp.createTempSync('nt-seek-test');
   addTearDown(() => dir.deleteSync(recursive: true));
   final tube = _QuietTube();
@@ -145,6 +173,7 @@ _setupSlider(WidgetTester tester, {Future<void>? gate}) async {
     art: art,
     config: SysConfig(configPath: '${dir.path}/config.properties'),
     openUrl: (_) async {},
+    downloads: downloads,
   );
   addTearDown(state.dispose);
 
@@ -182,6 +211,20 @@ _setupSlider(WidgetTester tester, {Future<void>? gate}) async {
 double _sliderValue(WidgetTester tester) =>
     tester.widget<M3ESlider>(find.byType(M3ESlider)).value;
 
+DownloadedTrackPainter? _downloadedPainter(WidgetTester tester) {
+  for (final paint in tester.widgetList<CustomPaint>(
+    find.byType(CustomPaint),
+  )) {
+    final painter = paint.painter;
+    if (painter is DownloadedTrackPainter) return painter;
+  }
+
+  return null;
+}
+
+double? _downloadedFraction(WidgetTester tester) =>
+    _downloadedPainter(tester)?.downloadedFraction;
+
 /// Where the thumb sits within the track, 0..1, whatever the slider's own
 /// range happens to be while a new track's duration is still unknown.
 double _fraction(WidgetTester tester) {
@@ -208,6 +251,123 @@ Future<bool> _pumpUntil(
 }
 
 void main() {
+  testWidgets('download progress fills the secondary track live', (
+    tester,
+  ) async {
+    final cache = _FakeCache();
+    final downloads = Downloads(cache);
+    addTearDown(downloads.dispose);
+    cache.fraction = 0;
+    final r = await _setupSlider(tester, downloads: downloads);
+
+    expect(_downloadedFraction(tester), 0);
+    final slider = tester.widget<M3ESlider>(find.byType(M3ESlider));
+    final colors = slider.decoration?.colors;
+    expect(colors, isNotNull);
+    expect(colors?.thumbColor, isNot(Colors.transparent));
+    expect(colors?.activeTrackColor, isNot(Colors.transparent));
+    expect(colors?.inactiveTrackColor, isNot(Colors.transparent));
+    expect(find.byType(M3ESeekbar), findsNothing);
+
+    cache.fraction = _quarterDownloaded;
+    cache.revision.value++;
+    await tester.pump();
+    expect(_downloadedFraction(tester), _quarterDownloaded);
+
+    cache.fraction = _halfDownloaded;
+    cache.revision.value++;
+    await tester.pump();
+    expect(_downloadedFraction(tester), _halfDownloaded);
+
+    cache.fraction = null;
+    cache.downloaded = true;
+    cache.revision.value++;
+    await tester.pump();
+    expect(_downloadedFraction(tester), 1.0);
+    r.player.dispose();
+    await tester.pump();
+  });
+
+  testWidgets('downloaded segment keeps the thumb gap through hover', (
+    tester,
+  ) async {
+    final cache = _FakeCache()..fraction = _quarterDownloaded;
+    final downloads = Downloads(cache);
+    addTearDown(downloads.dispose);
+    final r = await _setupSlider(tester, downloads: downloads);
+    final size = tester.getSize(find.byType(M3ESlider));
+    final painter = _downloadedPainter(tester);
+    final rect = painter?.downloadedRect(size);
+    expect(painter, isNotNull);
+    expect(rect, isNotNull);
+    if (painter == null || rect == null) return;
+
+    const margin = M3ESliderDefaults.thumbRadius;
+    final trackLength = size.width - 2 * margin;
+    final thumbX = margin + trackLength * painter.valueFraction;
+    final restLeft =
+        thumbX +
+        M3ESliderDefaults.thumbWidth / 2 +
+        M3ESliderDefaults.thumbTrackGapSize;
+    expect(rect.left, closeTo(restLeft, _geometryTolerance));
+    expect(
+      rect.right,
+      closeTo(
+        margin + trackLength * _quarterDownloaded,
+        _geometryTolerance,
+      ),
+    );
+    expect(rect.left, greaterThan(thumbX));
+
+    final gesture = await tester.createGesture(
+      kind: PointerDeviceKind.mouse,
+    );
+    await gesture.addPointer(location: Offset.zero);
+    addTearDown(gesture.removePointer);
+    await gesture.moveTo(tester.getCenter(find.byType(M3ESlider)));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    final hovered = _downloadedPainter(tester);
+    final hoveredRect = hovered?.downloadedRect(size);
+    expect(hovered?.interactionProgress, 1.0);
+    expect(hoveredRect, isNotNull);
+    if (hovered == null || hoveredRect == null) return;
+    final hoverThumbX = margin + trackLength * hovered.valueFraction;
+    final hoverLeft =
+        hoverThumbX +
+        _hoveredThumbHalfWidth +
+        M3ESliderDefaults.thumbTrackGapSize;
+    expect(hoveredRect.left, closeTo(hoverLeft, _geometryTolerance));
+
+    await gesture.moveTo(Offset.zero);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(_downloadedPainter(tester)?.interactionProgress, 0.0);
+    r.player.dispose();
+    await tester.pump();
+  });
+
+  testWidgets('an unknown or disabled download leaves no secondary track', (
+    tester,
+  ) async {
+    final cache = _FakeCache();
+    final downloads = Downloads(cache);
+    addTearDown(downloads.dispose);
+    final r = await _setupSlider(tester, downloads: downloads);
+
+    expect(_downloadedFraction(tester), isNull);
+
+    cache.fraction = _halfDownloaded;
+    cache.downloaded = true;
+    cache.enabledValue = false;
+    cache.revision.value++;
+    await tester.pump();
+    expect(_downloadedFraction(tester), isNull);
+    r.player.dispose();
+    await tester.pump();
+  });
+
   testWidgets('tapping a point glides the thumb to it', (tester) async {
     final r = await _setupSlider(tester);
     final rect = tester.getRect(find.byType(M3ESlider));

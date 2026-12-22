@@ -5,10 +5,13 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/artwork/artwork_store.dart';
+import 'package:nixietube/core/innertube/account_library.dart';
 import 'package:nixietube/core/innertube/auth_session.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
+import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/core/player/player_controller.dart';
 import 'package:nixietube/sys/discord.dart';
 import 'package:nixietube/sys/lastfm.dart';
@@ -21,10 +24,56 @@ import 'package:provider/provider.dart';
 
 import 'fakes.dart';
 
+/// A tube that answers the feeds at once, so a test that ends the setup does
+/// not reach the network for the rows it starts.
+class _QuietTube extends InnerTube {
+  /// How many home feeds were started. [AppState.loadHome] is the only
+  /// caller of [explore], so this counts loads without a Discover build
+  /// (which asks for [home] again) inflating it.
+  int feedLoads = 0;
+
+  @override
+  Future<({List<Shelf> shelves, List<String> moods})> home() async =>
+      (shelves: <Shelf>[], moods: <String>[]);
+
+  @override
+  Future<List<Shelf>> explore() async {
+    feedLoads++;
+
+    return const [];
+  }
+
+  @override
+  Future<({String? country, List<Track> tracks})> charts() async =>
+      (country: null, tracks: <Track>[]);
+
+  @override
+  Future<List<Thumbnail>> playlistArtwork(
+    String browseId, {
+    String? params,
+  }) async => const [];
+}
+
+/// A library double with nothing in it: the setup's end reads the library,
+/// and no test may go to the network for it.
+class _EmptyLibrary extends AccountLibrary {
+  @override
+  Future<List<AccountPlaylist>?> playlists() async => const [];
+
+  @override
+  Future<List<Track>?> recentActivity({int max = 30}) async => const [];
+
+  @override
+  Future<List<BrowseItem>?> subscriptions({int max = 50}) async => const [];
+
+  @override
+  Future<List<Track>?> likedVideos({int max = 2000}) async => const [];
+}
+
 Future<AppState> _boot() async {
   final dir = Directory.systemTemp.createTempSync('nt-onboarding');
   addTearDown(() => dir.deleteSync(recursive: true));
-  final tube = InnerTube();
+  final tube = _QuietTube();
   addTearDown(tube.close);
   final player = PlayerController(engine: FakeEngine(), tube: tube);
   addTearDown(player.dispose);
@@ -36,7 +85,7 @@ Future<AppState> _boot() async {
     art: art,
     config: SysConfig(configPath: '${dir.path}/config.properties'),
     openUrl: (_) async {},
-  );
+  )..libraryOverride = _EmptyLibrary();
   addTearDown(state.dispose);
   // The session is read asynchronously at startup; the setup waits for
   // it before deciding.
@@ -113,6 +162,27 @@ void main() {
     expect(state.needsOnboarding, isTrue);
     state.completeOnboarding();
     expect(state.needsOnboarding, isFalse);
+  });
+
+  test('the feeds wait for the setup, then start once', () async {
+    final state = await _boot();
+    final tube = state.tube as _QuietTube;
+    expect(state.needsOnboarding, isTrue);
+
+    // Nothing is fetched while the setup covers the window...
+    state.startFeeds();
+    await pumpEventQueue();
+    expect(tube.feedLoads, 0);
+
+    // ...and finishing it starts the feeds against the session it left.
+    state.completeOnboarding();
+    await pumpEventQueue();
+    expect(tube.feedLoads, 1);
+
+    // Once: a second setup run (or a manual start) fetches nothing new.
+    state.startFeeds();
+    await pumpEventQueue();
+    expect(tube.feedLoads, 1);
   });
 
   testWidgets('the settings offer the setup again', (tester) async {
@@ -228,21 +298,85 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
 
+    Switch switchFor(String title) {
+      final row = find.ancestor(
+        of: find.text(title),
+        matching: find.byType(Row),
+      );
+
+      return tester.widget<Switch>(
+        find.descendant(of: row, matching: find.byType(Switch)),
+      );
+    }
+
     // The switches follow the settings they write.
-    final reduceMotion = find.byType(Switch).first;
-    final highContrast = find.byType(Switch).at(1);
-    expect(tester.widget<Switch>(reduceMotion).value, isFalse);
-    expect(tester.widget<Switch>(highContrast).value, isFalse);
+    expect(switchFor('Reduce motion').value, isFalse);
+    expect(switchFor('High contrast').value, isFalse);
+    expect(switchFor('Underline links').value, isFalse);
+    expect(switchFor('Artist logos').value, isTrue);
+
+    await tester.drag(find.byType(Scrollable).last, const Offset(0, -300));
+    await tester.pump();
 
     await tester.tapAt(tester.getCenter(find.text('Reduce motion')));
     await tester.pump();
-    expect(tester.widget<Switch>(reduceMotion).value, isTrue);
+    expect(switchFor('Reduce motion').value, isTrue);
     expect(state.config.reducedMotion, isTrue);
 
     await tester.tapAt(tester.getCenter(find.text('High contrast')));
     await tester.pump();
-    expect(tester.widget<Switch>(highContrast).value, isTrue);
+    expect(switchFor('High contrast').value, isTrue);
     expect(state.config.highContrast, isTrue);
+  });
+
+  testWidgets('theme source uses M3E toggle button group', (tester) async {
+    final state = await _boot();
+    await _pump(tester, state);
+    await tester.tapAt(tester.getCenter(find.text('Next')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tapAt(tester.getCenter(find.text('Next')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    expect(find.byType(SegmentedButton<bool>), findsNothing);
+    expect(find.byType(M3EToggleButtonGroup), findsOneWidget);
+
+    await tester.tapAt(tester.getCenter(find.text('System accent').first));
+    await tester.pump();
+    expect(state.config.themeSource, 'system');
+
+    await tester.tapAt(tester.getCenter(find.text('Custom color').first));
+    await tester.pump();
+    expect(state.config.themeSource, 'custom');
+  });
+
+  testWidgets('mobile layout walks through all steps without overflow', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(360, 740);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final state = await _boot();
+    await _pump(tester, state);
+    expect(find.text('Welcome to NixieTube'), findsOneWidget);
+    expect(find.text('Skip setup'), findsOneWidget);
+
+    await tester.tapAt(tester.getCenter(find.text('Next')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Sign in to your account'), findsOneWidget);
+
+    await tester.tapAt(tester.getCenter(find.text('Next')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Make it yours'), findsOneWidget);
+
+    await tester.tapAt(tester.getCenter(find.text('Start listening')));
+    await tester.pump();
+    expect(state.needsOnboarding, isFalse);
   });
 
   testWidgets('the setup offers the last.fm sign-in too', (tester) async {
@@ -255,8 +389,13 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
 
+    await tester.drag(find.byType(Scrollable).last, const Offset(0, -500));
+    await tester.pump();
+
     // The Last.fm row carries the toggle and the sign-in.
     expect(find.text('Last.fm scrobbling'), findsOneWidget);
     expect(find.text('Connect with last.fm'), findsOneWidget);
+    expect(find.text('ListenBrainz scrobbling'), findsOneWidget);
+    expect(find.text('Report listening history'), findsOneWidget);
   });
 }

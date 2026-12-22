@@ -964,16 +964,14 @@ class _LyricsListState extends State<LyricsList> with TickerProviderStateMixin {
                             // back. 0.75 cuts the ring to ~3%, which lands
                             // as a single small overshoot: the swell settles
                             // instead of rocking.
-                            // One line singing gets the swell; several at
-                            // once are marked by the highlight alone, so the
-                            // words of a duet stay where they are laid out
-                            // while it is read.
+                            // Every active line in [_active] gets the swell so
+                            // overlapping lines can grow together.
                             SingleMotionBuilder(
                               motion: const M3EMotion.custom(
                                 stiffness: 300,
                                 damping: 0.75,
                               ).toMotion(),
-                              value: active && _active.length == 1 ? 1.0 : 0.0,
+                              value: active ? 1.0 : 0.0,
                               active: !reducedMotion,
                               builder: (context, scale, _) {
                                 // Idle size → sung size, with the spring's

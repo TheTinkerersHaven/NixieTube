@@ -3,6 +3,7 @@
 // the player. No platform is touched here — the mapping is pure and the
 // handler only reads/writes a [PlayerController].
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:audio_service/audio_service.dart';
@@ -39,6 +40,46 @@ const _seekTargetMs = 90000;
 /// Where a 42-second seek lands, in milliseconds: what the player holds
 /// after `handler.seek(const Duration(seconds: 42))`.
 const _seekLandingMs = 42000;
+
+/// The second saved track, restored at [_midTrackPositionMs].
+const _secondTrack = Track(videoId: 'v2', title: 'Song Two', durationSec: 100);
+
+/// A [FakeEngine] that remembers what it was opened with and where it was
+/// sought, so a resumed start can be told from a restart at zero.
+class _RecordingEngine extends FakeEngine {
+  final playedUrls = <String>[];
+  final seeks = <int>[];
+
+  @override
+  Future<String?> play(String url, {String? nextUrl}) async {
+    playedUrls.add(url);
+
+    return null;
+  }
+
+  @override
+  Future<void> seekTo(int ms) async {
+    seeks.add(ms);
+  }
+}
+
+/// Writes the saved session a killed process would have left: [_track] and
+/// [_secondTrack] queued, the second one playing at [_midTrackPositionMs].
+void _writeSavedSession(Directory dir) {
+  File('${dir.path}/playback-queue.json').writeAsStringSync(
+    jsonEncode({
+      'queue': [_track.toJson(), _secondTrack.toJson()],
+    }),
+  );
+  File('${dir.path}/playback-session.json').writeAsStringSync(
+    jsonEncode({
+      'videoId': _secondTrack.videoId,
+      'index': 1,
+      'positionMs': _midTrackPositionMs,
+      'volume': 80,
+    }),
+  );
+}
 
 PlayerState _state({
   Track? track = _track,
@@ -414,30 +455,161 @@ void main() {
       );
     });
 
+    group('playback resumption', () {
+      test(
+        'prepare restores the saved session paused and publishes it',
+        () async {
+          _writeSavedSession(dir);
+          final handler = PlaybackAudioHandler(player);
+          addTearDown(handler.disconnect);
+          handler.connect();
+
+          // The process was killed; the system asks the app to prepare
+          // before anyone presses play.
+          await handler.prepare();
+          expect(player.state.current?.videoId, 'v2');
+          expect(player.state.index, 1);
+          expect(player.state.positionMs, _midTrackPositionMs);
+          expect(player.state.playing, isFalse);
+          expect(handler.mediaItem.value?.id, 'v2');
+          expect(handler.queue.value.map((i) => i.id), ['v1', 'v2']);
+        },
+      );
+
+      test('play on a cold start resumes at the saved position', () async {
+        _writeSavedSession(dir);
+        final engine = _RecordingEngine();
+        final cold = PlayerController(
+          engine: engine,
+          tube: FakeTube(),
+          resolveStream: (id) async =>
+              ResolvedStream(url: 'https://x/$id', bitrate: 1),
+          configDirPath: dir.path,
+        );
+        addTearDown(cold.dispose);
+        final handler = PlaybackAudioHandler(cold);
+        addTearDown(handler.disconnect);
+        handler.connect();
+
+        // No startup restore has run: the play request itself resumes.
+        await handler.play();
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(cold.state.current?.videoId, 'v2');
+        expect(cold.state.playing, isTrue);
+        expect(engine.playedUrls, ['https://x/v2']);
+        expect(engine.seeks, contains(_midTrackPositionMs));
+      });
+
+      test('playFromMediaId resumes the restored row, not from zero', () async {
+        _writeSavedSession(dir);
+        final engine = _RecordingEngine();
+        final cold = PlayerController(
+          engine: engine,
+          tube: FakeTube(),
+          resolveStream: (id) async =>
+              ResolvedStream(url: 'https://x/$id', bitrate: 1),
+          configDirPath: dir.path,
+        );
+        addTearDown(cold.dispose);
+        final handler = PlaybackAudioHandler(cold);
+        addTearDown(handler.disconnect);
+        handler.connect();
+
+        await handler.playFromMediaId('v2');
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(cold.state.current?.videoId, 'v2');
+        expect(cold.state.playing, isTrue);
+        expect(engine.seeks, contains(_midTrackPositionMs));
+        expect(engine.seeks, isNot(contains(0)));
+      });
+
+      test('playFromMediaId for another queued row plays that row', () async {
+        _writeSavedSession(dir);
+        final handler = PlaybackAudioHandler(player);
+        addTearDown(handler.disconnect);
+        handler.connect();
+
+        await handler.playFromMediaId('v1');
+        await Future<void>.delayed(Duration.zero);
+        expect(player.state.current?.videoId, 'v1');
+        expect(player.state.playing, isTrue);
+      });
+
+      test('prepareFromMediaId loads another queued row paused', () async {
+        _writeSavedSession(dir);
+        final handler = PlaybackAudioHandler(player);
+        addTearDown(handler.disconnect);
+        handler.connect();
+
+        await handler.prepareFromMediaId('v1');
+        expect(player.state.current?.videoId, 'v1');
+        expect(player.state.index, 0);
+        expect(player.state.positionMs, 0);
+        expect(player.state.playing, isFalse);
+        expect(handler.mediaItem.value?.id, 'v1');
+      });
+
+      test('prepare does not disturb a track already playing', () async {
+        final handler = PlaybackAudioHandler(player);
+        addTearDown(handler.disconnect);
+        handler.connect();
+
+        player.playTracks(const [_track, _secondTrack]);
+        await Future<void>.delayed(Duration.zero);
+        await handler.prepare();
+        expect(player.state.current?.videoId, 'v1');
+        expect(player.state.playing, isTrue);
+      });
+
+      test('resumption with nothing saved stays empty', () async {
+        final handler = PlaybackAudioHandler(player);
+        addTearDown(handler.disconnect);
+        handler.connect();
+
+        await handler.prepare();
+        await handler.play();
+        await handler.playFromMediaId('missing');
+        expect(player.state.current, isNull);
+        expect(player.state.playing, isFalse);
+      });
+    });
+
     test(
-      'closeForGood stops playback and takes the notification down',
+      'closeForGood parks the player paused for resumption',
       () async {
         final handler = PlaybackAudioHandler(player);
         addTearDown(handler.disconnect);
         handler.connect();
 
-        player.playTracks(const [_track]);
+        player.playTracks(const [_track, _secondTrack]);
         await Future<void>.delayed(Duration.zero);
+        player.seekTo(_seekTargetMs);
         expect(handler.playbackState.value.playing, isTrue);
 
-        // The app was closed: the notification must end like a fully
-        // closed app's — gone, with playback stopped.
+        // The app was closed (swiped away): playback stops, but the
+        // paused player stays published — that is what the system keeps
+        // a resumption player for. Clearing it left Quick Settings with
+        // nothing to show.
         await handler.closeForGood();
         await Future<void>.delayed(Duration.zero);
         expect(player.state.stopped, isTrue);
-        expect(handler.mediaItem.value, isNull);
-        expect(handler.queue.value, isEmpty);
-        expect(
-          handler.playbackState.value.processingState,
-          AudioProcessingState.idle,
-        );
-        // Closing the app is not "forget my queue": the next launch is
-        // meant to resume where it left off.
+        expect(handler.mediaItem.value?.id, 'v1');
+        expect(handler.queue.value.map((i) => i.id), ['v1', 'v2']);
+        final parked = handler.playbackState.value;
+        expect(parked.processingState, AudioProcessingState.ready);
+        expect(parked.playing, isFalse);
+        expect(parked.controls, contains(MediaControl.play));
+        expect(parked.updatePosition, const Duration(seconds: 90));
+
+        // And the play that player carries resumes the song.
+        await handler.play();
+        await Future<void>.delayed(Duration.zero);
+        expect(player.state.playing, isTrue);
+        expect(player.state.current?.videoId, 'v1');
+
+        // Parking is not "forget my queue" either: a fresh launch
+        // restores the same session.
+        await player.flushSession();
         expect(await player.restoreSession(), isTrue);
       },
     );
@@ -456,7 +628,7 @@ void main() {
       expect(await player.restoreSession(), isFalse);
     });
 
-    test('onTaskRemoved closes the app for good', () async {
+    test('onTaskRemoved parks the player for resumption', () async {
       final handler = PlaybackAudioHandler(player);
       addTearDown(handler.disconnect);
       handler.connect();
@@ -464,13 +636,16 @@ void main() {
       player.playTracks(const [_track]);
       await Future<void>.delayed(Duration.zero);
 
+      // Swiped away: stopped, but the resumption player stays published.
       await handler.onTaskRemoved();
       await Future<void>.delayed(Duration.zero);
       expect(player.state.stopped, isTrue);
+      expect(handler.mediaItem.value?.id, 'v1');
       expect(
         handler.playbackState.value.processingState,
-        AudioProcessingState.idle,
+        AudioProcessingState.ready,
       );
+      expect(handler.playbackState.value.playing, isFalse);
     });
 
     test('closeBackgroundAudioForGood drives the live handler', () async {
@@ -491,7 +666,7 @@ void main() {
       expect(player.state.stopped, isTrue);
       expect(
         handler.playbackState.value.processingState,
-        AudioProcessingState.idle,
+        AudioProcessingState.ready,
       );
     });
 

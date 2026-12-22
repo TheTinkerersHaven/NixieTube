@@ -36,6 +36,13 @@ void main() {
     );
   });
 
+  test('an HLS rendition shows the bitrate it actually fetched', () {
+    const quality = StreamQuality(bitrate: 160000, codec: 'hls');
+
+    expect(quality.label, 'HLS · 160 kbps');
+    expect(quality.compactLabel, 'HLS · 160k');
+  });
+
   test('a manifest names itself and has no bitrate to show', () {
     const quality = StreamQuality(bitrate: 0, codec: 'hls');
 

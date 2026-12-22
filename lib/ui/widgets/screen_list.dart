@@ -45,20 +45,33 @@ Widget screenColumn({
   double topPadding = screenPadding,
   double bottomClearance = playerBarClearance,
 }) {
+  final padding = EdgeInsets.fromLTRB(
+    screenGutterOf(context),
+    topPadding + (topInset ? MediaQuery.viewPaddingOf(context).top : 0),
+    screenGutterOf(context),
+    screenGutterOf(context) + bottomClearance,
+  );
+  final child = Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: children,
+  );
+  if (isCompactLayout(context)) {
+    // Silky's dynamic edge blocking can remove the drag recognizers while an
+    // accordion changes the content extent. Native scrolling keeps them
+    // installed on the phone, where those expanding sections are used.
+    return SingleChildScrollView(
+      physics: const AlwaysScrollableScrollPhysics(),
+      padding: padding,
+      child: child,
+    );
+  }
+
   return SilkySingleChildScrollView(
     scrollSpeed: 1.5,
     silkyScrollDuration: const Duration(milliseconds: 700),
     animationCurve: Curves.easeOutQuart,
-    padding: EdgeInsets.fromLTRB(
-      screenGutterOf(context),
-      topPadding + (topInset ? MediaQuery.viewPaddingOf(context).top : 0),
-      screenGutterOf(context),
-      screenGutterOf(context) + bottomClearance,
-    ),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: children,
-    ),
+    padding: padding,
+    child: child,
   );
 }
 

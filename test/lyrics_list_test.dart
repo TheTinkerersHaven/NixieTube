@@ -628,7 +628,7 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
   });
 
-  testWidgets('overlapping lines are highlighted without swelling', (
+  testWidgets('overlapping lines swell together', (
     tester,
   ) async {
     final state = await bootAppState(
@@ -672,13 +672,12 @@ void main() {
     await tester.pump(_swellSettle);
     expect(scaleOf('lead'), greaterThan(scaleOf('after')));
 
-    // The answer joins: both are singing, and neither is swollen any more,
-    // so no word moves while the duet is read. The highlight still marks
-    // them (see the colour test above).
+    // The answer joins: both are singing, and both swell together.
     await tester.pumpWidget(buildAt(_overlapMs));
     await tester.pump(_swellSettle);
-    expect(scaleOf('lead'), closeTo(scaleOf('after'), _scaleTolerance));
-    expect(scaleOf('answer'), closeTo(scaleOf('after'), _scaleTolerance));
+    expect(scaleOf('lead'), greaterThan(scaleOf('after')));
+    expect(scaleOf('answer'), greaterThan(scaleOf('after')));
+    expect(scaleOf('answer'), closeTo(scaleOf('lead'), _scaleTolerance));
 
     await tester.pump(const Duration(seconds: 1));
   });

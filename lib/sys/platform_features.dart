@@ -145,12 +145,13 @@ bool menusOpenOnHold(AppPlatform platform, {required bool compact}) =>
 /// Whether a tray icon can be shown.
 bool supportsTray(AppPlatform platform) => isDesktop(platform);
 
-/// Whether a release arrives as a file the app can replace itself with.
+/// Whether the host has a release flow the app can act on.
 ///
-/// Only the desktop ships that way (the AppImage): a phone installs from
-/// its store, so a release page of AppImages is nothing it can use — there
-/// is no row of it to offer, and no update check to run.
-bool supportsSelfUpdate(AppPlatform platform) => isDesktop(platform);
+/// Desktop replaces an AppImage itself. Android downloads the APK for its
+/// ABI and asks the system package installer to install it; iOS has no
+/// sideloading path here, so it keeps no update row or startup check.
+bool supportsSelfUpdate(AppPlatform platform) =>
+    isDesktop(platform) || platform == AppPlatform.android;
 
 /// Whether playback must stay alive through an OS media session.
 ///

@@ -14,9 +14,10 @@
 // on use, so what survives is what the queue is about to play.
 
 import 'dart:async';
-import 'dart:convert' show jsonDecode, jsonEncode;
+import 'dart:convert' show jsonDecode, jsonEncode, utf8;
 import 'dart:io';
 import 'dart:math' show min;
+import 'dart:typed_data' show BytesBuilder;
 
 import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:nixietube/sys/log.dart';
@@ -52,21 +53,24 @@ class CacheCapture {
     if (_closed) return;
     _closed = true;
     try {
-      await _sink.flush();
-      await _sink.close();
-    } on Object catch (_) {}
-    // Released only now, after the sink is shut: a download for the same
-    // track starting in between would otherwise open the same `.part`
-    // while this sink is still flushing into it.
-    _cache._capturing.remove(_part.path);
-    final total = _total;
-    try {
-      final length = await _part.length();
-      if (total != null && total > 0 && length == total) {
-        await _cache._promote(_part);
+      try {
+        await _sink.flush();
+        await _sink.close();
+      } on Object catch (_) {}
+      final total = _total;
+      try {
+        final length = await _part.length();
+        if (total != null && total > 0 && length == total) {
+          await _cache._promote(_part);
+        }
+      } on Object catch (error) {
+        _log.d('capture close failed: $error');
       }
-    } on Object catch (error) {
-      _log.d('capture close failed: $error');
+    } finally {
+      // Wake a download only after the sink is shut and any promotion has
+      // finished: it must never open the same part underneath this capture.
+      _cache._capturing.remove(_part.path);
+      _cache._captureDone.remove(_part.path)?.complete();
     }
   }
 }
@@ -79,15 +83,24 @@ class AudioCache {
   /// that keeps its own files.
   AudioCache({
     required this.resolveUrl,
+    this.resolveHlsUrl,
     this.isEnabled,
     this.dirPath,
     this.downloadsDirPath,
     this.maxBytes,
+    this.readIdleTimeout = const Duration(seconds: 20),
   });
 
   /// Resolves a raw (unproxied) media URL for `videoId`, under a fresh
   /// visitor so the download is not sharing the playback URL's budget.
   final Future<String?> Function(String videoId) resolveUrl;
+
+  /// Resolves the HLS manifest URL for `videoId` for downloads, or null
+  /// when no manifest is offered. Downloads prefer it when wired: each
+  /// segment is its own request, so the half-megabyte chunking (and the
+  /// per-URL budget that ran out under it) never comes up. Playback and
+  /// the proxy's re-resolve keep the progressive path.
+  final Future<String?> Function(String videoId)? resolveHlsUrl;
 
   /// Size cap; the oldest files go first once it is exceeded. A
   /// callback rather than a number because the setting can move while
@@ -109,6 +122,13 @@ class AudioCache {
   /// directory (the tests) keeps behaving as before.
   final String? downloadsDirPath;
 
+  /// Longest wait for response headers or gap between two bytes of a
+  /// download before the socket is treated as dead, so one stalled
+  /// connection cannot pin a chunk loop (and its `.part` file) open for the
+  /// rest of the session. Injectable for tests; production uses twenty
+  /// seconds.
+  final Duration readIdleTimeout;
+
   /// Bumps whenever a download starts, advances, finishes or is dropped, so
   /// the interface can follow what is happening without polling the disk.
   final ValueNotifier<int> revision = ValueNotifier(0);
@@ -118,6 +138,10 @@ class AudioCache {
   /// that lands on the same offset as an in-flight request gets no
   /// capture rather than two.
   final Set<String> _capturing = {};
+
+  /// Close notifications for open captures, keyed by part path. A download
+  /// for the same track chains behind this instead of truncating the file.
+  final Map<String, Completer<void>> _captureDone = {};
 
   /// [defaultMaxBytes] in mebibytes, so the cap reads as the 2 GiB it is.
   static const _defaultMaxMebibytes = 2048;
@@ -146,14 +170,17 @@ class AudioCache {
   /// How many times one download may re-resolve its URL before giving up.
   static const _maxResolves = 6;
 
+  /// How many times one HLS segment may be re-fetched before the
+  /// download gives up on it.
+  static const _maxSegmentAttempts = 3;
+
+  /// Bits in a byte, for turning a rendition's `clen` over its `dur`
+  /// into a bitrate estimate.
+  static const _bitsPerByte = 8;
+
   /// Video ids with a download running, so a capture does not fight one
   /// for the same file.
   final Set<String> _downloading = {};
-
-  /// Longest gap between two bytes of a download before the socket is
-  /// treated as dead, so one stalled connection cannot pin a chunk loop
-  /// (and its `.part` file) open for the rest of the session.
-  static const _readIdleTimeout = Duration(seconds: 20);
 
   /// Partials this run wrote bytes into, so a seek is only ever answered
   /// from what this session already pulled down — never from a leftover
@@ -173,6 +200,11 @@ class AudioCache {
   /// heading for. The interface reads this through [progressOf].
   final Map<String, ({int received, int total})> _progress = {};
 
+  /// Completed and total playlist parts for an HLS download. A media
+  /// playlist carries no overall byte count, so these parts are what
+  /// [fractionOf] uses while [progressOf] still reports the real bytes.
+  final Map<String, ({int completed, int total})> _segmentProgress = {};
+
   /// The client every download goes through, opened on the first one.
   ///
   /// One client rather than one per track: `next` is prefetched while the
@@ -190,6 +222,22 @@ class AudioCache {
   /// the size it is heading for (0 while the size is still unknown). Null
   /// when nothing is downloading for it.
   ({int received, int total})? progressOf(String videoId) => _progress[videoId];
+
+  /// The running download's fraction, from 0 to 1. Progressive downloads
+  /// use their byte count; HLS downloads use completed playlist parts,
+  /// because their manifests name no overall byte size. Null when no
+  /// download is running or its progress cannot be expressed as a fraction.
+  double? fractionOf(String videoId) {
+    final progress = _progress[videoId];
+    if (progress == null) return null;
+    if (progress.total > 0) {
+      return (progress.received / progress.total).clamp(0.0, 1.0);
+    }
+    final segments = _segmentProgress[videoId];
+    if (segments == null || segments.total <= 0) return null;
+
+    return (segments.completed / segments.total).clamp(0.0, 1.0);
+  }
 
   /// Whether a download is running for [videoId], automatic or asked for.
   bool isDownloading(String videoId) => _downloading.contains(videoId);
@@ -432,6 +480,7 @@ class AudioCache {
         return null;
       }
       if (!_capturing.add(part.path)) return null;
+      _captureDone[part.path] = Completer<void>();
       _written.add(part.path);
       try {
         return CacheCapture._(
@@ -442,6 +491,7 @@ class AudioCache {
         );
       } catch (_) {
         _capturing.remove(part.path);
+        _captureDone.remove(part.path)?.complete();
         rethrow;
       }
     } on Object catch (error) {
@@ -466,6 +516,16 @@ class AudioCache {
     if (!enabled || videoId.isEmpty) return Future.value();
     if (keep ? isDownloaded(videoId) : completeFile(videoId) != null) {
       return Future.value();
+    }
+    final captureDone =
+        _captureDone['${_dirPath()}/$videoId$_extension$_partial'];
+    if (captureDone != null) {
+      // The capture owns this part until its sink and promotion are done.
+      // Re-enter afterwards so a complete capture is reused, and a kept
+      // request still moves it into the downloads directory.
+      return captureDone.future.then(
+        (_) => download(videoId, keep: keep, info: info),
+      );
     }
     final running = _active[videoId];
     if (running != null) {
@@ -672,11 +732,48 @@ class AudioCache {
       } else {
         _directory();
       }
-      sink = part.openWrite();
+      var output = part.openWrite();
+      sink = output;
       final client = _downloadClient();
+      final hlsResolver = resolveHlsUrl;
+      if (hlsResolver != null) {
+        final result = await _downloadHls(videoId, client, output, hlsResolver);
+        if (result.ok) {
+          await output.flush();
+          await output.close();
+          sink = null;
+          if (await part.length() > 0) {
+            await _promote(part);
+            // After the file is whole: the manager reads the pair, and an
+            // info with no audio beside it would name nothing.
+            if (keep && info != null && target.existsSync()) {
+              await _writeTrackInfo(videoId, info);
+            }
+          } else {
+            await part.delete();
+          }
+
+          return;
+        }
+        if (result.wrote) {
+          // A half-written track is no track: its bytes are a prefix of
+          // one rendition, and splicing a progressive continuation onto
+          // them would corrupt both. Drop it and let the next ask retry.
+          await output.close();
+          sink = null;
+          try {
+            await part.delete();
+          } on Object catch (_) {}
+
+          return;
+        }
+        // Nothing written: no usable manifest. Fall through to the
+        // progressive download below, sink still at byte zero.
+        _segmentProgress.remove(videoId);
+      }
       final String? source = await resolveUrl(videoId);
       if (source == null) {
-        await sink.close();
+        await output.close();
         sink = null;
         try {
           await part.delete();
@@ -688,6 +785,7 @@ class AudioCache {
       var written = 0;
       var resolves = 1;
       var current = source;
+      var restarted = false;
       while (total == null || written < total) {
         final int? end = total == null
             ? null
@@ -709,6 +807,23 @@ class AudioCache {
           await _drain(response);
           break;
         }
+        if (status == HttpStatus.ok && written > 0) {
+          // The peer ignored a non-zero Range and sent the whole
+          // representation from byte zero. Appending it would duplicate the
+          // prefix. Restart once from a truncated file; a peer that keeps
+          // ignoring ranges gets a clean failure instead of a corrupt file.
+          await _drain(response);
+          if (restarted) break;
+          restarted = true;
+          written = 0;
+          await output.flush();
+          await output.close();
+          output = part.openWrite();
+          sink = output;
+          _progress[videoId] = (received: 0, total: total ?? 0);
+          revision.value++;
+          continue;
+        }
         final type = (response.headers.contentType?.mimeType ?? '').trim();
         if (type == 'application/x-mpegurl' ||
             type == 'application/vnd.apple.mpegurl') {
@@ -718,14 +833,14 @@ class AudioCache {
         total ??= _totalOf(response);
         var got = 0;
         var first = true;
-        await for (final chunk in response.timeout(_readIdleTimeout)) {
+        await for (final chunk in response.timeout(readIdleTimeout)) {
           // An HLS stream resolves to a playlist, not to audio: caching
           // one would store a few lines of text as a whole track. The
           // content type is not always set (a proxy, a CDN default of
           // text/plain), so the playlist's own first line decides.
           if (first && _looksLikeManifest(chunk)) break;
           first = false;
-          sink.add(chunk);
+          output.add(chunk);
           got += chunk.length;
         }
         written += got;
@@ -738,8 +853,8 @@ class AudioCache {
         if (got == 0) break;
         if (total == null && status == HttpStatus.ok) break;
       }
-      await sink.flush();
-      await sink.close();
+      await output.flush();
+      await output.close();
       sink = null;
       if (total != null && await part.length() == total) {
         await _promote(part);
@@ -763,9 +878,293 @@ class AudioCache {
       _downloading.remove(videoId);
       _keptDownloading.remove(videoId);
       _progress.remove(videoId);
+      _segmentProgress.remove(videoId);
       revision.value++;
     }
   }
+
+  /// Downloads [videoId] segment by segment from its HLS manifest into
+  /// [sink]: the init segment first, then the media segments in order, so
+  /// the file is the rendition's own bytes in playback order — the same
+  /// concatenation an HLS player makes, and one the engines demux as a
+  /// streamed MP4/TS file.
+  ///
+  /// Each segment is its own request with its own delivery budget, which
+  /// is the point: the progressive loop above spends a re-resolve every
+  /// time the edge's per-URL budget runs out mid-file, and some URLs
+  /// refuse every later byte outright (measured: exactly 1 MiB, fresh
+  /// URLs included). A refused segment is retried a few times on its own
+  /// signed URL; the manifest is short-lived, so failure after the first
+  /// bytes gives up rather than re-deriving the rest.
+  ///
+  /// `wrote` reports whether any bytes reached the sink, so the caller
+  /// can tell "no manifest — fall back" from "half a track — drop it".
+  Future<({bool ok, bool wrote})> _downloadHls(
+    String videoId,
+    HttpClient client,
+    IOSink sink,
+    Future<String?> Function(String videoId) resolveManifest,
+  ) async {
+    final manifestUrl = await resolveManifest(videoId);
+    if (manifestUrl == null || manifestUrl.isEmpty) {
+      return (ok: false, wrote: false);
+    }
+    final master = await _fetchText(client, manifestUrl);
+    if (master == null) return (ok: false, wrote: false);
+    final mediaUrl = _mediaPlaylistUrl(master, manifestUrl);
+    if (mediaUrl == null) return (ok: false, wrote: false);
+    final media = mediaUrl == manifestUrl
+        ? master
+        : await _fetchText(client, mediaUrl);
+    if (media == null) return (ok: false, wrote: false);
+
+    final segments = <({String url, int? start, int? end})>[];
+    String? initUrl;
+    String? pendingRange;
+    var nextRangeStart = 0;
+    for (final raw in media.split('\n')) {
+      final line = raw.trim();
+      if (line.isEmpty) continue;
+      if (line.startsWith('#EXT-X-MAP:')) {
+        initUrl ??= _quotedUri(line);
+        continue;
+      }
+      if (line.startsWith('#EXT-X-BYTERANGE:')) {
+        pendingRange = line.substring('#EXT-X-BYTERANGE:'.length).trim();
+        continue;
+      }
+      if (line.startsWith('#')) continue;
+      int? start;
+      int? end;
+      if (pendingRange != null) {
+        final parts = pendingRange.split('@');
+        final length = int.tryParse(parts.first.trim());
+        final offset = parts.length > 1 ? int.tryParse(parts[1].trim()) : null;
+        pendingRange = null;
+        if (length == null || length <= 0) continue;
+        start = offset ?? nextRangeStart;
+        end = start + length - 1;
+        nextRangeStart = end + 1;
+      }
+      segments.add((
+        url: Uri.parse(mediaUrl).resolve(line).toString(),
+        start: start,
+        end: end,
+      ));
+    }
+    if (segments.isEmpty) return (ok: false, wrote: false);
+
+    final totalParts = segments.length + (initUrl != null ? 1 : 0);
+    var completedParts = 0;
+    _segmentProgress[videoId] = (completed: 0, total: totalParts);
+    var written = 0;
+    Future<bool> fetchInto(String url, int? start, int? end) async {
+      for (var attempt = 0; attempt < _maxSegmentAttempts; attempt++) {
+        // A failed attempt owns its bytes until the whole body arrives.
+        // Appending directly to the destination would duplicate the prefix
+        // when the next attempt fetches the segment from its first byte.
+        final buffered = BytesBuilder(copy: false);
+        var got = 0;
+        try {
+          final response = start == null
+              ? await _getFull(client, url)
+              : await _get(client, url, start, end);
+          final status = response.statusCode;
+          if (status != HttpStatus.ok && status != HttpStatus.partialContent) {
+            await _drain(response);
+            continue;
+          }
+          var first = true;
+          await for (final chunk in response.timeout(readIdleTimeout)) {
+            // A segment URL that now answers a playlist is a stale
+            // manifest's URL, not audio: retrying fetches the same text.
+            if (first && _looksLikeManifest(chunk)) {
+              await _drain(response);
+
+              return false;
+            }
+            first = false;
+            buffered.add(chunk);
+            got += chunk.length;
+          }
+          final expected = response.contentLength;
+          if (expected >= 0 && got != expected) continue;
+        } on Object catch (_) {
+          // A socket that died mid-segment is the retry's whole point. The
+          // buffered prefix is discarded with this attempt.
+          continue;
+        }
+        if (got == 0) continue;
+        sink.add(buffered.toBytes());
+        written += got;
+        completedParts++;
+        _segmentProgress[videoId] = (
+          completed: completedParts,
+          total: totalParts,
+        );
+        _progress[videoId] = (received: written, total: 0);
+        revision.value++;
+
+        return true;
+      }
+
+      return false;
+    }
+
+    if (initUrl != null) {
+      final init = Uri.parse(mediaUrl).resolve(initUrl).toString();
+      if (!await fetchInto(init, null, null)) {
+        return (ok: false, wrote: written > 0);
+      }
+    }
+    for (final segment in segments) {
+      if (!await fetchInto(segment.url, segment.start, segment.end)) {
+        return (ok: false, wrote: written > 0);
+      }
+    }
+
+    return (ok: true, wrote: written > 0);
+  }
+
+  /// Fetches [url] as text (a playlist), or null when it does not answer
+  /// 200. Playlists are small; the idle timeout bounds a stalled body.
+  Future<String?> _fetchText(HttpClient client, String url) async {
+    try {
+      final request = await client.getUrl(Uri.parse(url));
+      request.headers.set(
+        HttpHeaders.userAgentHeader,
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+      );
+      request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
+      final response = await _closeRequest(request);
+      if (response.statusCode != HttpStatus.ok) {
+        await _drain(response);
+
+        return null;
+      }
+
+      return await response
+          .transform(utf8.decoder)
+          .timeout(readIdleTimeout)
+          .join();
+    } on Object catch (_) {
+      return null;
+    }
+  }
+
+  /// The media playlist [master] points at, resolved against
+  /// [manifestUrl]: an audio rendition (`EXT-X-MEDIA` `TYPE=AUDIO`)
+  /// when the master names any — estimated from the `clen`/`dur` its
+  /// URI carries, highest first — else the highest-bandwidth variant
+  /// with no video codec. A master with no variants is its own media
+  /// playlist, returned unchanged.
+  static String? _mediaPlaylistUrl(String master, String manifestUrl) {
+    final lines = master.split('\n');
+    String? audioBest;
+    var audioBestBandwidth = -1;
+    String? audioDefault;
+    String? best;
+    var bestBandwidth = -1;
+    var bestAudioOnly = false;
+    var found = false;
+    for (var i = 0; i < lines.length; i++) {
+      final line = lines[i].trim();
+      if (line.startsWith('#EXT-X-MEDIA:')) {
+        if (!line.contains('TYPE=AUDIO')) continue;
+        final uri = _quotedUri(line);
+        if (uri == null) continue;
+        found = true;
+        final resolved = Uri.parse(manifestUrl).resolve(uri).toString();
+        if (line.contains('DEFAULT=YES')) audioDefault ??= resolved;
+        final estimated = _estimateBandwidth(uri);
+        if (estimated > audioBestBandwidth) {
+          audioBestBandwidth = estimated;
+          audioBest = resolved;
+        }
+        continue;
+      }
+      if (!line.startsWith('#EXT-X-STREAM-INF')) continue;
+      found = true;
+      String? uri;
+      for (var j = i + 1; j < lines.length; j++) {
+        final candidate = lines[j].trim();
+        if (candidate.isEmpty || candidate.startsWith('#')) continue;
+        uri = candidate;
+        break;
+      }
+      if (uri == null) continue;
+      final bandwidth =
+          int.tryParse(
+            RegExp(r'BANDWIDTH=(\d+)').firstMatch(line)?.group(1) ?? '',
+          ) ??
+          0;
+      final codecs =
+          RegExp('CODECS="([^"]*)"').firstMatch(line)?.group(1) ?? '';
+      final audioOnly =
+          !line.contains('RESOLUTION=') && !_hasVideoCodec(codecs);
+      if (best == null ||
+          (audioOnly && !bestAudioOnly) ||
+          (audioOnly == bestAudioOnly && bandwidth > bestBandwidth)) {
+        best = Uri.parse(manifestUrl).resolve(uri).toString();
+        bestBandwidth = bandwidth;
+        bestAudioOnly = audioOnly;
+      }
+    }
+    if (audioBest != null) return audioBest;
+    if (audioDefault != null) return audioDefault;
+
+    return found ? best : manifestUrl;
+  }
+
+  /// Whether a `CODECS` list names a video codec. Token-based, because
+  /// the substrings lie: `vp09` does not contain `vp9`, and `mp4a` must
+  /// not match a video prefix hunt.
+  static bool _hasVideoCodec(String codecs) {
+    const videoPrefixes = [
+      'avc',
+      'hev',
+      'hvc',
+      'vp8',
+      'vp9',
+      'vp09',
+      'av01',
+      'mp4v',
+    ];
+
+    return codecs
+        .split(',')
+        .map((t) => t.trim())
+        .any(
+          (token) => videoPrefixes.any((prefix) => token.startsWith(prefix)),
+        );
+  }
+
+  /// Bitrate estimated from the `clen`/`dur` path parameters a
+  /// googlevideo rendition URI carries, in bps; 0 when it names neither.
+  static int _estimateBandwidth(String uri) {
+    final clen = _uriParam(uri, 'clen');
+    final dur = _uriParam(uri, 'dur');
+    if (clen == null || dur == null || dur <= 0) return 0;
+
+    return clen * _bitsPerByte ~/ dur;
+  }
+
+  /// The integer a googlevideo URI path parameter carries, written
+  /// either plainly (`clen=123`) or percent-encoded (`clen%3D123%3B`).
+  static int? _uriParam(String uri, String name) {
+    final at = uri.indexOf(name);
+    if (at < 0) return null;
+    final match = RegExp(
+      r'^(?:%3D|=)(\d+)',
+    ).firstMatch(uri.substring(at + name.length));
+    final digits = match?.group(1);
+
+    return digits == null ? null : int.tryParse(digits);
+  }
+
+  /// The `URI="..."` of an `#EXT-X-MAP` line, or null when it names none.
+  static String? _quotedUri(String line) =>
+      RegExp('URI="([^"]+)"').firstMatch(line)?.group(1);
 
   /// Whether [chunk] begins with the HLS playlist tag, `#EXTM3U`.
   static bool _looksLikeManifest(List<int> chunk) {
@@ -814,6 +1213,32 @@ class AudioCache {
       ..connectionTimeout = const Duration(seconds: 20);
   }
 
+  /// Closes [request] and bounds the wait for its response headers. A peer
+  /// that accepts the connection but never answers must not pin a download;
+  /// aborting also releases the socket instead of leaving a late response
+  /// behind after the timeout.
+  Future<HttpClientResponse> _closeRequest(HttpClientRequest request) async {
+    try {
+      return await request.close().timeout(readIdleTimeout);
+    } on TimeoutException {
+      request.abort();
+      rethrow;
+    }
+  }
+
+  /// A whole-resource GET (an HLS segment): no Range header, so the edge
+  /// answers the segment it issued rather than a slice of anything else.
+  Future<HttpClientResponse> _getFull(HttpClient client, String source) async {
+    final request = await client.getUrl(Uri.parse(source));
+    request.headers.set(
+      HttpHeaders.userAgentHeader,
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+    );
+    request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
+
+    return _closeRequest(request);
+  }
+
   Future<HttpClientResponse> _get(
     HttpClient client,
     String source,
@@ -831,7 +1256,7 @@ class AudioCache {
       end == null ? 'bytes=$start-' : 'bytes=$start-$end',
     );
 
-    return request.close();
+    return _closeRequest(request);
   }
 
   /// The media URL's own `clen` parameter, which every googlevideo URL

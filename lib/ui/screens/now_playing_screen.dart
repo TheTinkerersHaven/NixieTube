@@ -91,6 +91,30 @@ const Duration _lineScrollMinDuration = Duration(milliseconds: 350);
 /// not the reading pace.
 const Duration _lineReturnDuration = Duration(milliseconds: 220);
 
+/// How long the scrolling line pauses at each end while the pointer rests on
+/// it, so the first and last words can be read before it reverses.
+const Duration _lineScrollEndPause = Duration(milliseconds: 800);
+
+/// Share of the scroll duration spent easing in at the start and out at the
+/// end; the middle stays linear.
+const double _lineScrollRamp = 0.1;
+
+/// A mostly linear curve with short quadratic ease-in and ease-out ramps at
+/// both ends so the scroll starts and stops softly without dragging.
+class _SoftLinearCurve extends Curve {
+  const _SoftLinearCurve();
+
+  @override
+  double transformInternal(double t) {
+    const r = _lineScrollRamp;
+    if (t < r) return (t * t) / (2 * r * (1 - r));
+    if (t <= 1 - r) return (t - r / 2) / (1 - r);
+    final tail = 1 - t;
+
+    return 1 - (tail * tail) / (2 * r * (1 - r));
+  }
+}
+
 /// Under this many pixels from an end the line counts as there, so the fade
 /// on that side is off.
 const double _lineEndSlack = 0.5;
@@ -669,6 +693,13 @@ class _FadingLineState extends State<_FadingLine> {
   /// The child's natural width at its intrinsic height.
   double _childWidth = 0;
 
+  /// Incremented whenever hover state changes or the widget disposes so
+  /// in-flight animations and pause timers stop cleanly.
+  int _hoverEpoch = 0;
+
+  /// Pause timer between forward/backward linear passes while hovered.
+  Timer? _pauseTimer;
+
   /// Recomputes [_overflows] from the latest layout, asking for a rebuild
   /// only when the verdict changes.
   void _measure() {
@@ -681,11 +712,14 @@ class _FadingLineState extends State<_FadingLine> {
     });
   }
 
-  /// Scrolls the line to its hidden end while the pointer is on it, and back
-  /// when it leaves. A line that fits, or a reader who asked for less
-  /// motion, is left alone: the fade already says the text runs on, and Song
-  /// info has it in full.
+  /// Scrolls the line linearly between its ends with small pauses at each
+  /// end while the pointer rests on it, and glides back when it leaves. A
+  /// line that fits, or a reader who asked for less motion, is left alone:
+  /// the fade already says the text runs on, and Song info has it in full.
   void _hover(bool inside) {
+    _hoverEpoch++;
+    _pauseTimer?.cancel();
+    _pauseTimer = null;
     if (!_overflows || !_scroll.hasClients || readReducedMotion(context)) {
       return;
     }
@@ -700,16 +734,32 @@ class _FadingLineState extends State<_FadingLine> {
 
       return;
     }
+    unawaited(_scrollPass(epoch: _hoverEpoch, toEnd: true));
+  }
+
+  /// Runs one linear scroll leg toward [toEnd] (or back to 0), pauses briefly
+  /// at the end, and reverses while [_hoverEpoch] remains [epoch].
+  Future<void> _scrollPass({required int epoch, required bool toEnd}) async {
+    if (!mounted || epoch != _hoverEpoch || !_scroll.hasClients) return;
+    final maxExtent = _scroll.position.maxScrollExtent;
+    if (maxExtent <= 0) return;
+    final target = toEnd ? maxExtent : 0.0;
+    final distance = (target - _scroll.position.pixels).abs();
     final travel = Duration(
-      milliseconds: (end / _lineScrollPxPerSecond * 1000).round(),
+      milliseconds: (distance / _lineScrollPxPerSecond * 1000).round(),
     );
-    _scroll.animateTo(
-      end,
+    await _scroll.animateTo(
+      target,
       duration: travel < _lineScrollMinDuration
           ? _lineScrollMinDuration
           : travel,
-      curve: Curves.easeInOut,
+      curve: const _SoftLinearCurve(),
     );
+    if (!mounted || epoch != _hoverEpoch) return;
+    _pauseTimer = Timer(_lineScrollEndPause, () {
+      if (!mounted || epoch != _hoverEpoch) return;
+      unawaited(_scrollPass(epoch: epoch, toEnd: !toEnd));
+    });
   }
 
   /// The mask over the line: a fade on each edge that still has text beyond
@@ -783,6 +833,8 @@ class _FadingLineState extends State<_FadingLine> {
 
   @override
   void dispose() {
+    _hoverEpoch++;
+    _pauseTimer?.cancel();
     _scroll.dispose();
     super.dispose();
   }

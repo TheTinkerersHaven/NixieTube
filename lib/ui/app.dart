@@ -464,9 +464,8 @@ class _UpdateBanner extends StatelessWidget {
           ),
           M3ETextButton(
             onPressed: () {
-              // An AppImage replaces itself from Settings; any other
-              // build has to fetch the download, so the button goes
-              // straight to the release page.
+              // AppImage and Android builds both install from Settings;
+              // a build with no install flow goes straight to the release page.
               if (state.canInstallUpdates) {
                 state.openAppUpdates();
               } else {

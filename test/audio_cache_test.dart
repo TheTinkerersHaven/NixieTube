@@ -52,6 +52,12 @@ const _sharedCaptureTotalBytes = 200;
 /// two chunks of three.
 const _completeStreamBytes = 6;
 
+/// The first request is honored before the fixture starts ignoring ranges.
+const _ignoreRangeAfterFirstRequest = 1;
+
+/// Upper bound for requests in the bounded-restart regression.
+const _maxRestartRequests = 5;
+
 /// Total size the hole test declares, and an offset past it.
 const _holeTotalBytes = 10;
 const _offsetPastTotal = 4000;
@@ -85,6 +91,100 @@ Uint8List _payload(int length) {
   return bytes;
 }
 
+/// Segment sizes of the HLS fixture, in bytes: the init segment every
+/// media segment decodes against, and the three slices after it. The
+/// slices tile the fixture body exactly, so init + segments rebuild it.
+const _hlsInitBytes = 100;
+const _hlsSeg0End = 2100;
+const _hlsSeg1End = 3600;
+const _hlsBodyBytes = 5000;
+
+/// An HLS edge: a master playlist naming one audio variant, whose media
+/// playlist carries an init segment and three media segments tiling
+/// [body]. [refuseSegment] makes that segment answer 403 every time.
+class _HlsEdge {
+  _HlsEdge(this.body);
+
+  final Uint8List body;
+  int? refuseSegment;
+  int segmentRequests = 0;
+
+  late final HttpServer server;
+
+  String get manifestUrl => 'http://127.0.0.1:${server.port}/master.m3u8';
+
+  Future<void> start() async {
+    server = await HttpServer.bind('127.0.0.1', 0);
+    server.listen(_handle);
+  }
+
+  Future<void> _handle(HttpRequest request) async {
+    final response = request.response;
+    final path = request.uri.path;
+    switch (path) {
+      case '/master.m3u8':
+        response.headers.contentType = ContentType(
+          'application',
+          'vnd.apple.mpegurl',
+        );
+        response.write(
+          '#EXTM3U\n'
+          '#EXT-X-MEDIA:URI="/pl/media.m3u8",TYPE=AUDIO,GROUP-ID="234",NAME="Default",DEFAULT=YES\n'
+          '#EXT-X-STREAM-INF:BANDWIDTH=953010,CODECS="vp09.00.40.08,mp4a.40.2",RESOLUTION=1080x1080,AUDIO="234"\n'
+          '/pl/decoy.m3u8\n'
+          '#EXT-X-STREAM-INF:BANDWIDTH=160000,CODECS="mp4a.40.2"\n'
+          '/pl/media.m3u8\n',
+        );
+      case '/pl/decoy.m3u8':
+        // The video variant's playlist: three copies of the last segment.
+        // Picking it (the vp09 misclassification) lands the wrong bytes.
+        response.headers.contentType = ContentType(
+          'application',
+          'vnd.apple.mpegurl',
+        );
+        response.write(
+          '#EXTM3U\n#EXT-X-TARGETDURATION:10\n'
+          '#EXTINF:5,\nseg2.mp4\n#EXTINF:5,\nseg2.mp4\n'
+          '#EXTINF:5,\nseg2.mp4\n#EXT-X-ENDLIST\n',
+        );
+      case '/pl/media.m3u8':
+        response.headers.contentType = ContentType(
+          'application',
+          'vnd.apple.mpegurl',
+        );
+        response.write(
+          '#EXTM3U\n#EXT-X-TARGETDURATION:10\n'
+          '#EXT-X-MAP:URI="../init.mp4"\n'
+          '#EXTINF:5,\nseg0.mp4\n#EXTINF:5,\nseg1.mp4\n'
+          '#EXTINF:5,\nseg2.mp4\n#EXT-X-ENDLIST\n',
+        );
+      case '/init.mp4':
+        response.add(body.sublist(0, _hlsInitBytes));
+      default:
+        final index = path == '/pl/seg0.mp4'
+            ? 0
+            : path == '/pl/seg1.mp4'
+            ? 1
+            : path == '/pl/seg2.mp4'
+            ? 2
+            : -1;
+        if (index < 0) {
+          response.statusCode = HttpStatus.notFound;
+        } else {
+          segmentRequests++;
+          if (index == refuseSegment) {
+            response.statusCode = HttpStatus.forbidden;
+          } else {
+            final starts = [_hlsInitBytes, _hlsSeg0End, _hlsSeg1End];
+            final ends = [_hlsSeg0End, _hlsSeg1End, _hlsBodyBytes];
+            response.add(body.sublist(starts[index], ends[index]));
+          }
+        }
+    }
+    await response.close();
+  }
+}
+
 /// A media edge that serves [body] the way the signed URLs do: `clen` in
 /// the query, and ranges honored one request at a time.
 class _Edge {
@@ -95,6 +195,12 @@ class _Edge {
 
   /// Paths that answer 403, standing in for a URL whose budget ran out.
   final Set<String> refuse = {'/deny'};
+
+  /// Answer every request with the whole representation, ignoring Range.
+  bool ignoreRanges = false;
+
+  /// Answer with the whole representation after this many requests.
+  int? ignoreRangeAfter;
 
   late final HttpServer server;
 
@@ -111,6 +217,14 @@ class _Edge {
     final response = request.response;
     if (refuse.contains(request.uri.path)) {
       response.statusCode = HttpStatus.forbidden;
+      await response.close();
+
+      return;
+    }
+    final ignoreAfter = ignoreRangeAfter;
+    if (ignoreRanges || (ignoreAfter != null && requests > ignoreAfter)) {
+      response.headers.contentLength = body.length;
+      response.add(body);
       await response.close();
 
       return;
@@ -174,6 +288,34 @@ void main() {
       expect(resolves, 1);
     });
 
+    test(
+      'a range-ignoring response restarts without duplicating bytes',
+      () async {
+        final dir = await Directory.systemTemp.createTemp('nt-cache-restart');
+        addTearDown(() => dir.delete(recursive: true));
+        final edge = _Edge(_payload(_bigBodyKiB * 1024))
+          ..ignoreRangeAfter = _ignoreRangeAfterFirstRequest;
+        await edge.start();
+        addTearDown(() => edge.server.close(force: true));
+        final cache = AudioCache(
+          dirPath: dir.path,
+          resolveUrl: (videoId) async => edge.url(videoId),
+        );
+        addTearDown(cache.close);
+
+        await cache.download('track1');
+
+        final file = cache.completeFile('track1');
+        if (file == null) fail('the restarted download never completed');
+        expect(await file.readAsBytes(), edge.body);
+        expect(
+          edge.requests,
+          lessThan(_maxRestartRequests),
+          reason: 'the restart must be bounded',
+        );
+      },
+    );
+
     test('a refused URL is re-resolved and the download continues', () async {
       final dir = await Directory.systemTemp.createTemp('nt-cache-deny');
       addTearDown(() => dir.delete(recursive: true));
@@ -201,6 +343,98 @@ void main() {
       final file = cache.completeFile('track2');
       if (file == null) fail('track2 never reached disk');
       expect(await file.readAsBytes(), edge.body);
+    });
+
+    test('a download over HLS lands init plus segments, no resolve', () async {
+      final dir = await Directory.systemTemp.createTemp('nt-cache-hls');
+      addTearDown(() => dir.delete(recursive: true));
+      final edge = _HlsEdge(_payload(_hlsBodyBytes));
+      await edge.start();
+      addTearDown(() => edge.server.close(force: true));
+      var resolves = 0;
+      final cache = AudioCache(
+        dirPath: dir.path,
+        resolveUrl: (videoId) async {
+          resolves++;
+
+          return 'http://127.0.0.1:${edge.server.port}/track?clen=$_hlsBodyBytes';
+        },
+        resolveHlsUrl: (videoId) async => edge.manifestUrl,
+      );
+      final fractions = <double>[];
+      void recordFraction() {
+        final fraction = cache.fractionOf('track1');
+        if (fraction != null &&
+            (fractions.isEmpty || fractions.last != fraction)) {
+          fractions.add(fraction);
+        }
+      }
+
+      cache.revision.addListener(recordFraction);
+      addTearDown(() => cache.revision.removeListener(recordFraction));
+
+      await cache.download('track1');
+
+      final file = cache.completeFile('track1');
+      if (file == null) fail('track1 never reached disk');
+      expect(await file.readAsBytes(), edge.body);
+      expect(edge.segmentRequests, 3);
+      expect(resolves, 0, reason: 'the progressive path never ran');
+      expect(
+        fractions,
+        [0.25, 0.5, 0.75, 1.0],
+        reason: 'init plus three segments report their completed parts',
+      );
+      expect(cache.fractionOf('track1'), isNull);
+    });
+
+    test('no manifest falls back to the progressive download', () async {
+      final dir = await Directory.systemTemp.createTemp('nt-cache-hls-miss');
+      addTearDown(() => dir.delete(recursive: true));
+      final edge = _Edge(_payload(_hlsBodyBytes));
+      await edge.start();
+      addTearDown(() => edge.server.close(force: true));
+      var resolves = 0;
+      final cache = AudioCache(
+        dirPath: dir.path,
+        resolveUrl: (videoId) async {
+          resolves++;
+
+          return edge.url(videoId);
+        },
+        resolveHlsUrl: (videoId) async => null,
+      );
+
+      await cache.download('track1');
+
+      final file = cache.completeFile('track1');
+      if (file == null) fail('track1 never reached disk');
+      expect(await file.readAsBytes(), edge.body);
+      expect(resolves, 1);
+    });
+
+    test('a refused segment drops the partial instead of splicing', () async {
+      final dir = await Directory.systemTemp.createTemp('nt-cache-hls-deny');
+      addTearDown(() => dir.delete(recursive: true));
+      final edge = _HlsEdge(_payload(_hlsBodyBytes))..refuseSegment = 1;
+      await edge.start();
+      addTearDown(() => edge.server.close(force: true));
+      var resolves = 0;
+      final cache = AudioCache(
+        dirPath: dir.path,
+        resolveUrl: (videoId) async {
+          resolves++;
+
+          return 'http://127.0.0.1:${edge.server.port}/track';
+        },
+        resolveHlsUrl: (videoId) async => edge.manifestUrl,
+      );
+
+      await cache.download('track1');
+
+      expect(cache.completeFile('track1'), isNull);
+      expect(File('${dir.path}/track1.audio.part').existsSync(), isFalse);
+      expect(resolves, 0, reason: 'nothing was spliced onto the prefix');
     });
 
     test('a cache that is switched off never touches the network', () async {
@@ -396,6 +630,43 @@ void main() {
       if (next == null) fail('the continuation got no capture');
       await next.close();
     });
+
+    test('a download waits for an open capture before resolving', () async {
+      final dir = await Directory.systemTemp.createTemp(
+        'nt-cache-capture-download',
+      );
+      addTearDown(() => dir.delete(recursive: true));
+      final edge = _Edge(_payload(_completeStreamBytes));
+      await edge.start();
+      addTearDown(() => edge.server.close(force: true));
+      var resolves = 0;
+      final cache = AudioCache(
+        dirPath: dir.path,
+        resolveUrl: (videoId) async {
+          resolves++;
+
+          return edge.url(videoId);
+        },
+      );
+      addTearDown(cache.close);
+      final capture = cache.beginCapture('shared', 0, total: 100);
+      if (capture == null) fail('the capture did not start');
+      capture.add([9, 9]);
+
+      final download = cache.download('shared');
+      try {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(resolves, 0, reason: 'the capture still owns the part file');
+      } finally {
+        await capture.close();
+        await download;
+      }
+
+      expect(resolves, 1);
+      final file = cache.completeFile('shared');
+      if (file == null) fail('the download never completed');
+      expect(await file.readAsBytes(), edge.body);
+    });
   });
 
   group('AudioCache captures', () {
@@ -500,6 +771,31 @@ void main() {
       expect(received, body.sublist(100, _rangeEndExclusive));
     });
 
+    test('HEAD reports the cached file length, not the source URL', () async {
+      final dir = await Directory.systemTemp.createTemp('nt-cache-head');
+      addTearDown(() => dir.delete(recursive: true));
+      final body = _payload(_cachedBodyBytes);
+      File('${dir.path}/cached-head.audio').writeAsBytesSync(body);
+      final cache = AudioCache(
+        dirPath: dir.path,
+        resolveUrl: (_) async => null,
+      );
+      StreamProxy.instance.cache = cache;
+      final client = HttpClient();
+      addTearDown(() => client.close(force: true));
+      final url = await StreamProxy.instance.wrap(
+        'http://127.0.0.1:1/never?clen=999999',
+        videoId: 'cached-head',
+      );
+
+      final request = await client.openUrl('HEAD', Uri.parse(url));
+      final response = await request.close();
+      await response.drain<void>();
+
+      expect(response.statusCode, HttpStatus.ok);
+      expect(response.headers.value(HttpHeaders.contentLengthHeader), '4096');
+    });
+
     test('a seek back inside the capture never reaches the edge', () async {
       final dir = await Directory.systemTemp.createTemp('nt-cache-seekback');
       addTearDown(() => dir.delete(recursive: true));
@@ -586,6 +882,55 @@ void main() {
         file = cache.completeFile('seek2');
       }
       if (file == null) fail('the continued capture never completed');
+      expect(await file.readAsBytes(), edge.body);
+    });
+
+    test('a range-ignoring edge restarts a capture at byte zero', () async {
+      final dir = await Directory.systemTemp.createTemp(
+        'nt-cache-ignore-range',
+      );
+      addTearDown(() => dir.delete(recursive: true));
+      final edge = _Edge(_payload(_proxyBodyKiB * 1024))..ignoreRanges = true;
+      await edge.start();
+      addTearDown(() => edge.server.close(force: true));
+      final cache = AudioCache(
+        dirPath: dir.path,
+        resolveUrl: (_) async => null,
+      );
+      StreamProxy.instance.cache = cache;
+      final capture = cache.beginCapture(
+        'ignore-range',
+        0,
+        total: edge.body.length,
+      );
+      if (capture == null) fail('the initial capture did not start');
+      capture.add(edge.body.sublist(0, _capturedHeadBytes));
+      await capture.close();
+
+      final client = HttpClient();
+      addTearDown(() => client.close(force: true));
+      final url = await StreamProxy.instance.wrap(
+        edge.url('ignore-range'),
+        videoId: 'ignore-range',
+      );
+      final request = await client.getUrl(Uri.parse(url));
+      request.headers.set(
+        HttpHeaders.rangeHeader,
+        'bytes=$_capturedHeadBytes-',
+      );
+      final response = await request.close();
+      final received = await response.fold<List<int>>(
+        <int>[],
+        (all, chunk) => all..addAll(chunk),
+      );
+      expect(received, edge.body);
+
+      var file = cache.completeFile('ignore-range');
+      for (var i = 0; i < _captureLandingPolls && file == null; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+        file = cache.completeFile('ignore-range');
+      }
+      if (file == null) fail('the restarted capture never completed');
       expect(await file.readAsBytes(), edge.body);
     });
 
@@ -687,7 +1032,13 @@ void main() {
       // Every revision the cache publishes, so the interface can follow the
       // bytes rather than only the finished file.
       var revisions = 0;
-      void count() => revisions++;
+      final fractions = <double>[];
+      void count() {
+        revisions++;
+        final fraction = cache.fractionOf('a1');
+        if (fraction != null) fractions.add(fraction);
+      }
+
       cache.revision.addListener(count);
       addTearDown(() => cache.revision.removeListener(count));
 
@@ -698,7 +1049,10 @@ void main() {
       expect(cache.isCached('a1'), isTrue);
       expect(cache.isDownloading('a1'), isFalse);
       expect(cache.progressOf('a1'), isNull);
+      expect(cache.fractionOf('a1'), isNull);
       expect(revisions, greaterThan(1));
+      expect(fractions, isNotEmpty);
+      expect(fractions.last, 1.0);
 
       final usage = cache.usage();
       expect(usage.count, 1);

@@ -1,15 +1,21 @@
 package dev.t2h.nixietube
 
 import android.Manifest
+import android.content.ClipData
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.widget.Toast
 import android.content.ComponentName
+import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
+import java.io.File
 import java.lang.reflect.Modifier
 import android.util.Log
 import android.webkit.CookieManager
+import androidx.core.content.FileProvider
 import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -107,6 +113,29 @@ class MainActivity : AudioServiceActivity() {
                     } else {
                         applyLauncherIcon(alias)
                         result.success(alias)
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
+        // Android updates: Dart downloads the ABI-matching APK, then this
+        // channel validates it and opens the system package installer.
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "nixietube/updater",
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "supportedAbis" -> result.success(Build.SUPPORTED_ABIS.toList())
+                "installApk" -> {
+                    val path = call.argument<String>("path")
+                    if (path == null) {
+                        result.error("no_apk", "no APK path", null)
+                    } else {
+                        try {
+                            result.success(installApk(path))
+                        } catch (error: Exception) {
+                            result.error("install_failed", error.message, null)
+                        }
                     }
                 }
                 else -> result.notImplemented()
@@ -214,29 +243,98 @@ class MainActivity : AudioServiceActivity() {
     private val launcherIcons =
         listOf("IconNeutral") + (0 until 8).map { "IconHue$it" }
 
+    /** The alias the manifest enables before any accent has been read. */
+    private val defaultLauncherIcon = "IconHue0"
+
+    /** Whether an icon transaction may still be reaching the activity. */
+    private var changingLauncherIcon = false
+
     /**
      * Shows [alias] on the launcher and hides the others.
      *
      * The new entry is enabled before the old ones are disabled, so the app
-     * never has zero launcher icons; the app itself is not restarted
-     * ([DONT_KILL_APP]), and the launcher repaints the icon when it next
-     * reloads its shortcuts.
+     * never has zero launcher icons. Unchanged entries are left alone: on a
+     * fresh install the red alias is already the only enabled one, and
+     * rewriting every alias just to reapply that state can make Android
+     * finish the activity on the first theme change. [DONT_KILL_APP] is
+     * kept on every actual change as a second line of defence.
      */
     private fun applyLauncherIcon(alias: String) {
-        val wanted = ComponentName(this, "$packageName.$alias")
+        changingLauncherIcon = true
+        try {
+            if (launcherIcons.all { isLauncherIconEnabled(it) == (it == alias) }) {
+                return
+            }
+            setLauncherIconEnabled(alias, true)
+            for (other in launcherIcons) {
+                if (other != alias) setLauncherIconEnabled(other, false)
+            }
+        } finally {
+            // Component changes can deliver lifecycle callbacks after this
+            // call returns. Keep the guard through that main-queue turn.
+            Handler(Looper.getMainLooper()).post { changingLauncherIcon = false }
+        }
+    }
+
+    /** The component name for one of the manifest's launcher aliases. */
+    private fun launcherComponent(alias: String) =
+        ComponentName(this, "$packageName.$alias")
+
+    /** Whether [alias] is enabled after manifest defaults are considered. */
+    private fun isLauncherIconEnabled(alias: String): Boolean {
+        val state = packageManager.getComponentEnabledSetting(launcherComponent(alias))
+        return when (state) {
+            PackageManager.COMPONENT_ENABLED_STATE_ENABLED -> true
+            PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+            PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER,
+            PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED -> false
+            else -> alias == defaultLauncherIcon
+        }
+    }
+
+    /** Changes one alias only when its effective enabled state differs. */
+    private fun setLauncherIconEnabled(alias: String, enabled: Boolean) {
+        if (isLauncherIconEnabled(alias) == enabled) return
+        val state = when {
+            enabled && alias == defaultLauncherIcon ->
+                PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+            enabled -> PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+            alias == defaultLauncherIcon ->
+                PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+            else -> PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+        }
         packageManager.setComponentEnabledSetting(
-            wanted,
-            PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+            launcherComponent(alias),
+            state,
             PackageManager.DONT_KILL_APP,
         )
-        for (other in launcherIcons) {
-            if (other == alias) continue
-            packageManager.setComponentEnabledSetting(
-                ComponentName(this, "$packageName.$other"),
-                PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
-                PackageManager.DONT_KILL_APP,
-            )
+    }
+
+    /**
+     * Validates a downloaded APK and opens Android's package installer.
+     * The system still asks the user to confirm the installation and handles
+     * the unknown-apps permission prompt where that is required.
+     */
+    private fun installApk(path: String): Boolean {
+        val file = File(path)
+        if (!file.isFile) throw IllegalArgumentException("APK not found: $path")
+        val archive = packageManager.getPackageArchiveInfo(file.absolutePath, 0)
+        if (archive == null || archive.packageName != packageName) {
+            throw IllegalArgumentException("The download is not a NixieTube APK")
         }
+        val uri: Uri = FileProvider.getUriForFile(
+            this,
+            "$packageName.fileprovider",
+            file,
+        )
+        val install = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            clipData = ClipData.newRawUri("NixieTube update", uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        startActivity(install)
+
+        return true
     }
 
     /** Whether notifications may be posted (always true below Android 13). */
@@ -264,12 +362,13 @@ class MainActivity : AudioServiceActivity() {
     }
 
     override fun onDestroy() {
-        // Closing the app closes it for good: when the user finishes the
-        // activity (back gesture), tell Dart to stop playback and take the
-        // media notification down, so the notification panel ends in the
-        // same state a fully closed app leaves behind. The audio_service
-        // engine outlives the activity, so the call still lands in Dart.
-        if (isFinishing) {
+        // Closing the app parks the media session for resumption: Dart
+        // stops playback but leaves the paused player published, so
+        // Quick Settings keeps a resumption player to offer. The
+        // audio_service engine outlives the activity, so the call still
+        // lands in Dart. An alias switch can destroy and recreate the
+        // activity without the user closing the app; that is not a quit.
+        if (isFinishing && !changingLauncherIcon && !isChangingConfigurations) {
             try {
                 MethodChannel(
                     flutterEngine!!.dartExecutor.binaryMessenger,

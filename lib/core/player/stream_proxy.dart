@@ -36,6 +36,19 @@ class StreamProxy {
   /// stream resolver; the proxy uses it when the edge refuses a chunk.
   Future<String?> Function(String videoId)? resolveFresh;
 
+  /// Called when the edge refuses the bytes past a mid-stream offset even
+  /// after a fresh URL was minted: the track and the byte offset reached.
+  ///
+  /// The player answers by reopening the track over its HLS manifest,
+  /// whose segments are separate requests. The refused request is held
+  /// open while it does: closing it would let the backend slide into the
+  /// next playlist entry and drop the rest of the song.
+  Future<void> Function(String videoId, int offset)? onStreamStalled;
+
+  /// How long a stalled continuation is held open for that switch.
+  /// Injectable so a test does not wait it out.
+  Duration stallHold = const Duration(seconds: 20);
+
   /// Track cache. When set, a complete cached file is served without
   /// touching the network, and the streams that are not cached yet are
   /// captured as they are relayed.
@@ -142,6 +155,7 @@ class StreamProxy {
     _strictUrls.clear();
     _lastTrack = null;
     resolveFresh = null;
+    onStreamStalled = null;
     cache = null;
   }
 
@@ -211,6 +225,14 @@ class StreamProxy {
         cache?.dropCapturesExcept(track);
       }
 
+      final cached = cache?.completeFile(videoId ?? '');
+      if (cached != null) {
+        _log.d('$track served from the cache');
+        await _serveFile(request, cached);
+
+        return;
+      }
+
       if (request.method == 'HEAD') {
         final clen = int.tryParse(parsedOriginal.queryParameters['clen'] ?? '');
         response.statusCode = HttpStatus.ok;
@@ -219,14 +241,6 @@ class StreamProxy {
         }
         response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
         await response.close();
-
-        return;
-      }
-
-      final cached = cache?.completeFile(videoId ?? '');
-      if (cached != null) {
-        _log.d('$track served from the cache');
-        await _serveFile(request, cached);
 
         return;
       }
@@ -283,6 +297,26 @@ class StreamProxy {
       }
 
       final upstream = fetched.response;
+      // The edge cut a stream that was already running: the bytes before
+      // this offset came from it, and a fresh URL was refused too. Hold the
+      // request while the player swaps the track over to another source,
+      // so the backend does not take the refusal as the end of the song.
+      final cutAt = _requestedStart(clientRange);
+      if (upstream.statusCode == HttpStatus.forbidden &&
+          cutAt != null &&
+          cutAt > 0 &&
+          videoId != null &&
+          onStreamStalled != null) {
+        // The refused upstream goes first: the hold below can last as
+        // long as the source switch takes, and its connection is done.
+        await _discard(upstream);
+        await _holdStalled(videoId, cutAt);
+        try {
+          await response.close();
+        } on Object catch (_) {}
+
+        return;
+      }
       _log.d(
         '$track ${request.method} range=${fetched.range ?? '(none)'} '
         'clen=$targetClen -> ${upstream.statusCode}',
@@ -547,6 +581,9 @@ class StreamProxy {
   /// Where in the file [upstream] starts, for the capture: the offset the
   /// engine asked for, or 0 when it asked for everything.
   int _startOf(HttpClientResponse upstream, String? clientRange) {
+    // A 200 answers the whole representation even when the client asked for
+    // a range. Its body starts at zero, not at the requested offset.
+    if (upstream.statusCode == HttpStatus.ok) return 0;
     final served = upstream.headers.value(HttpHeaders.contentRangeHeader);
     final fromServed = served == null
         ? null
@@ -599,14 +636,48 @@ class StreamProxy {
     }
   }
 
+  /// Holds a refused continuation open while the player switches the track
+  /// over, bounded by [stallHold] so a recovery that never answers cannot
+  /// pin the connection.
+  Future<void> _holdStalled(String videoId, int offset) async {
+    final stalled = onStreamStalled;
+    if (stalled == null) return;
+    _log.d('$videoId stalled at $offset: holding for a source switch');
+    await Future.any<void>([
+      Future<void>.sync(() => stalled(videoId, offset)),
+      Future<void>.delayed(stallHold),
+    ]).catchError((Object _) {});
+  }
+
+  /// Byte offset a client's range starts at: 0 with no range, null for a
+  /// suffix range (`bytes=-N`), which names no start.
+  static int? _requestedStart(String? range) {
+    if (range == null) return 0;
+    final match = RegExp(r'bytes=(\d+)-').firstMatch(range);
+
+    return int.tryParse(match?.group(1) ?? '');
+  }
+
   String? _boundedRange(String? range, int? contentLength) {
     final clen = contentLength;
     if (clen == null || clen <= 0) return range;
     final match = range == null
         ? null
         : RegExp(r'bytes=(\d*)-(\d*)').firstMatch(range);
-    final start = int.tryParse(match?.group(1) ?? '') ?? 0;
-    final requestedEnd = int.tryParse(match?.group(2) ?? '');
+    final first = match?.group(1);
+    final second = match?.group(2);
+    if (first != null && first.isEmpty) {
+      // `bytes=-N` names the last N bytes, not a range starting at zero.
+      final suffix = int.tryParse(second ?? '');
+      if (suffix != null && suffix > 0) {
+        final length = min(suffix, _chunkSize);
+        final start = length >= clen ? 0 : clen - length;
+
+        return 'bytes=$start-${clen - 1}';
+      }
+    }
+    final start = int.tryParse(first ?? '') ?? 0;
+    final requestedEnd = int.tryParse(second ?? '');
     var end = requestedEnd ?? (start + _chunkSize - 1);
     if (end < start) end = start;
     if (end > start + _chunkSize - 1) end = start + _chunkSize - 1;

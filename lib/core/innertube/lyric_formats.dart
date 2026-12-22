@@ -136,9 +136,7 @@ List<LyricLine> inSongOrder(List<LyricLine> lines) {
     (line.timeMs < 0 ? untimed : timed).add(line);
   }
   if (untimed.isEmpty) {
-    // Already ascending: the rows stay where they are. Their words still get
-    // looked at — a karaoke line can arrive with its syllables out of order
-    // inside a row that is itself in the right place.
+    // Already ascending: the rows stay where they are.
     var ordered = true;
     for (var i = 1; i < timed.length; i++) {
       if (timed[i].timeMs < timed[i - 1].timeMs) {
@@ -146,18 +144,7 @@ List<LyricLine> inSongOrder(List<LyricLine> lines) {
         break;
       }
     }
-    if (ordered) {
-      var wordsOrdered = true;
-      for (final line in timed) {
-        if (!identical(_wordsInOrder(line), line)) {
-          wordsOrdered = false;
-          break;
-        }
-      }
-      if (wordsOrdered) return lines;
-
-      return [for (final line in timed) _wordsInOrder(line)];
-    }
+    if (ordered) return lines;
   }
   final indexed = [for (var i = 0; i < timed.length; i++) (i, timed[i])]
     ..sort((a, b) {
@@ -166,41 +153,7 @@ List<LyricLine> inSongOrder(List<LyricLine> lines) {
       return byTime != 0 ? byTime : a.$1.compareTo(b.$1);
     });
 
-  return [
-    for (final entry in indexed) _wordsInOrder(entry.$2),
-    for (final line in untimed) _wordsInOrder(line),
-  ];
-}
-
-/// [line] with its words in the order they are sung, when they are not
-/// already: a karaoke row lights its words in list order, so one that
-/// arrives out of order lights a later syllable first.
-LyricLine _wordsInOrder(LyricLine line) {
-  if (line.words.length < 2) return line;
-  var ordered = true;
-  for (var i = 1; i < line.words.length; i++) {
-    if (line.words[i].startMs < line.words[i - 1].startMs) {
-      ordered = false;
-      break;
-    }
-  }
-  if (ordered) return line;
-  final indexed =
-      [for (var i = 0; i < line.words.length; i++) (i, line.words[i])]
-        ..sort((a, b) {
-          final byStart = a.$2.startMs.compareTo(b.$2.startMs);
-
-          return byStart != 0 ? byStart : a.$1.compareTo(b.$1);
-        });
-
-  return LyricLine(
-    timeMs: line.timeMs,
-    text: line.text,
-    words: [for (final entry in indexed) entry.$2],
-    endMs: line.endMs,
-    singer: line.singer,
-    singerName: line.singerName,
-  );
+  return [for (final entry in indexed) entry.$2, ...untimed];
 }
 
 /// [lines] with their stamps dropped when they order nothing.
@@ -270,6 +223,35 @@ List<LyricLine> _sealEnds(List<LyricLine> lines) {
   return ordered;
 }
 
+/// Reorders [tagged] so lead words stay together before any background
+/// words (e.g. `isBackground` in LyricsPlus or `ttm:role="x-bg"` in TTML),
+/// preventing timestamp-interleaved background vocals from splitting a line.
+List<LyricWord> _orderLeadBeforeBackground(
+  List<({LyricWord word, bool background})> tagged,
+) {
+  final lead = <LyricWord>[];
+  final bg = <LyricWord>[];
+  for (final entry in tagged) {
+    (entry.background ? bg : lead).add(entry.word);
+  }
+  if (lead.isEmpty || bg.isEmpty) {
+    return [for (final entry in tagged) entry.word];
+  }
+  // Ensure a single space separates lead and background when neither side
+  // already provides whitespace at the boundary.
+  final lastLead = lead.last.text;
+  final firstBg = bg.first.text;
+  if (!lastLead.endsWith(' ') && !firstBg.startsWith(' ')) {
+    bg[0] = LyricWord(
+      startMs: bg.first.startMs,
+      endMs: bg.first.endMs,
+      text: ' $firstBg',
+    );
+  }
+
+  return [...lead, ...bg];
+}
+
 // ---------- TTML ----------
 
 /// Parses Apple-style TTML, which is what Better Lyrics and Unison serve:
@@ -284,6 +266,8 @@ List<LyricLine> parseTtml(String xml) {
   final agentNames = <String, String>{};
   String? agentId;
   var inAgentName = false;
+  var spanDepth = 0;
+  int? bgSpanDepth;
 
   void flushWord() {
     final w = word;
@@ -384,12 +368,19 @@ List<LyricLine> parseTtml(String xml) {
       case 'span':
         if (closing) {
           flushWord();
+          if (spanDepth == bgSpanDepth) bgSpanDepth = null;
+          if (spanDepth > 0) spanDepth--;
         } else {
           flushWord();
+          spanDepth++;
+          if (bgSpanDepth == null && _attr(tag, 'ttm:role') == 'x-bg') {
+            bgSpanDepth = spanDepth;
+          }
           word = _TtmlWord(
             startMs: _ttmlMs(_attr(tag, 'begin')),
             endMs: _ttmlMs(_attr(tag, 'end')),
             text: '',
+            isBackground: bgSpanDepth != null,
           );
         }
       case 'ttm:agent':
@@ -430,16 +421,21 @@ List<LyricLine> parseTtml(String xml) {
 /// Word ends inside one `<p>`: a missing `end` runs to the next word, and
 /// the last one to the row's end.
 List<LyricWord> _sealLineWords(List<_TtmlWord> raw) {
-  return [
+  final sealed = [
     for (var w = 0; w < raw.length; w++)
-      LyricWord(
-        startMs: raw[w].startMs,
-        endMs: raw[w].endMs >= 0
-            ? raw[w].endMs
-            : (w + 1 < raw.length ? raw[w + 1].startMs : -1),
-        text: raw[w].text,
+      (
+        word: LyricWord(
+          startMs: raw[w].startMs,
+          endMs: raw[w].endMs >= 0
+              ? raw[w].endMs
+              : (w + 1 < raw.length ? raw[w + 1].startMs : -1),
+          text: raw[w].text,
+        ),
+        background: raw[w].isBackground,
       ),
   ];
+
+  return _orderLeadBeforeBackground(sealed);
 }
 
 class _TtmlLine {
@@ -453,11 +449,17 @@ class _TtmlLine {
 }
 
 class _TtmlWord {
-  _TtmlWord({required this.startMs, required this.endMs, required this.text});
+  _TtmlWord({
+    required this.startMs,
+    required this.endMs,
+    required this.text,
+    this.isBackground = false,
+  });
 
   final int startMs;
   final int endMs;
   String text;
+  final bool isBackground;
 }
 
 /// Reads an attribute of one serialized tag, either quote style.
@@ -666,7 +668,7 @@ List<LyricLine> parseLyricsPlusJson(dynamic json) {
     if (start == null) continue;
     final dur = _int(row['duration']) ?? 0;
     final tokens = row['syllabus'];
-    final words = <LyricWord>[];
+    final tagged = <({LyricWord word, bool background})>[];
     if (tokens is List) {
       for (final token in tokens) {
         if (token is! Map) continue;
@@ -674,11 +676,13 @@ List<LyricLine> parseLyricsPlusJson(dynamic json) {
         final at = _int(token['time']);
         if (text is! String || at == null) continue;
         final d = _int(token['duration']) ?? 0;
-        words.add(
-          LyricWord(startMs: at, endMs: d > 0 ? at + d : -1, text: text),
-        );
+        tagged.add((
+          word: LyricWord(startMs: at, endMs: d > 0 ? at + d : -1, text: text),
+          background: token['isBackground'] == true,
+        ));
       }
     }
+    final words = _orderLeadBeforeBackground(tagged);
     final lineText = row['text'];
     final text = words.isEmpty
         ? (lineText is String ? lineText.trim() : '')

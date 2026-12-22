@@ -69,7 +69,7 @@ double artistTitleHeight(BuildContext context) =>
 /// The Now Playing title's size and tracking: big enough to anchor the left
 /// column above the lyric line it sits beside, tighter than the type scale's
 /// default so a long title still fits one line.
-const double _nowPlayingTitleSize = 23.0;
+const double _nowPlayingTitleSize = 25.0;
 const double _nowPlayingTitleTracking = -0.15;
 
 /// The style a hero title is set in: the Now Playing track title's own

@@ -27,6 +27,9 @@ const _opusBitrateBps = 160000;
 /// Gap the fake settings leave between tracks when seamless is off.
 const _trackGapMs = 80;
 
+/// Polls an asynchronous fixture waits for before asserting its result.
+const _pollAttempts = 50;
+
 /// Length of the fake engine's track, in milliseconds.
 const _trackDurationMs = 200000;
 
@@ -155,6 +158,17 @@ const _attenuatedVolume = 40;
 /// The volume left after a 20 dB cut from [_defaultVolume].
 const _heavyAttenuationVolume = 8;
 
+/// A phone player's ceiling: unity, as a percentage.
+const _unityCeilingPercent = 100;
+
+/// The volume a 12 dB baseline reserve leaves from [_defaultVolume]:
+/// 80 × 10^(−12/20) = 20.
+const _reservedVolume = 20;
+
+/// The volume a loud master lands on under the unity ceiling: its 6 dB
+/// correction plus the 12 dB reserve is an 18 dB cut, 80 × 10^(−18/20) = 10.
+const _loudReservedVolume = 10;
+
 class FakeEngine implements PlayerEngine {
   final List<PlayerEngineListener> listeners = [];
   bool playResult = true;
@@ -189,6 +203,7 @@ class FakeEngine implements PlayerEngine {
   /// is still opening the stream does.
   int dropSeeks = 0;
   bool released = false;
+  int stopCalls = 0;
 
   /// Simulates the backend reporting an error nobody is waiting on — a
   /// stream that dies after it started.
@@ -238,6 +253,7 @@ class FakeEngine implements PlayerEngine {
 
   @override
   Future<void> stop() async {
+    stopCalls++;
     playing = false;
     pos = 0;
   }
@@ -514,6 +530,33 @@ void main() {
       },
     );
 
+    test(
+      'a cached row that cannot open gives way to the next cached row',
+      () async {
+        final engine = FakeEngine()..playScript.addAll([false, true]);
+        final c = PlayerController(
+          engine: engine,
+          tube: FakeTube(),
+          resolveStream: (id) async => null,
+          cachedUrlFor: (id) async => 'cache://$id',
+          isCached: (id) => id == 'v2',
+          configDirPath: Directory.systemTemp
+              .createTempSync('nt-player-open-fallback')
+              .path,
+        );
+        addTearDown(c.dispose);
+
+        c.playTracks([_track('v1'), _track('v2'), _track('v3')]);
+        await _settle();
+        await _settle();
+
+        expect(c.state.current?.videoId, 'v2');
+        expect(c.state.playing, isTrue);
+        expect(c.state.error, isNull);
+        expect(engine.playedUrls, ['cache://v1', 'cache://v2']);
+      },
+    );
+
     test('a stream that dies under us is re-resolved and resumed', () async {
       // The backend reports this through its error stream when no open is
       // in flight. Before the engine forwarded it, the controller's whole
@@ -536,6 +579,251 @@ void main() {
       expect(engine.playedUrls, hasLength(2));
       expect(c.state.playing, isTrue);
       expect(c.state.error, isNull);
+    });
+
+    test('a pause during error recovery stays paused', () async {
+      final engine = FakeEngine();
+      final recovery = Completer<ResolvedStream?>();
+      var resolves = 0;
+      final c = PlayerController(
+        engine: engine,
+        tube: FakeTube(),
+        resolveStream: (id) async {
+          resolves++;
+          if (resolves == 2) return recovery.future;
+
+          return ResolvedStream(
+            url: 'https://x/$id#$resolves',
+            bitrate: _streamBitrateBps,
+          );
+        },
+        configDirPath: Directory.systemTemp
+            .createTempSync('nt-player-pause-recovery')
+            .path,
+      );
+      addTearDown(c.dispose);
+      c.playTracks([_track('v1')]);
+      await _settle();
+
+      engine.emitError('stream died');
+      for (var i = 0; i < _pollAttempts && resolves < 2; i++) {
+        await _settle();
+      }
+      expect(resolves, 2);
+      c.togglePlayPause();
+      expect(c.state.playing, isFalse);
+
+      recovery.complete(
+        const ResolvedStream(
+          url: 'https://x/v1#recovery',
+          bitrate: _streamBitrateBps,
+        ),
+      );
+      await _settle();
+      await _settle();
+
+      expect(c.state.playing, isFalse);
+      expect(engine.playing, isFalse);
+      expect(engine.playedUrls, ['https://x/v1#1']);
+    });
+
+    test('a pause while recovery opens clears the loading state', () async {
+      final engine = FakeEngine();
+      final open = Completer<String?>();
+      var resolves = 0;
+      final c = PlayerController(
+        engine: engine,
+        tube: FakeTube(),
+        resolveStream: (id) async {
+          resolves++;
+
+          return ResolvedStream(
+            url: 'https://x/$id#$resolves',
+            bitrate: _streamBitrateBps,
+          );
+        },
+        configDirPath: Directory.systemTemp
+            .createTempSync('nt-player-pause-open')
+            .path,
+      );
+      addTearDown(c.dispose);
+      c.playTracks([_track('v1')]);
+      await _settle();
+      engine.playHook = (url) {
+        engine.lastUrl = url;
+        engine.playedUrls.add(url);
+
+        return open.future;
+      };
+
+      engine.emitError('stream died');
+      for (var i = 0; i < _pollAttempts && !c.state.loading; i++) {
+        await _settle();
+      }
+      expect(c.state.loading, isTrue);
+      c.pause();
+      expect(c.state.playing, isFalse);
+
+      open.complete(null);
+      engine.playing = true;
+      await _settle();
+      await _settle();
+
+      expect(c.state.loading, isFalse);
+      expect(c.state.playing, isFalse);
+      expect(engine.playing, isFalse);
+    });
+
+    test('a seek during recovery open wins over the old position', () async {
+      const draggedSeekMs = 90000;
+      const followUpSeekMs = 5000;
+      final engine = FakeEngine();
+      final open = Completer<String?>();
+      var resolves = 0;
+      final c = PlayerController(
+        engine: engine,
+        tube: FakeTube(),
+        resolveStream: (id) async {
+          resolves++;
+
+          return ResolvedStream(
+            url: 'https://x/$id#$resolves',
+            bitrate: _streamBitrateBps,
+          );
+        },
+        configDirPath: Directory.systemTemp
+            .createTempSync('nt-player-recovery-seek')
+            .path,
+      );
+      addTearDown(c.dispose);
+      c.playTracks([_track('v1')]);
+      await _settle();
+      c.seekTo(_resumePositionMs);
+      await _settle();
+      engine.playHook = (url) {
+        engine.lastUrl = url;
+        engine.playedUrls.add(url);
+
+        return open.future;
+      };
+
+      engine.emitError('stream died');
+      for (var i = 0; i < _pollAttempts && engine.playedUrls.length < 2; i++) {
+        await _settle();
+      }
+      expect(c.state.loading, isTrue);
+      c.seekTo(draggedSeekMs);
+      open.complete(null);
+      engine.playing = true;
+      await _settle();
+      await _settle();
+
+      expect(engine.pos, draggedSeekMs);
+      expect(c.state.positionMs, draggedSeekMs);
+
+      c.seekTo(followUpSeekMs);
+      await _settle();
+      await Future<void>.delayed(const Duration(milliseconds: 600));
+      expect(engine.pos, followUpSeekMs);
+      expect(c.state.positionMs, followUpSeekMs);
+    });
+
+    test('a later seek clears a target parked by a failed reopen', () async {
+      const parkedSeekMs = 90000;
+      const followUpSeekMs = 5000;
+      final engine = FakeEngine();
+      final open = Completer<String?>();
+      var resolves = 0;
+      final c = PlayerController(
+        engine: engine,
+        tube: FakeTube(),
+        resolveStream: (id) async {
+          resolves++;
+
+          return ResolvedStream(
+            url: 'https://x/$id#$resolves',
+            bitrate: _streamBitrateBps,
+          );
+        },
+        configDirPath: Directory.systemTemp
+            .createTempSync('nt-player-failed-reopen-seek')
+            .path,
+      );
+      addTearDown(c.dispose);
+      c.playTracks([_track('v1')]);
+      await _settle();
+      engine.playHook = (url) {
+        engine.lastUrl = url;
+        engine.playedUrls.add(url);
+
+        return open.future;
+      };
+
+      engine.emitError('stream died');
+      for (var i = 0; i < _pollAttempts && engine.playedUrls.length < 2; i++) {
+        await _settle();
+      }
+      expect(c.state.loading, isTrue);
+      c.seekTo(parkedSeekMs);
+      open.complete('refused');
+      await _settle();
+      await _settle();
+      expect(c.state.loading, isFalse);
+
+      c.seekTo(followUpSeekMs);
+      await Future<void>.delayed(const Duration(milliseconds: 600));
+
+      expect(engine.pos, followUpSeekMs);
+      expect(c.state.positionMs, followUpSeekMs);
+    });
+
+    test('a stale error recovery cannot reopen a restarted track', () async {
+      final engine = FakeEngine();
+      final recovery = Completer<ResolvedStream?>();
+      var resolves = 0;
+      final c = PlayerController(
+        engine: engine,
+        tube: FakeTube(),
+        resolveStream: (id) async {
+          resolves++;
+          if (resolves == 2) return recovery.future;
+
+          return ResolvedStream(
+            url: 'https://x/$id#$resolves',
+            bitrate: _streamBitrateBps,
+          );
+        },
+        configDirPath: Directory.systemTemp
+            .createTempSync('nt-player-stale-recovery')
+            .path,
+      );
+      addTearDown(c.dispose);
+      c.playTracks([_track('v1')]);
+      await _settle();
+      expect(engine.playedUrls, ['https://x/v1#1']);
+
+      // The error recovery is waiting on its fresh resolve. Restarting the
+      // same row starts a new token, but leaves the current video id equal.
+      engine.emitError('stream died');
+      await _settle();
+      c.playAt(0);
+      for (var i = 0; i < _pollAttempts && engine.playedUrls.length < 2; i++) {
+        await _settle();
+      }
+      expect(engine.playedUrls, ['https://x/v1#1', 'https://x/v1#3']);
+
+      recovery.complete(
+        const ResolvedStream(
+          url: 'https://x/v1#stale',
+          bitrate: _streamBitrateBps,
+        ),
+      );
+      await _settle();
+      await _settle();
+
+      expect(engine.playedUrls, ['https://x/v1#1', 'https://x/v1#3']);
+      expect(engine.lastUrl, 'https://x/v1#3');
+      expect(c.state.playing, isTrue);
     });
 
     test('dead open URL retries under a fresh resolve context', () async {
@@ -689,6 +977,23 @@ void main() {
       expect(c.state.playing, isFalse);
     });
 
+    test(
+      'queue end with autoplay off pauses the engine and stays paused',
+      () async {
+        final engine = FakeEngine();
+        final c = _controller(engine);
+        c.playTracks([_track('v1')]);
+        await _settle();
+        c.toggleAutoplay();
+
+        c.next();
+        await Future<void>.delayed(const Duration(milliseconds: 600));
+
+        expect(engine.playing, isFalse);
+        expect(c.state.playing, isFalse);
+      },
+    );
+
     test('queue end with autoplay continues radio', () async {
       final engine = FakeEngine();
       final c = _controller(engine, radio: [_track('rx')]);
@@ -698,6 +1003,80 @@ void main() {
       await _settle();
       expect(c.state.queue.length, 2);
       expect(c.state.current?.videoId, 'rx');
+    });
+
+    test('a track gap does not cancel radio at the queue end', () async {
+      final engine = FakeEngine();
+      final tube = FakeTube()..upcoming = [_track('rx')];
+      final c = PlayerController(
+        engine: engine,
+        tube: tube,
+        resolveStream: (id) async =>
+            ResolvedStream(url: 'https://x/$id', bitrate: _streamBitrateBps),
+        seamlessPlayback: () => false,
+        trackGapMs: () => _trackGapMs,
+        configDirPath: Directory.systemTemp
+            .createTempSync('nt-player-gap-radio')
+            .path,
+      );
+      addTearDown(c.dispose);
+      c.playTracks([_track('v1')]);
+      await _settle();
+
+      engine.finish();
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+
+      expect(c.state.queue.length, 2);
+      expect(c.state.current?.videoId, 'rx');
+      expect(c.state.playing, isTrue);
+    });
+
+    test('prepareAt pauses live playback and invalidates its ticker', () async {
+      final engine = FakeEngine();
+      final c = _controller(engine);
+      c.playTracks([_track('v1'), _track('v2')]);
+      await _settle();
+
+      c.prepareAt(1);
+      await Future<void>.delayed(const Duration(milliseconds: 600));
+
+      expect(c.state.current?.videoId, 'v2');
+      expect(c.state.playing, isFalse);
+      expect(engine.playing, isFalse);
+    });
+
+    test('prepareAt fences a start that is still opening', () async {
+      final engine = FakeEngine();
+      final opening = Completer<ResolvedStream?>();
+      final c = PlayerController(
+        engine: engine,
+        tube: FakeTube(),
+        resolveStream: (id) => id == 'v1'
+            ? opening.future
+            : Future.value(
+                ResolvedStream(
+                  url: 'https://x/$id',
+                  bitrate: _streamBitrateBps,
+                ),
+              ),
+        configDirPath: Directory.systemTemp
+            .createTempSync('nt-player-prepare-open')
+            .path,
+      );
+      addTearDown(c.dispose);
+      c.playTracks([_track('v1'), _track('v2')]);
+      expect(c.state.loading, isTrue);
+
+      c.prepareAt(1);
+      opening.complete(
+        const ResolvedStream(url: 'https://x/v1', bitrate: _streamBitrateBps),
+      );
+      await _settle();
+      await _settle();
+
+      expect(c.state.current?.videoId, 'v2');
+      expect(c.state.playing, isFalse);
+      expect(engine.playedUrls, isEmpty);
     });
 
     test('togglePlayPause pauses and resumes', () async {
@@ -892,10 +1271,131 @@ void main() {
       expect(c2.state.playing, isTrue);
     });
 
+    test('an explicit stop clears a restored resume offset', () async {
+      final dir = Directory.systemTemp
+          .createTempSync('nt-sess-stop-resume')
+          .path;
+      File('$dir/playback-queue.json').writeAsStringSync(
+        jsonEncode({
+          'version': 1,
+          'queue': [_track('v1').toJson()],
+        }),
+      );
+      File('$dir/playback-session.json').writeAsStringSync(
+        jsonEncode({
+          'version': 2,
+          'videoId': 'v1',
+          'index': 0,
+          'positionMs': _savedPositionMs,
+          'volume': 80,
+        }),
+      );
+      final engine = FakeEngine();
+      final c = _controller(engine, configDir: dir);
+      expect(await c.restoreSession(), isTrue);
+
+      c.stop();
+      c.play();
+      await _settle();
+      await _settle();
+
+      expect(engine.pos, 0);
+    });
+
     test('restore fails without a session', () async {
       final engine = FakeEngine();
       final c = _controller(engine);
       expect(await c.restoreSession(), isFalse);
+    });
+
+    test(
+      'a restore landing after a user choice leaves that choice alone',
+      () async {
+        final dir = Directory.systemTemp
+            .createTempSync('nt-sess-user-race')
+            .path;
+        File('$dir/playback-queue.json').writeAsStringSync(
+          jsonEncode({
+            'version': 1,
+            'queue': [_track('saved').toJson()],
+          }),
+        );
+        File('$dir/playback-session.json').writeAsStringSync(
+          jsonEncode({
+            'version': 2,
+            'videoId': 'saved',
+            'index': 0,
+            'positionMs': _savedPositionMs,
+            'volume': 80,
+          }),
+        );
+        final c = _controller(FakeEngine(), configDir: dir);
+
+        final restoring = c.restoreSession();
+        c.playTracks([_track('user')]);
+
+        expect(await restoring, isFalse);
+        await _settle();
+        expect(c.state.current?.videoId, 'user');
+        expect(c.state.queue.map((t) => t.videoId), ['user']);
+      },
+    );
+
+    test('a restore landing after stop leaves the session forgotten', () async {
+      final dir = Directory.systemTemp.createTempSync('nt-sess-stop-race').path;
+      File('$dir/playback-queue.json').writeAsStringSync(
+        jsonEncode({
+          'version': 1,
+          'queue': [_track('saved').toJson()],
+        }),
+      );
+      File('$dir/playback-session.json').writeAsStringSync(
+        jsonEncode({
+          'version': 2,
+          'videoId': 'saved',
+          'index': 0,
+          'positionMs': _savedPositionMs,
+          'volume': 80,
+        }),
+      );
+      final c = _controller(FakeEngine(), configDir: dir);
+
+      final restoring = c.restoreSession();
+      c.stop();
+
+      expect(await restoring, isFalse);
+      expect(c.state.current, isNull);
+      expect(c.state.stopped, isTrue);
+      await c.flushSession();
+      expect(File('$dir/playback-queue.json').existsSync(), isFalse);
+      expect(File('$dir/playback-session.json').existsSync(), isFalse);
+    });
+
+    test('a resumption restore joins the startup flight, once', () async {
+      final dir = Directory.systemTemp.createTempSync('nt-sess-ensure').path;
+      final c = _controller(FakeEngine(), configDir: dir);
+      c.playTracks([_track('v1'), _track('v2')]);
+      await _settle();
+      c.next();
+      await _settle();
+      c.seekTo(_resumePositionMs);
+      c.togglePlayPause();
+      await c.flushSession();
+      final c2 = _controller(FakeEngine(), configDir: dir);
+      // Startup restore still in flight when the session asks to resume:
+      // both callers land on the same restored queue.
+      final started = c2.restoreSession();
+      final joined = c2.ensureSessionRestored();
+      expect(await started, isTrue);
+      expect(await joined, isTrue);
+      expect(c2.state.current?.videoId, 'v2');
+      expect(c2.state.positionMs, _resumePositionMs);
+
+      // With a queue in hand the ensure never re-reads over live playback.
+      c2.playTracks([_track('v1')]);
+      await _settle();
+      expect(await c2.ensureSessionRestored(), isTrue);
+      expect(c2.state.current?.videoId, 'v1');
     });
 
     test('the queue is written once, the position on its own', () async {
@@ -1257,6 +1757,47 @@ void main() {
       return (c, first, made, calls);
     }
 
+    test('a stale failed start cannot overwrite a newer row', () async {
+      final engine = FakeEngine();
+      final resetStarted = Completer<void>();
+      final resetGate = Completer<void>();
+      final c = PlayerController(
+        engine: engine,
+        tube: FakeTube(),
+        resolveStream: (id) async => id == 'v1'
+            ? null
+            : ResolvedStream(
+                url: 'https://x/$id',
+                bitrate: _streamBitrateBps,
+              ),
+        resetStream: () async {
+          if (!resetStarted.isCompleted) resetStarted.complete();
+          await resetGate.future;
+        },
+        configDirPath: Directory.systemTemp
+            .createTempSync('nt-player-stale-start')
+            .path,
+      );
+      addTearDown(c.dispose);
+
+      c.playTracks([_track('v1'), _track('v2')]);
+      await resetStarted.future;
+      c.playAt(1);
+      await _settle();
+      await _settle();
+      expect(c.state.current?.videoId, 'v2');
+      expect(c.state.playing, isTrue);
+      expect(c.state.error, isNull);
+
+      resetGate.complete();
+      await _settle();
+      await _settle();
+
+      expect(c.state.current?.videoId, 'v2');
+      expect(c.state.playing, isTrue);
+      expect(c.state.error, isNull);
+    });
+
     test('dead resolve family recovers after reset + fresh engine', () async {
       final first = FakeEngine();
       var n = 0;
@@ -1334,6 +1875,27 @@ void main() {
       expect(first.released, isTrue);
       // Resumed where the old handle died, not from zero.
       expect(made.single.pos, _seekTargetMs);
+    });
+
+    test('a timed out open stops the engine before giving up', () async {
+      final engine = FakeEngine()
+        ..playHook = (_) => Completer<String?>().future;
+      final c = PlayerController(
+        engine: engine,
+        tube: FakeTube(),
+        resolveStream: (id) async =>
+            ResolvedStream(url: 'https://x/$id', bitrate: _streamBitrateBps),
+        playTimeout: const Duration(milliseconds: 30),
+        configDirPath: Directory.systemTemp
+            .createTempSync('nt-player-timeout-stop')
+            .path,
+      );
+      addTearDown(c.dispose);
+
+      c.playTracks([_track('v1')]);
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+
+      expect(engine.stopCalls, greaterThan(0));
     });
 
     test('hung engine open times out instead of wedging the track', () async {
@@ -1730,6 +2292,7 @@ void main() {
       FakeEngine engine, {
       double Function()? attenuation,
       bool Function()? normalize,
+      int Function()? ceilingPercent,
       double? loudnessDb,
     }) {
       final c = PlayerController(
@@ -1743,6 +2306,7 @@ void main() {
         ),
         attenuationDb: attenuation,
         normalizeLoudness: normalize,
+        volumeCeilingPercent: ceilingPercent,
         configDirPath: Directory.systemTemp
             .createTempSync('nt-player-gain')
             .path,
@@ -1841,6 +2405,72 @@ void main() {
       // The desktop player amplifies; a phone player lands at full scale.
       expect(engineVolumeCeiling(AppPlatform.linux), greaterThan(100));
       expect(engineVolumeCeiling(AppPlatform.android), 100);
+    });
+
+    test('on a unity-ceiling host the reserve keeps boosts in range', () async {
+      // A phone player stops at unity: without the reserve a quiet
+      // master's boost clips at the slider's own headroom (+1.9 dB from
+      // 80) while a loud neighbour is corrected in full — the spread
+      // normalisation exists to remove. The reserve holds 12 dB back
+      // from every track so the corrections' differences survive.
+      final quiet = gainController(
+        FakeEngine(),
+        normalize: () => true,
+        ceilingPercent: () => _unityCeilingPercent,
+        loudnessDb: _quietLoudnessDb,
+      );
+      quiet.playTracks([_track('v1')]);
+      await _settle();
+      // +6 dB of correction, −12 dB of reserve: net −6 dB.
+      expect(
+        quiet.normalizationGainDb,
+        closeTo(_quietLoudnessDb, _exactTolerance),
+      );
+      expect(quiet.engineVolume, _attenuatedVolume);
+
+      final loud = gainController(
+        FakeEngine(),
+        normalize: () => true,
+        ceilingPercent: () => _unityCeilingPercent,
+        loudnessDb: _loudLoudnessDb,
+      );
+      loud.playTracks([_track('v2')]);
+      await _settle();
+      // −6 dB of correction, −12 dB of reserve: net −18 dB.
+      expect(
+        loud.normalizationGainDb,
+        closeTo(-_loudLoudnessDb - _cappedGainDb, _exactTolerance),
+      );
+      expect(loud.engineVolume, _loudReservedVolume);
+
+      // The widest boost the cap allows now lands exactly on the slider:
+      // +12 dB of correction against the 12 dB reserve.
+      final veryQuiet = gainController(
+        FakeEngine(),
+        normalize: () => true,
+        ceilingPercent: () => _unityCeilingPercent,
+        loudnessDb: _veryQuietLoudnessDb,
+      );
+      veryQuiet.playTracks([_track('v3')]);
+      await _settle();
+      expect(veryQuiet.normalizationGainDb, closeTo(0, _exactTolerance));
+      expect(veryQuiet.engineVolume, _defaultVolume);
+    });
+
+    test('an unknown loudness still takes the reserve baseline', () async {
+      // A downloaded file (or an HLS recovery) carries no loudness: with
+      // no baseline it would sit the whole reserve hotter than a
+      // corrected neighbour. The baseline keeps one reference.
+      final engine = FakeEngine();
+      final c = gainController(
+        engine,
+        normalize: () => true,
+        ceilingPercent: () => _unityCeilingPercent,
+      );
+      c.playTracks([_track('v1')]);
+      await _settle();
+      expect(c.normalizationGainDb, closeTo(-_cappedGainDb, _exactTolerance));
+      expect(engine.volume, _reservedVolume);
     });
 
     test('nothing is corrected unless normalisation is on', () async {
@@ -1970,5 +2600,168 @@ void main() {
       expect(c.state.playing, isFalse);
       expect(c.state.error, 'No backend.');
     });
+  });
+
+  group('a stream cut mid-track', () {
+    // Where the edge's per-stream budget stopped this track.
+    const wallMs = 55000;
+
+    PlayerController withHls(
+      FakeEngine engine, {
+      required Future<ResolvedStream?> Function(String) hls,
+    }) {
+      final c = PlayerController(
+        engine: engine,
+        tube: FakeTube(),
+        resolveStream: (id) async =>
+            ResolvedStream(url: 'https://x/$id', bitrate: _streamBitrateBps),
+        resolveHlsStream: hls,
+        configDirPath: Directory.systemTemp
+            .createTempSync('nt-player-hls')
+            .path,
+      );
+      addTearDown(c.dispose);
+
+      return c;
+    }
+
+    test('is reopened over HLS where it stopped', () async {
+      final engine = FakeEngine();
+      var hlsAsked = 0;
+      final c = withHls(
+        engine,
+        hls: (id) async {
+          hlsAsked++;
+
+          return ResolvedStream(
+            url: 'https://hls/$id',
+            bitrate: 0,
+            codec: 'hls',
+            cacheable: false,
+          );
+        },
+      );
+      c.playTracks([_track('v1'), _track('v2')]);
+      await _settle();
+      engine.pos = wallMs;
+      // A seek publishes the position at once (the fresh-start hold would
+      // otherwise mask it for seconds); it is what the recovery resumes from.
+      c.seekTo(wallMs);
+      await _settle();
+
+      await c.recoverStalledStream('v1', wallMs);
+      expect(hlsAsked, 1);
+      expect(engine.lastUrl, 'https://hls/v1');
+      expect(engine.pos, wallMs, reason: 'resumes where the wall stopped it');
+      expect(c.state.current?.videoId, 'v1');
+      expect(c.state.playing, isTrue);
+      expect(c.state.error, isNull);
+
+      // One attempt per track: a second stall does not reopen it again.
+      await c.recoverStalledStream('v1', wallMs);
+      expect(hlsAsked, 1);
+    });
+
+    test('a pause during HLS recovery stays paused', () async {
+      final engine = FakeEngine();
+      final hlsGate = Completer<ResolvedStream?>();
+      var hlsAsked = 0;
+      final c = withHls(
+        engine,
+        hls: (id) async {
+          hlsAsked++;
+
+          return hlsGate.future;
+        },
+      );
+      c.playTracks([_track('v1')]);
+      await _settle();
+
+      final recovery = c.recoverStalledStream('v1', wallMs);
+      for (var i = 0; i < _pollAttempts && hlsAsked == 0; i++) {
+        await _settle();
+      }
+      expect(hlsAsked, 1);
+      c.togglePlayPause();
+      expect(c.state.playing, isFalse);
+      hlsGate.complete(
+        const ResolvedStream(
+          url: 'https://hls/v1',
+          bitrate: 0,
+          codec: 'hls',
+          cacheable: false,
+        ),
+      );
+      await recovery;
+
+      expect(c.state.playing, isFalse);
+      expect(engine.playing, isFalse);
+      expect(engine.playedUrls, ['https://x/v1']);
+    });
+
+    test('a row adopted by the window gets a fresh HLS attempt', () async {
+      final engine = FakeEngine();
+      var hlsAsked = 0;
+      final c = withHls(
+        engine,
+        hls: (id) async {
+          hlsAsked++;
+
+          return ResolvedStream(
+            url: 'https://hls/$id',
+            bitrate: 0,
+            codec: 'hls',
+            cacheable: false,
+          );
+        },
+      );
+      c.setRepeat(RepeatMode.one);
+      c.playTracks([_track('v1')]);
+      await _settle();
+
+      await c.recoverStalledStream('v1', wallMs);
+      expect(hlsAsked, 1);
+      for (
+        var i = 0;
+        i < _pollAttempts && engine.queued != 'https://hls/v1';
+        i++
+      ) {
+        await _settle();
+      }
+      expect(engine.queued, 'https://hls/v1');
+
+      // Repeat-one hands the same row back through the rolling window. It
+      // is a new playback episode, not a second stall of the old one.
+      engine.advance();
+      await _settle();
+      await c.recoverStalledStream('v1', wallMs);
+
+      expect(hlsAsked, 2);
+    });
+
+    test(
+      'parks on the track with an error when HLS resolves nothing',
+      () async {
+        final engine = FakeEngine();
+        final c = withHls(engine, hls: (id) async => null);
+        c.playTracks([_track('v1'), _track('v2')]);
+        for (var i = 0; i < _pollAttempts && engine.queued == null; i++) {
+          await _settle();
+        }
+        expect(engine.queued, 'https://x/v2');
+
+        await c.recoverStalledStream('v1', wallMs);
+        expect(c.state.current?.videoId, 'v1');
+        expect(c.state.playing, isFalse);
+        expect(c.state.error, 'This track could not be streamed in full');
+        expect(engine.queued, isNull);
+
+        // The backend sliding into the queued entry is not adopted.
+        engine.advance();
+        await _settle();
+        expect(c.state.current?.videoId, 'v1');
+        expect(c.state.index, 0);
+      },
+    );
   });
 }

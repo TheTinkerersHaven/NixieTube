@@ -8,8 +8,8 @@
 // already exposes for Material You, and turns the closest bucket on.
 //
 // Nothing here works on desktop (the channel is Android-only, and the
-// switch returns before asking it there), and the switch is a no-op on a
-// phone without dynamic colour: the neutral icon stays.
+// switch returns before asking it there). A phone without dynamic colour,
+// or the frames before its accent arrives, uses the YouTube-red bucket.
 
 import 'dart:async';
 
@@ -34,6 +34,10 @@ const _degreesInCircle = 360;
 /// The launcher entry for [bucket] (0…[appIconBuckets] - 1).
 String appIconAliasFor(int bucket) => 'IconHue$bucket';
 
+/// The icon installed before an accent is known, and the fallback when the
+/// phone has no dynamic colour. Bucket zero is the app's YouTube-red mark.
+const defaultAppIconAlias = 'IconHue0';
+
 /// The bucket whose colour is closest to [hue] (degrees).
 ///
 /// Buckets start at red and step 45°, so this is the same as rounding.
@@ -47,7 +51,8 @@ int appIconBucketFor(double hue) {
 /// The alias last applied in this run, so a rebuild does not re-send it.
 String? _applied;
 
-/// Shows the icon bucket closest to [accent] on the launcher.
+/// Shows the icon bucket closest to [accent] on the launcher, or the red
+/// default when [accent] is null.
 ///
 /// Best effort: only Android has the channel, and a refused switch leaves
 /// whatever icon the launcher already shows. Another host is not asked
@@ -56,9 +61,9 @@ String? _applied;
 Future<void> syncLauncherIcon(Color? accent) async {
   if (!supportsLauncherIconSwitch(currentPlatform())) return;
   final alias = accent == null
-      ? null
+      ? defaultAppIconAlias
       : appIconAliasFor(appIconBucketFor(HSVColor.fromColor(accent).hue));
-  if (alias == null || alias == _applied) return;
+  if (alias == _applied) return;
   // Set before the await: two builds in one frame must not both switch.
   final previous = _applied;
   _applied = alias;

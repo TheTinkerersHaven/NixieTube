@@ -10,9 +10,11 @@ import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/artwork/artwork_store.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/player/player_controller.dart';
+import 'package:nixietube/main.dart';
 import 'package:nixietube/sys/discord.dart';
 import 'package:nixietube/sys/lastfm.dart';
 import 'package:nixietube/sys/mpris.dart';
+import 'package:nixietube/sys/platform_features.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/screens/settings_screen.dart';
@@ -24,6 +26,7 @@ import 'fakes.dart';
 /// How far one scroll step moves the settings list: enough to bring the next
 /// card into the test window.
 const double _scrollDeltaPx = 250.0;
+const double _bottomDragPx = 2000.0;
 
 /// The blue swatch the tests pick, as the ARGB value the config stores. The
 /// widget keys spell the same colour as `ff2196f3`.
@@ -43,8 +46,9 @@ const _redArgb = 0xffff0000;
 /// then pumps the settings screen with the same providers the
 /// app root registers.
 Future<({AppState state, String configPath})> _pumpSettings(
-  WidgetTester tester,
-) async {
+  WidgetTester tester, {
+  bool fullApp = false,
+}) async {
   final dir = Directory.systemTemp.createTempSync('nt-theme-settings');
   addTearDown(() => dir.deleteSync(recursive: true));
   final tube = InnerTube();
@@ -71,23 +75,37 @@ Future<({AppState state, String configPath})> _pumpSettings(
   addTearDown(discord.dispose);
   final lastfm = LastFmService(config: state.config);
   addTearDown(lastfm.dispose);
-  await tester.pumpWidget(
-    MaterialApp(
-      theme: buildTheme(),
-      home: Scaffold(
-        body: MultiProvider(
-          providers: [
-            ChangeNotifierProvider.value(value: state),
-            ChangeNotifierProvider.value(value: mpris),
-            ChangeNotifierProvider.value(value: discord),
-            ChangeNotifierProvider.value(value: lastfm),
-          ],
-          child: const SettingsScreen(),
+  if (fullApp) {
+    await tester.pumpWidget(
+      NixieTubeApp(
+        state: state,
+        mpris: mpris,
+        discord: discord,
+        lastfm: lastfm,
+      ),
+    );
+    await tester.pump();
+    state.go(Screen.settings);
+    await tester.pump(const Duration(milliseconds: 300));
+  } else {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildTheme(),
+        home: Scaffold(
+          body: MultiProvider(
+            providers: [
+              ChangeNotifierProvider.value(value: state),
+              ChangeNotifierProvider.value(value: mpris),
+              ChangeNotifierProvider.value(value: discord),
+              ChangeNotifierProvider.value(value: lastfm),
+            ],
+            child: const SettingsScreen(),
+          ),
         ),
       ),
-    ),
-  );
-  await tester.pump();
+    );
+    await tester.pump();
+  }
   await openSettingsCategory(tester, 'Appearance');
 
   return (state: state, configPath: '${dir.path}/config.properties');
@@ -243,6 +261,49 @@ void main() {
     expect(state.config.themeSurfaceOverride, _warmMauveArgb);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'opening manual overrides leaves the Android page scrollable to the bottom',
+    (tester) async {
+      tester.view.physicalSize = const Size(360, 740);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      debugHostOverride = AppPlatform.android;
+      addTearDown(() => debugHostOverride = null);
+
+      await _pumpSettings(tester, fullApp: true);
+      final toggle = find.byKey(const ValueKey('theme-overrides-toggle'));
+      await _scrollTo(tester, toggle);
+      await tester.tapAt(tester.getCenter(toggle));
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(find.byKey(const ValueKey('theme-primary-row')), findsOneWidget);
+
+      final scrollable = find
+          .ancestor(of: toggle, matching: find.byType(Scrollable))
+          .first;
+      final scrollState = tester.state<ScrollableState>(scrollable);
+      final before = scrollState.position.pixels;
+      expect(scrollState.position.maxScrollExtent, greaterThan(before));
+
+      await tester.drag(scrollable, const Offset(0, -_bottomDragPx));
+      await tester.pumpAndSettle();
+      await tester.drag(scrollable, const Offset(0, -_bottomDragPx));
+      await tester.pumpAndSettle();
+
+      expect(
+        scrollState.position.pixels,
+        scrollState.position.maxScrollExtent,
+      );
+      final lastRow = find.text('Artist logos');
+      final rect = tester.getRect(lastRow);
+      final navRect = tester.getRect(find.byType(NavigationBar));
+      final height =
+          tester.view.physicalSize.height / tester.view.devicePixelRatio;
+      expect(rect.top, greaterThanOrEqualTo(0));
+      expect(rect.bottom, lessThanOrEqualTo(height));
+      expect(rect.bottom, lessThanOrEqualTo(navRect.top));
+    },
+  );
 
   testWidgets('the surface editor offers darks and flags a bright pick', (
     tester,

@@ -186,6 +186,9 @@ void main(List<String> args) async {
       videoId,
       proxy: false,
       force: true,
+      // The proxy splices ranges of one file; an HLS rendition cannot
+      // answer those, so its re-resolve stays progressive.
+      preferHls: false,
     );
     if (stream == null || stream.codec == 'hls') return null;
 
@@ -194,6 +197,13 @@ void main(List<String> args) async {
 
   final audioCache = AudioCache(
     resolveUrl: freshRawUrl,
+    // Downloads go segment by segment over HLS when a manifest answers:
+    // each segment is its own request, so the edge's per-URL budget that
+    // progressive chunking spends re-resolves against never comes up.
+    // The proxy's re-resolve above stays progressive — it splices ranges
+    // of one file, which a manifest cannot answer.
+    resolveHlsUrl: (videoId) async =>
+        (await streamResolver.resolveHls(videoId))?.url,
     isEnabled: () => config.audioCacheEnabled,
     maxBytes: () => config.audioCacheMb * 1024 * 1024,
     // Explicit downloads live outside the cache: a cache cleaner or the
@@ -210,6 +220,7 @@ void main(List<String> args) async {
     resolveStream: streamResolver.resolve,
     refreshStream: streamResolver.refreshVisitor,
     resetStream: streamResolver.reset,
+    resolveHlsStream: streamResolver.resolveHls,
     resolveFailure: () => streamResolver.lastFailure,
     createEngine: JustAudioPlayerEngine.new,
     downloadTrack: audioCache.download,
@@ -222,7 +233,11 @@ void main(List<String> args) async {
     trackGapMs: () => config.trackGapMs,
     attenuationDb: () => config.audioAttenuationDb.toDouble(),
     normalizeLoudness: () => config.loudnessNormalization,
+    volumeCeilingPercent: () => engineVolumeCeiling(platform),
   );
+  // A progressive stream the edge cuts mid-track is held open by the proxy
+  // while the player reopens the same song over its HLS manifest.
+  StreamProxy.instance.onStreamStalled = player.recoverStalledStream;
   // Phones suspend a backgrounded app, so playback has to be attached to
   // an OS media session (a foreground service on Android, the audio
   // background mode on iOS) to survive the screen locking. The same
@@ -233,10 +248,11 @@ void main(List<String> args) async {
     // audio_service requires init to finish before runApp; the handler
     // catches its own failures, so a phone with no plugin still starts.
     await startBackgroundAudio(player);
-    // Closing the app closes it for good: the host activity reports
-    // when it is being finished (back gesture) and we stop playback
-    // and take the media notification down, so the notification panel
-    // ends in the same state a fully closed app leaves behind.
+    // Closing the app parks the session for resumption: playback stops
+    // and the paused player stays published, so the notification panel
+    // keeps a resumption player to offer instead of ending like a fully
+    // closed app. The host activity reports when it is being finished
+    // (back gesture) through this same channel.
     const lifecycleChannel = MethodChannel('nixietube/lifecycle');
     lifecycleChannel.setMethodCallHandler((call) async {
       if (call.method == 'closeForGood') {
@@ -393,15 +409,12 @@ void main(List<String> args) async {
   unawaited(player.restoreSession());
   // The session decides what the feeds are, so the feeds start once it is
   // known: fetching home before the cookie is restored paints anonymous
-  // rows that the account's own fetch then replaces, wave after wave.
-  unawaited(
-    state.loadAuth().then((_) {
-      unawaited(state.loadLibrary());
-      unawaited(state.loadHome());
-    }),
-  );
-  // Only an AppImage build can do anything with a found release, so a
-  // phone never pays for a GitHub round trip it cannot act on.
+  // rows that the account's own fetch then replaces, wave after wave. The
+  // first run holds them back entirely while the setup is up, so nothing is
+  // fetched for the anonymous session the setup is about to replace.
+  unawaited(state.loadAuth().then((_) => state.startFeeds()));
+  // Hosts with an install flow check at startup; a plain SDK build and
+  // iOS never pay for a GitHub round trip they cannot act on.
   if (state.canInstallUpdates) {
     unawaited(state.checkForUpdates());
   }
@@ -648,8 +661,8 @@ class _ThemedMaterialAppState extends State<_ThemedMaterialApp> {
       }
     }
     // The launcher icon follows the same platform accent (an alias per hue
-    // bucket; see sys/app_icon.dart). The remembered value covers the first
-    // frames of a cold start, before the async fetch lands.
+    // bucket; see sys/app_icon.dart). The remembered value covers a cold
+    // start's first frames; with neither value, the red default applies.
     unawaited(
       syncLauncherIcon(
         darkDynamic?.primary ??

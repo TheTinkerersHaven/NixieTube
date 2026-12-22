@@ -3,6 +3,9 @@
 // transport needs — a smooth glide when tapping a point
 // to seek, and an end-to-start sweep when a song ends.
 
+import 'dart:ui' show lerpDouble;
+
+import 'package:flutter/gestures.dart' show kPrimaryButton;
 import 'package:flutter/scheduler.dart' show Ticker;
 // m3e_core exports its own `Cubic` (a polygon shape); the bar wants the
 // animation curve of the same name.
@@ -11,6 +14,135 @@ import 'package:material_ui/material_ui.dart';
 
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/format.dart';
+
+const _downloadedTrackAlpha = 0.38;
+const _focusRingGap = 4.0;
+
+/// The downloaded portion of the inactive track, painted over the original
+/// slider without covering its thumb, active track or the gap between them.
+class DownloadedTrackPainter extends CustomPainter {
+  /// Creates a painter with the interactive slider's current geometry.
+  const DownloadedTrackPainter({
+    required this.valueFraction,
+    required this.downloadedFraction,
+    required this.colors,
+    required this.enabled,
+    required this.showFocusRing,
+    required this.interactionProgress,
+  });
+
+  /// Where the thumb is, from 0 to 1.
+  final double valueFraction;
+
+  /// How much of the track is downloaded, from 0 to 1, or null when unknown.
+  final double? downloadedFraction;
+
+  /// The same colours the interactive slider uses.
+  final M3ESliderColors colors;
+
+  /// Whether the interactive slider is enabled.
+  final bool enabled;
+
+  /// Whether the slider's traditional-focus ring widens the thumb gap.
+  final bool showFocusRing;
+
+  /// The slider's hover/press animation, from 0 to 1.
+  final double interactionProgress;
+
+  /// The exact inactive-track rectangle the downloaded portion may paint.
+  /// Null when there is no downloaded segment beyond the thumb to show.
+  Rect? downloadedRect(Size size) {
+    final downloaded = downloadedFraction;
+    if (downloaded == null) return null;
+    final value = valueFraction.clamp(0.0, 1.0);
+    final downloadedValue = downloaded.clamp(0.0, 1.0);
+    if (downloadedValue <= value) return null;
+
+    const margin = M3ESliderDefaults.thumbRadius;
+    final trackLength = size.width - 2 * margin;
+    if (trackLength <= 0) return null;
+    final thumbThickness =
+        lerpDouble(
+          M3ESliderDefaults.thumbWidth,
+          M3ESliderDefaults.thumbWidth / 2,
+          interactionProgress,
+        ) ??
+        M3ESliderDefaults.thumbWidth;
+    final gap =
+        M3ESliderDefaults.thumbTrackGapSize +
+        (showFocusRing ? _focusRingGap : 0.0);
+    const start = margin;
+    final end = size.width - margin;
+    final thumbPosition = start + trackLength * value;
+    final inactiveStart = (thumbPosition + thumbThickness / 2 + gap).clamp(
+      start,
+      end,
+    );
+    final downloadedPosition = (start + trackLength * downloadedValue).clamp(
+      start,
+      end,
+    );
+    if (downloadedPosition <= inactiveStart) return null;
+
+    return Rect.fromLTRB(
+      inactiveStart,
+      size.height / 2 - M3ESliderDefaults.trackHeight / 2,
+      downloadedPosition,
+      size.height / 2 + M3ESliderDefaults.trackHeight / 2,
+    );
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = downloadedRect(size);
+    if (rect == null) return;
+    final trackColor = enabled
+        ? colors.activeTrackColor
+        : colors.disabledActiveTrackColor;
+    final trackPaint = Paint()
+      ..color = trackColor.withValues(alpha: _downloadedTrackAlpha)
+      ..style = PaintingStyle.fill;
+    const cornerRadius = Radius.circular(M3ESliderDefaults.trackHeight / 2);
+    final rrect = RRect.fromRectAndCorners(
+      rect,
+      topLeft: const Radius.circular(
+        M3ESliderDefaults.trackInsideCornerSize,
+      ),
+      bottomLeft: const Radius.circular(
+        M3ESliderDefaults.trackInsideCornerSize,
+      ),
+      topRight: cornerRadius,
+      bottomRight: cornerRadius,
+    );
+    canvas.drawRRect(rrect, trackPaint);
+
+    // When the overlay reaches the original inactive track's stop dot, put
+    // the dot back with the same colour and geometry the slider itself uses.
+    final stopCenter = Offset(
+      size.width -
+          M3ESliderDefaults.thumbRadius -
+          M3ESliderDefaults.trackHeight / 2,
+      size.height / 2,
+    );
+    const stopRadius = M3ESliderDefaults.tickSize / 2;
+    if (rect.right >= stopCenter.dx - stopRadius) {
+      final stopPaint = Paint()
+        ..color = trackColor
+        ..style = PaintingStyle.fill;
+      canvas.drawCircle(stopCenter, stopRadius, stopPaint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant DownloadedTrackPainter oldDelegate) {
+    return oldDelegate.valueFraction != valueFraction ||
+        oldDelegate.downloadedFraction != downloadedFraction ||
+        oldDelegate.colors != colors ||
+        oldDelegate.enabled != enabled ||
+        oldDelegate.showFocusRing != showFocusRing ||
+        oldDelegate.interactionProgress != interactionProgress;
+  }
+}
 
 /// Seek slider with local drag state, a glide when a
 /// point is tapped, and an end-to-start sweep when the
@@ -52,6 +184,9 @@ class _SeekSliderState extends State<SeekSlider> with TickerProviderStateMixin {
   /// How long the bar takes to travel back to the start of a new track.
   static const _resetDuration = 800;
 
+  /// The M3E slider's own hover/press thumb animation duration.
+  static const _interactionDurationMs = 100;
+
   /// The fraction too small to be a movement of its own: below it the bar
   /// reads as being at the start of the track, and a drop smaller than it is
   /// not a song ending.
@@ -83,6 +218,13 @@ class _SeekSliderState extends State<SeekSlider> with TickerProviderStateMixin {
   /// Runs while the bar is travelling back to the start.
   late final Ticker _resetTicker;
 
+  /// Mirrors the M3E slider's hover/press animation for the overlay's gap.
+  late final AnimationController _interactionCtrl;
+
+  /// Shared with the M3E slider so the overlay knows when its focus gap
+  /// applies.
+  late final FocusNode _focusNode;
+
   @override
   void initState() {
     super.initState();
@@ -91,6 +233,11 @@ class _SeekSliderState extends State<SeekSlider> with TickerProviderStateMixin {
     // controllers to overshoot.
     _slideCtrl = AnimationController(vsync: this);
     _sweepCtrl = AnimationController(vsync: this);
+    _interactionCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: _interactionDurationMs),
+    );
+    _focusNode = FocusNode();
     _resetTicker = createTicker(_onResetTick);
     widget.state.progressTick.addListener(_onProgress);
     // Progress ticks only carry the position; a new track or a duration
@@ -98,6 +245,28 @@ class _SeekSliderState extends State<SeekSlider> with TickerProviderStateMixin {
     // this the bar kept the previous range (a 0-duration state maps the
     // whole track onto 0..1, so a tap seeked to 0).
     widget.state.addListener(_onStateChanged);
+  }
+
+  void _setHovered(bool value) {
+    final next = value && widget.enabled;
+    if (_hovered == next) return;
+    _hovered = next;
+    _updateInteraction();
+  }
+
+  void _setPressed(bool value) {
+    final next = value && widget.enabled;
+    if (_pressed == next) return;
+    _pressed = next;
+    _updateInteraction();
+  }
+
+  void _updateInteraction() {
+    if (_hovered || _pressed) {
+      _interactionCtrl.forward();
+    } else {
+      _interactionCtrl.reverse();
+    }
   }
 
   // Drag value (ms) while the finger is down.
@@ -113,6 +282,8 @@ class _SeekSliderState extends State<SeekSlider> with TickerProviderStateMixin {
 
   double _lastFraction = 0.0;
   int _changesThisGesture = 0;
+  bool _hovered = false;
+  bool _pressed = false;
 
   /// The fraction the thumb is drawn at, owned here rather than read off the
   /// player on every frame.
@@ -273,6 +444,70 @@ class _SeekSliderState extends State<SeekSlider> with TickerProviderStateMixin {
     _slideCtrl.stop();
   }
 
+  /// The downloaded segment, painted over the original slider only where its
+  /// inactive track already is. The thumb, active track and gap stay untouched.
+  Widget _secondaryTrack(
+    double shown,
+    double max,
+    double? downloaded,
+    M3ESliderColors colors,
+  ) {
+    return IgnorePointer(
+      child: ExcludeSemantics(
+        child: AnimatedBuilder(
+          animation: Listenable.merge([_interactionCtrl, _focusNode]),
+          builder: (context, _) {
+            final showFocusRing =
+                _focusNode.hasFocus &&
+                FocusManager.instance.highlightMode ==
+                    FocusHighlightMode.traditional;
+
+            return CustomPaint(
+              size: Size.infinite,
+              painter: DownloadedTrackPainter(
+                valueFraction: shown / max,
+                downloadedFraction: downloaded == null
+                    ? null
+                    : downloaded / max,
+                colors: colors,
+                enabled: widget.enabled,
+                showFocusRing: showFocusRing,
+                interactionProgress: _interactionCtrl.value,
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  /// The downloaded part of the current track in the slider's own units.
+  /// A download with no measurable fraction stays hidden rather than
+  /// inventing one; a complete kept download fills the track.
+  double? _downloadedValue(double max) {
+    final downloads = widget.state.downloads;
+    final videoId = widget.state.player.state.current?.videoId;
+    if (downloads == null || videoId == null || !downloads.enabled) {
+      return null;
+    }
+    final fraction = downloads.fractionOf(videoId);
+    if (fraction != null) return max * fraction.clamp(0.0, 1.0);
+    if (downloads.isDownloaded(videoId)) return max;
+
+    return null;
+  }
+
+  @override
+  void didUpdateWidget(covariant SeekSlider oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if ((!oldWidget.loading && widget.loading) ||
+        (oldWidget.enabled && !widget.enabled)) {
+      _hovered = false;
+      _pressed = false;
+      _updateInteraction();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     // Nothing to draw yet: the first open of a track. A load that happens
@@ -290,11 +525,14 @@ class _SeekSliderState extends State<SeekSlider> with TickerProviderStateMixin {
     // Rebuilds on progress ticks and on either animation
     // controller, so the glide and the sweep repaint
     // smoothly without rebuilding the rest of the bar.
+    final downloads = widget.state.downloads;
+
     return AnimatedBuilder(
       animation: Listenable.merge([
         widget.state.progressTick,
         _slideCtrl,
         _sweepCtrl,
+        ?downloads,
       ]),
       builder: (context, _) {
         final max = _currentMax();
@@ -326,56 +564,87 @@ class _SeekSliderState extends State<SeekSlider> with TickerProviderStateMixin {
           _displayFraction = live;
         }
         final shown = _displayFraction * max;
+        final sliderColors = M3ESliderDefaults.colors(context);
 
         return RepaintBoundary(
-          child: M3ESlider(
-            value: shown,
-            min: 0,
-            max: max,
-            // A non-null label shows the time pill above
-            // the thumb while pressed; it follows the
-            // glide and the sweep too.
-            label: formatClock(shown.round()),
-            decoration: widget.thumbHeight == null
-                ? null
-                : M3ESliderDecoration(thumbHeight: widget.thumbHeight),
-            enabled: widget.enabled,
-            onChangeStart: widget.enabled
-                ? (_) {
-                    _changesThisGesture = 0;
-                    _gestureValue = null;
-                    _cancelSlide();
-                  }
-                : null,
-            onChanged: widget.enabled
-                ? (v) {
-                    _gestureValue = v;
-                    _changesThisGesture++;
-                    if (_changesThisGesture == 1) {
-                      // First change of the gesture: a tap
-                      // (or the first drag frame) — glide to
-                      // the point. A real drag cancels this
-                      // on its next update.
-                      _startSlide(v / max);
-                    } else {
-                      _cancelSlide();
-                      setState(() => _dragValue = v);
-                    }
-                  }
-                : null,
-            onChangeEnd: widget.enabled
-                ? (v) {
-                    // The gesture target, not the (possibly
-                    // stale) reported value: the glide still
-                    // owns the displayed value here.
-                    final target = _gestureValue ?? v;
-                    // Remember the target so the sweep never
-                    // misreads the user's own backward seek.
-                    _lastFraction = target / max;
-                    _dragValue = null;
-                    widget.state.player.seekTo(target.toInt());
-                  }
-                : null,
+          child: Listener(
+            onPointerDown: (event) {
+              if (event.buttons == kPrimaryButton) _setPressed(true);
+            },
+            onPointerUp: (_) => _setPressed(false),
+            onPointerCancel: (_) => _setPressed(false),
+            child: MouseRegion(
+              onEnter: (_) => _setHovered(true),
+              onExit: (_) => _setHovered(false),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(
+                  minHeight: 2 * M3ESliderDefaults.thumbRippleRadius,
+                ),
+                child: Stack(
+                  children: [
+                    M3ESlider(
+                      value: shown,
+                      min: 0,
+                      max: max,
+                      focusNode: _focusNode,
+                      // A non-null label shows the time pill above
+                      // the thumb while pressed; it follows the
+                      // glide and the sweep too.
+                      label: formatClock(shown.round()),
+                      decoration: M3ESliderDecoration(
+                        colors: sliderColors,
+                        thumbHeight: widget.thumbHeight,
+                      ),
+                      enabled: widget.enabled,
+                      onChangeStart: widget.enabled
+                          ? (_) {
+                              _changesThisGesture = 0;
+                              _gestureValue = null;
+                              _cancelSlide();
+                            }
+                          : null,
+                      onChanged: widget.enabled
+                          ? (v) {
+                              _gestureValue = v;
+                              _changesThisGesture++;
+                              if (_changesThisGesture == 1) {
+                                // First change of the gesture: a tap
+                                // (or the first drag frame) — glide to
+                                // the point. A real drag cancels this
+                                // on its next update.
+                                _startSlide(v / max);
+                              } else {
+                                _cancelSlide();
+                                setState(() => _dragValue = v);
+                              }
+                            }
+                          : null,
+                      onChangeEnd: widget.enabled
+                          ? (v) {
+                              // The gesture target, not the (possibly
+                              // stale) reported value: the glide still
+                              // owns the displayed value here.
+                              final target = _gestureValue ?? v;
+                              // Remember the target so the sweep never
+                              // misreads the user's own backward seek.
+                              _lastFraction = target / max;
+                              _dragValue = null;
+                              widget.state.player.seekTo(target.toInt());
+                            }
+                          : null,
+                    ),
+                    Positioned.fill(
+                      child: _secondaryTrack(
+                        shown,
+                        max,
+                        _downloadedValue(max),
+                        sliderColors,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           ),
         );
       },
@@ -388,6 +657,8 @@ class _SeekSliderState extends State<SeekSlider> with TickerProviderStateMixin {
     widget.state.removeListener(_onStateChanged);
     _slideCtrl.dispose();
     _sweepCtrl.dispose();
+    _interactionCtrl.dispose();
+    _focusNode.dispose();
     _resetTicker.dispose();
     super.dispose();
   }

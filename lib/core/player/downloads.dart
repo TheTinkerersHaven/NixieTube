@@ -52,6 +52,10 @@ class Downloads extends ChangeNotifier {
   ({int received, int total})? progressOf(String videoId) =>
       _cache.progressOf(videoId);
 
+  /// How much of the running download has arrived, from 0 to 1. HLS uses
+  /// completed playlist parts when the manifest names no overall byte size.
+  double? fractionOf(String videoId) => _cache.fractionOf(videoId);
+
   /// What the cache holds: whole tracks and the bytes they take.
   ({int count, int bytes}) usage() => _cache.usage();
 

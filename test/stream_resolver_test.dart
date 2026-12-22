@@ -1,6 +1,7 @@
 // Stream resolution tests: VISIONOS is the default client; Android VR and
 // authenticated WEB_REMIX provide native InnerTube fallbacks.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -15,6 +16,8 @@ import 'package:nixietube/core/models/audio_quality.dart';
 import 'mock_dio.dart';
 
 const _visitorPage = '<script>"VISITOR_DATA":"visitor-1"</script>';
+const _visitorPollDelay = Duration(milliseconds: 5);
+const _visitorPollAttempts = 50;
 
 // Fixture numbers: the fake player advertises a 201 s video, its signature
 // timestamp, and the bitrates (bps) its formats carry.
@@ -25,6 +28,10 @@ const _standardBitrateBps = 128000;
 const _mediumBitrateBps = 160000;
 const _nearHighBitrateBps = 192000;
 const _highBitrateBps = 256000;
+
+/// The lower audio rendition's estimated bitrate: its fixture URI
+/// carries clen 3620000 over a 362 s duration, 80000 bps.
+const _lowRenditionBitrateBps = 80000;
 
 /// How far a video format sits above the audio one it accompanies.
 const _videoBitrateOverAudioBps = 100000;
@@ -82,6 +89,48 @@ Map<String, dynamic> _hlsPlayer(String url) => {
   'videoDetails': {'lengthSeconds': '201'},
   'streamingData': {'hlsManifestUrl': url},
 };
+
+/// A player response carrying both a direct audio format (with its
+/// loudness) and an HLS manifest: playback should take the manifest's
+/// rendition and keep the format's loudness and length.
+Map<String, dynamic> _directAndHlsPlayer(String manifest) => {
+  'playabilityStatus': {'status': 'OK'},
+  'videoDetails': {'lengthSeconds': '201'},
+  'streamingData': {
+    'hlsManifestUrl': manifest,
+    'adaptiveFormats': [
+      {
+        'mimeType': 'audio/webm; codecs="opus"',
+        'bitrate': _standardBitrateBps,
+        'loudnessDb': _trackLoudnessDb,
+        'url': 'https://example.com/audio',
+      },
+    ],
+  },
+};
+
+/// The master playlist the HLS tests serve, shaped like the real one:
+/// audio renditions as `EXT-X-MEDIA` entries (their bitrates estimated
+/// from the `clen`/`dur` their URIs carry), video variants as
+/// `EXT-X-STREAM-INF` — including a 953k `vp09` one that must never win
+/// for a music player (the bug that played video renditions instead).
+const _masterPlaylist =
+    '#EXTM3U\n'
+    '#EXT-X-MEDIA:URI="audio/233/clen%3D3620000%3Bdur%3D362/index.m3u8",TYPE=AUDIO,GROUP-ID="233",NAME="Default",DEFAULT=YES\n'
+    '#EXT-X-MEDIA:URI="audio/234/clen%3D7240000%3Bdur%3D362/index.m3u8",TYPE=AUDIO,GROUP-ID="234",NAME="Default",DEFAULT=YES\n'
+    '#EXT-X-STREAM-INF:BANDWIDTH=953010,CODECS="vp09.00.40.08,mp4a.40.2",RESOLUTION=1080x1080,AUDIO="234"\n'
+    'video/953.m3u8\n'
+    '#EXT-X-STREAM-INF:BANDWIDTH=165332,CODECS="avc1.4D400C,mp4a.40.2",RESOLUTION=240x240,AUDIO="234"\n'
+    'video/165.m3u8\n';
+
+/// One audio-only variant whose peak and average bitrates differ. Selection
+/// still uses the peak; the interface gets the average.
+const _averageBandwidthPlaylist =
+    '#EXTM3U\n'
+    '#EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=160000,BANDWIDTH=256000,CODECS="mp4a.40.2"\n'
+    'audio.m3u8\n'
+    '#EXT-X-STREAM-INF:BANDWIDTH=128000,AVERAGE-BANDWIDTH=128000,CODECS="mp4a.40.2"\n'
+    'low.m3u8\n';
 
 Map<String, dynamic> _loudPlayer(
   String url, {
@@ -283,20 +332,339 @@ void main() {
     resolver.close();
   });
 
-  test('HLS manifest is usable as a direct resolved stream', () async {
+  test('an HLS-only response plays its best rendition with its bitrate', () async {
     final dio = mockDio((options) async {
+      if (options.uri.path.contains('master')) return (200, _masterPlaylist);
       if (options.method == 'GET') return (200, _visitorPage);
 
-      return (200, jsonEncode(_hlsPlayer('https://example.com/manifest.m3u8')));
+      return (
+        200,
+        jsonEncode(_hlsPlayer('https://example.com/hls/master.m3u8')),
+      );
     });
     final resolver = StreamResolver(dio: dio);
 
     final stream = await resolver.resolve('vid');
 
     if (stream == null) fail('no stream resolved');
-    expect(stream.url, 'https://example.com/manifest.m3u8');
+    expect(
+      stream.url,
+      'https://example.com/hls/audio/234/clen%3D7240000%3Bdur%3D362/index.m3u8',
+    );
+    expect(stream.codec, 'hls');
+    expect(stream.bitrate, _mediumBitrateBps);
+    expect(stream.durationSec, _videoLengthSec);
+
+    resolver.close();
+  });
+
+  test('a response with a manifest plays its best audio rendition', () async {
+    final dio = mockDio((options) async {
+      if (options.uri.path.contains('master')) return (200, _masterPlaylist);
+      if (options.method == 'GET') return (200, _visitorPage);
+
+      return (
+        200,
+        jsonEncode(_directAndHlsPlayer('https://example.com/hls/master.m3u8')),
+      );
+    });
+    final resolver = StreamResolver(dio: dio);
+
+    final stream = await resolver.resolve('vid');
+
+    if (stream == null) fail('no stream resolved');
+    // The 953k vp09 variant carries video and must not win over the
+    // audio renditions; of those, the 160k one is the ceiling's pick.
+    expect(stream.codec, 'hls');
+    expect(
+      stream.url,
+      'https://example.com/hls/audio/234/clen%3D7240000%3Bdur%3D362/index.m3u8',
+    );
+    expect(stream.bitrate, _mediumBitrateBps);
+    expect(stream.loudnessDb, _trackLoudnessDb);
+    expect(stream.durationSec, _videoLengthSec);
+
+    resolver.close();
+  });
+
+  test('a rendition that declares no bandwidth claims none', () async {
+    const master =
+        '#EXTM3U\n'
+        '#EXT-X-MEDIA:URI="/hls/audio/index.m3u8",TYPE=AUDIO,GROUP-ID="234",'
+        'NAME="Default",DEFAULT=YES\n'
+        '#EXT-X-STREAM-INF:BANDWIDTH=160000,CODECS="mp4a.40.2"\n'
+        '/hls/audio/index.m3u8\n';
+    const media = '#EXTM3U\n#EXTINF:10,\nseg.mp4\n#EXT-X-ENDLIST\n';
+    final dio = mockDio((options) async {
+      if (options.uri.path.contains('master')) return (200, master);
+      if (options.uri.path.endsWith('index.m3u8')) return (200, media);
+      if (options.method == 'GET') return (200, _visitorPage);
+
+      return (
+        200,
+        jsonEncode(_directAndHlsPlayer('https://example.com/hls/master.m3u8')),
+      );
+    });
+    final resolver = StreamResolver(dio: dio);
+
+    final stream = await resolver.resolve('vid');
+
+    if (stream == null) fail('no stream resolved');
+    expect(stream.url, 'https://example.com/hls/audio/index.m3u8');
+    // The rendition names no bitrate, and the direct format's is another
+    // stream's: it used to be shown as a constant on every HLS song.
+    expect(stream.bitrate, 0);
+
+    resolver.close();
+  });
+
+  test('a media playlist states the bitrate the master omits', () async {
+    const master =
+        '#EXTM3U\n'
+        '#EXT-X-MEDIA:URI="/hls/audio/index.m3u8",TYPE=AUDIO,GROUP-ID="234",'
+        'NAME="Default",DEFAULT=YES\n'
+        '/hls/audio/index.m3u8\n';
+    const media =
+        '#EXTM3U\n'
+        '#EXT-X-TARGETDURATION:10\n'
+        '#EXTINF:10.0,\n'
+        '#EXT-X-BITRATE:192\n'
+        'seg0.mp4\n'
+        '#EXTINF:10.0,\n'
+        'seg1.mp4\n'
+        '#EXT-X-ENDLIST\n';
+    final dio = mockDio((options) async {
+      if (options.uri.path.contains('master')) return (200, master);
+      if (options.uri.path.endsWith('index.m3u8')) return (200, media);
+      if (options.method == 'GET') return (200, _visitorPage);
+
+      return (
+        200,
+        jsonEncode(_directAndHlsPlayer('https://example.com/hls/master.m3u8')),
+      );
+    });
+    final resolver = StreamResolver(dio: dio);
+
+    final stream = await resolver.resolve('vid');
+
+    const statedBps = 192000;
+    if (stream == null) fail('no stream resolved');
+    expect(stream.url, 'https://example.com/hls/audio/index.m3u8');
+    expect(stream.bitrate, statedBps);
+
+    resolver.close();
+  });
+
+  test('a silent media playlist is measured from its segments', () async {
+    const master =
+        '#EXTM3U\n'
+        '#EXT-X-MEDIA:URI="/hls/audio/index.m3u8",TYPE=AUDIO,GROUP-ID="234",'
+        'NAME="Default",DEFAULT=YES\n'
+        '/hls/audio/index.m3u8\n';
+    const media =
+        '#EXTM3U\n'
+        '#EXT-X-TARGETDURATION:10\n'
+        '#EXTINF:10.0,\n'
+        '#EXT-X-BYTERANGE:200000@0\n'
+        'seg0.mp4\n'
+        '#EXTINF:10.0,\n'
+        '#EXT-X-BYTERANGE:200000@200000\n'
+        'seg1.mp4\n'
+        '#EXT-X-ENDLIST\n';
+    final dio = mockDio((options) async {
+      if (options.uri.path.contains('master')) return (200, master);
+      if (options.uri.path.endsWith('index.m3u8')) return (200, media);
+      if (options.method == 'GET') return (200, _visitorPage);
+
+      return (
+        200,
+        jsonEncode(_directAndHlsPlayer('https://example.com/hls/master.m3u8')),
+      );
+    });
+    final resolver = StreamResolver(dio: dio);
+
+    final stream = await resolver.resolve('vid');
+
+    const measuredBps = 160000; // 400 KB over 20 s
+    if (stream == null) fail('no stream resolved');
+    expect(stream.bitrate, measuredBps);
+
+    resolver.close();
+  });
+
+  test('HLS reports average bandwidth instead of the peak', () async {
+    final dio = mockDio((options) async {
+      if (options.uri.path.contains('master')) {
+        return (200, _averageBandwidthPlaylist);
+      }
+      if (options.method == 'GET') return (200, _visitorPage);
+
+      return (
+        200,
+        jsonEncode(_directAndHlsPlayer('https://example.com/hls/master.m3u8')),
+      );
+    });
+    final resolver = StreamResolver(dio: dio);
+
+    final stream = await resolver.resolve('vid');
+
+    if (stream == null) fail('no stream resolved');
+    expect(stream.url, 'https://example.com/hls/audio.m3u8');
+    expect(stream.bitrate, _mediumBitrateBps);
+
+    resolver.close();
+  });
+
+  test('HLS quality selection still uses peak bandwidth', () async {
+    final dio = mockDio((options) async {
+      if (options.uri.path.contains('master')) {
+        return (200, _averageBandwidthPlaylist);
+      }
+      if (options.method == 'GET') return (200, _visitorPage);
+
+      return (
+        200,
+        jsonEncode(_directAndHlsPlayer('https://example.com/hls/master.m3u8')),
+      );
+    });
+    final resolver = StreamResolver(
+      dio: dio,
+      quality: () => AudioQuality.balanced,
+    );
+
+    final stream = await resolver.resolve('vid');
+
+    if (stream == null) fail('no stream resolved');
+    expect(stream.url, 'https://example.com/hls/low.m3u8');
+    expect(stream.bitrate, _standardBitrateBps);
+
+    resolver.close();
+  });
+
+  test('the quality ceiling picks the HLS variant under it', () async {
+    final dio = mockDio((options) async {
+      if (options.uri.path.contains('master')) return (200, _masterPlaylist);
+      if (options.method == 'GET') return (200, _visitorPage);
+
+      return (
+        200,
+        jsonEncode(_directAndHlsPlayer('https://example.com/hls/master.m3u8')),
+      );
+    });
+    final resolver = StreamResolver(
+      dio: dio,
+      quality: () => AudioQuality.saver,
+    );
+
+    final stream = await resolver.resolve('vid');
+
+    if (stream == null) fail('no stream resolved');
+    expect(
+      stream.url,
+      'https://example.com/hls/audio/233/clen%3D3620000%3Bdur%3D362/index.m3u8',
+    );
+    expect(stream.bitrate, _lowRenditionBitrateBps);
+
+    resolver.close();
+  });
+
+  test(
+    'a manifest that does not answer keeps the progressive stream',
+    () async {
+      final dio = mockDio((options) async {
+        if (options.uri.path.contains('master')) return (404, 'gone');
+        if (options.method == 'GET') return (200, _visitorPage);
+
+        return (
+          200,
+          jsonEncode(
+            _directAndHlsPlayer('https://example.com/hls/master.m3u8'),
+          ),
+        );
+      });
+      final resolver = StreamResolver(dio: dio);
+
+      final stream = await resolver.resolve('vid');
+
+      if (stream == null) fail('no stream resolved');
+      expect(stream.url, 'https://example.com/audio');
+      expect(stream.codec, 'opus');
+
+      resolver.close();
+    },
+  );
+
+  test('a manifest that stalls falls back within the timeout', () async {
+    final gate = Completer<void>();
+    final dio = mockDio((options) async {
+      if (options.uri.path.contains('master')) {
+        await gate.future;
+
+        return (200, _masterPlaylist);
+      }
+      if (options.method == 'GET') return (200, _visitorPage);
+
+      return (
+        200,
+        jsonEncode(
+          _directAndHlsPlayer('https://example.com/hls/master.m3u8'),
+        ),
+      );
+    });
+    final resolver = StreamResolver(
+      dio: dio,
+      hlsManifestTimeout: const Duration(milliseconds: 25),
+    );
+    final stopwatch = Stopwatch()..start();
+
+    final stream = await resolver.resolve('vid');
+    stopwatch.stop();
+    gate.complete();
+
+    if (stream == null) fail('no stream resolved');
+    expect(stream.url, 'https://example.com/audio');
+    expect(stream.codec, 'opus');
+    expect(stopwatch.elapsed, lessThan(const Duration(seconds: 1)));
+    resolver.close();
+  });
+
+  test('the HLS probe answers the chosen rendition, never cached', () async {
+    final dio = mockDio((options) async {
+      if (options.uri.path.contains('master')) return (200, _masterPlaylist);
+      if (options.method == 'GET') return (200, _visitorPage);
+
+      return (
+        200,
+        jsonEncode(_hlsPlayer('https://example.com/hls/master.m3u8')),
+      );
+    });
+    final resolver = StreamResolver(dio: dio);
+
+    final stream = await resolver.resolveHls('vid');
+
+    if (stream == null) fail('no HLS stream resolved');
+    // The media playlist, never the master: the engine must not choose a
+    // video rendition for itself.
+    expect(
+      stream.url,
+      'https://example.com/hls/audio/234/clen%3D7240000%3Bdur%3D362/index.m3u8',
+    );
     expect(stream.codec, 'hls');
     expect(stream.durationSec, _videoLengthSec);
+    expect(stream.cacheable, isFalse);
+
+    resolver.close();
+  });
+
+  test('an HLS probe of a track with no manifest is null', () async {
+    final dio = mockDio((options) async {
+      if (options.method == 'GET') return (200, _visitorPage);
+
+      return (200, jsonEncode(_okPlayer('https://example.com/audio')));
+    });
+    final resolver = StreamResolver(dio: dio);
+
+    expect(await resolver.resolveHls('vid'), isNull);
 
     resolver.close();
   });
@@ -315,6 +683,38 @@ void main() {
 
     expect(await resolver.resolve('vid'), isNull);
     expect(resolver.lastFailure, ResolveFailure.offline);
+    resolver.close();
+  });
+
+  test('a forced visitor refresh does not join an older fetch', () async {
+    final gate = Completer<void>();
+    var visitorFetches = 0;
+    final dio = mockDio((options) async {
+      if (options.method == 'GET') {
+        visitorFetches++;
+        if (visitorFetches == 1) await gate.future;
+
+        return (
+          200,
+          _visitorPage.replaceFirst('visitor-1', 'visitor-$visitorFetches'),
+        );
+      }
+
+      return (200, jsonEncode(_okPlayer('https://example.com/audio')));
+    });
+    final resolver = StreamResolver(dio: dio);
+    final resolving = resolver.resolve('vid');
+    for (var i = 0; i < _visitorPollAttempts && visitorFetches == 0; i++) {
+      await Future<void>.delayed(_visitorPollDelay);
+    }
+    expect(visitorFetches, 1);
+
+    final refreshing = resolver.refreshVisitor();
+    gate.complete();
+    await refreshing;
+
+    expect(visitorFetches, 2);
+    await resolving;
     resolver.close();
   });
 

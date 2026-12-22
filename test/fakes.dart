@@ -114,6 +114,9 @@ Future<AppState> bootAppState({
   PlayerEngine? engine,
   String? configDirPath,
   String? artDirPath,
+  // Test seam: the settings file itself, for a test that boots twice
+  // against one config dir (a persisted file must survive the reboot).
+  String? configPath,
   Future<ResolvedStream?> Function(String id)? resolveStream,
   Future<void> Function(String url)? openUrl,
   Updater? updater,
@@ -139,7 +142,9 @@ Future<AppState> bootAppState({
     tube: tube,
     player: player,
     art: art,
-    config: SysConfig(configPath: '${dir.path}/config.properties'),
+    config: SysConfig(
+      configPath: configPath ?? '${dir.path}/config.properties',
+    ),
     openUrl: openUrl ?? ((_) async {}),
     updater: updater,
     lrclibLyrics: lrclibLyrics,

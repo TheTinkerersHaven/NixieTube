@@ -4,6 +4,10 @@
          the update check hits GitHub: release builds need the network
          permission too (debug/profile manifests only add it for tooling). -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- Android updates download an APK and ask the system package
+         installer to install it. Android still asks the user to confirm
+         and to allow unknown apps where that setting is required. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
     <!-- Android 13+ hides every notification, the playback
          foreground-service one included, until this is granted; the app
          asks on the first launch (see nixietube/permissions). -->
@@ -28,9 +32,20 @@
     <application
         android:label="NixieTube"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher"
+        android:icon="@mipmap/ic_launcher_hue0"
         android:enableOnBackInvokedCallback="true"
         android:usesCleartextTraffic="true">
+        <!-- Only the updater's cache directory is shared, and only with
+             the system installer for the duration of its intent. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/update_file_paths" />
+        </provider>
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -51,7 +66,10 @@
         </activity>
         <!-- Media session: the notification, the lock-screen card,
              Bluetooth and wired headset buttons, Android Auto and Wear
-             all talk to this service. -->
+             all talk to this service. The media-button receiver below is
+             also what lets the system resume playback after this process
+             was killed: it starts the service and asks Dart to prepare,
+             which restores the saved queue (lib/sys/media_session.dart). -->
         <service android:name="com.ryanheise.audioservice.AudioService"
             android:foregroundServiceType="mediaPlayback"
             android:exported="true" tools:ignore="Instantiatable">
@@ -59,8 +77,35 @@
                 <action android:name="android.media.browse.MediaBrowserService" />
             </intent-filter>
         </service>
+        <!-- The legacy receiver keeps its declaration (audio_service's
+             notification actions are explicit intents to it, which need
+             no intent-filter to deliver) but loses the MEDIA_BUTTON
+             filter: Media3 refuses to build its session ("Expected 1
+             broadcast receiver that handles MEDIA_BUTTON, found 2") when
+             two receivers claim the action, and the one that must claim
+             it is the Media3 receiver below — its events bridge back
+             into this session from ResumptionService. -->
         <receiver android:name="com.ryanheise.audioservice.MediaButtonReceiver"
             android:exported="true" tools:ignore="Instantiatable">
+            <intent-filter tools:node="remove">
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </receiver>
+        <!-- Playback resumption discovery (ResumptionService): the System
+             UI asks a MediaLibraryService for the last playlist after
+             this process was terminated, which the legacy session above
+             cannot answer. A resumption play is bridged back into that
+             legacy session by explicit broadcast, so the two receivers
+             never race over a media button. -->
+        <service android:name=".ResumptionService"
+            android:foregroundServiceType="mediaPlayback"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaSessionService" />
+            </intent-filter>
+        </service>
+        <receiver android:name="androidx.media3.session.MediaButtonReceiver"
+            android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MEDIA_BUTTON" />
             </intent-filter>
@@ -75,11 +120,13 @@
         <!-- The launcher icon cannot be recoloured at runtime, so the app
              ships one adaptive icon per hue bucket and enables the alias
              closest to the phone's accent (nixietube/app_icon switches
-             them). Exactly one is enabled: the launcher shows that one. -->
+             them). The red bucket is enabled in the manifest, so a fresh
+             install is red before Dart or dynamic colour has answered.
+             Exactly one is enabled: the launcher shows that one. -->
         <activity-alias
             android:name=".IconNeutral"
             android:targetActivity=".MainActivity"
-            android:enabled="true"
+            android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher"
             android:label="NixieTube">
@@ -88,11 +135,11 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity-alias>
-        <!-- Icon colour 0: the accent-following launcher entry. -->
+        <!-- Icon colour 0: YouTube red, and the default before theming. -->
         <activity-alias
             android:name=".IconHue0"
             android:targetActivity=".MainActivity"
-            android:enabled="false"
+            android:enabled="true"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_hue0"
             android:label="NixieTube">

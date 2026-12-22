@@ -60,12 +60,16 @@ class SearchState {
   /// [stampSections] applies the locally known ratings to the result
   /// sections, [formatError] renders a failure for the user and
   /// [onChanged] asks the owner to notify its listeners.
+  /// [configDirPath] is where the history file lives; production leaves
+  /// it to the shared config dir, tests pass their sandbox so a run never
+  /// touches the real one.
   SearchState({
     required this.tube,
     required this.stampSections,
     required this.formatError,
     required this.recordEnrichedRating,
     required this.onChanged,
+    this.configDirPath,
   });
 
   /// The number of queries kept in the history.
@@ -86,6 +90,10 @@ class SearchState {
   /// Asks the owner to notify its listeners after a state change.
   final void Function() onChanged;
 
+  /// Directory holding `search-history.txt`, or null for the shared
+  /// config dir.
+  final String? configDirPath;
+
   SearchUiState _search = SearchUiState();
   int _searchGen = 0;
   int _suggestGen = 0;
@@ -102,7 +110,8 @@ class SearchState {
   List<String> get searchHistory => List.unmodifiable(_searchHistory);
 
   /// The path of the file the search history is persisted to.
-  File get _searchHistoryFile => File('${configDir().path}/search-history.txt');
+  File get _searchHistoryFile =>
+      File('${configDirPath ?? configDir().path}/search-history.txt');
 
   /// Fetches autocomplete suggestions for [query], dropping stale answers.
   Future<void> fetchSuggestions(String query) async {

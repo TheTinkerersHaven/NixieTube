@@ -1,9 +1,10 @@
 // The launcher icon's hue buckets: the manifest declares one icon per
 // bucket, and the accent colour has to land in the closest one.
 
-import 'package:flutter/painting.dart' show Color;
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nixietube/sys/app_icon.dart';
+import 'package:nixietube/sys/platform_features.dart';
 
 // Hue angles in degrees: the two ends of the wheel, the 45° step per
 // bucket, the M3 baseline purple, and the bucket that purple lands in.
@@ -18,6 +19,8 @@ const _baselinePurpleDeg = 258.0;
 const _baselinePurpleBucket = 6;
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   group('appIconBucketFor', () {
     test('red is the first bucket', () {
       expect(appIconBucketFor(0), 0);
@@ -50,9 +53,30 @@ void main() {
     });
   });
 
-  test('no accent leaves the icon alone', () async {
+  test('no accent leaves a non-Android icon alone', () async {
     // Nothing to switch to, and no platform channel in a test either.
     await syncLauncherIcon(null);
     await syncLauncherIcon(const Color(0xFF6750A4));
+  });
+
+  test('no accent selects the red bucket on Android', () async {
+    debugHostOverride = AppPlatform.android;
+    addTearDown(() => debugHostOverride = null);
+    final calls = <MethodCall>[];
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    const channel = MethodChannel('nixietube/app_icon');
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    await syncLauncherIcon(null);
+
+    expect(calls, hasLength(1));
+    expect(calls.single.method, 'setIcon');
+    expect(calls.single.arguments, {'alias': 'IconHue0'});
   });
 }

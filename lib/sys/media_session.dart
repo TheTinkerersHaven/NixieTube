@@ -77,6 +77,15 @@ class PlaybackAudioHandler extends BaseAudioHandler {
   bool Function()? _canRate;
   Future<void> Function(String videoId, RatingStatus rating)? _onLike;
 
+  /// Whether the app was closed with a song still standing: the session
+  /// stays published paused-and-ready (see [closeForGood]) instead of
+  /// going idle, so the system keeps a resumption player to offer.
+  bool _parked = false;
+
+  /// Position the parked player was left at, published as its
+  /// `updatePosition`: the stop that parked it zeroes the player's own.
+  Duration _parkedPosition = Duration.zero;
+
   /// Connects the notification's like button to [onLike].
   ///
   /// [canRate] is asked on every player update, so the button follows
@@ -117,6 +126,7 @@ class PlaybackAudioHandler extends BaseAudioHandler {
   /// Stops mirroring the player and takes the notification down.
   Future<void> disconnect() async {
     _connected = false;
+    _parked = false;
     await _sub?.cancel();
     _sub = null;
     _mediaKey = '';
@@ -131,43 +141,103 @@ class PlaybackAudioHandler extends BaseAudioHandler {
     );
   }
 
-  /// Closes the app for good: playback stops and the notification is
-  /// taken down, so the notification panel ends in the same state a
-  /// fully closed app leaves behind. Unlike [disconnect] the mirror
-  /// stays connected — when the engine outlives the activity (the app
-  /// was reopened before the process was reaped) the session picks up
-  /// again on the next play.
+  /// Parks the session for resumption: playback stops, but the song, the
+  /// queue and a paused-and-ready state stay published.
+  ///
+  /// Clearing them (the old behaviour) also cleared the resumption player:
+  /// the system only keeps one for a session that still has metadata and a
+  /// play action when its app goes away, so an emptied session left
+  /// Quick Settings with nothing to show. Parked, the player stays — and
+  /// the play it carries comes back through [play] above. Unlike
+  /// [disconnect] the mirror stays connected, so a reopened app picks the
+  /// session straight up.
   Future<void> closeForGood() async {
-    // Stop, but keep the saved queue and position: on a phone this is how
-    // the app is closed (the activity finishes, or the task is removed),
-    // and the next launch is meant to resume where it left off. Deleting
-    // the session here is why that never worked on Android.
-    _controller.stop(forgetSession: false);
-    mediaItem.add(null);
-    queue.add(const []);
-    playbackState.add(
-      PlaybackState(),
+    // Save first, while the state still holds the position being left:
+    // after the stop the save would be skipped as stopped. The session
+    // itself is kept, not deleted: on a phone this is how the app is
+    // closed (the activity finishes, or the task is removed), and the
+    // next launch — or the resumption play — is meant to pick up there.
+    _controller.saveSession();
+    _parkedPosition = Duration(
+      milliseconds: _controller.state.positionMs < 0
+          ? 0
+          : _controller.state.positionMs,
     );
+    _parked = true;
+    _controller.stop(forgetSession: false);
+    _onState(_controller.state);
   }
 
-  /// The task was removed (the app was swiped away or closed): close
-  /// for good instead of leaving the notification up.
+  /// The task was removed (the app was swiped away): park for resumption
+  /// instead of taking the player down.
   @override
   Future<void> onTaskRemoved() async => closeForGood();
 
   // --- requests from the OS -------------------------------------------
+  //
+  // Playback resumption (Android 11+, the Media3 `onPlaybackResumption`
+  // contract this session answers through audio_service's callbacks):
+  // after the process was killed — or the device rebooted — the system
+  // asks the app to prepare, and a Bluetooth/headset play or a tap on the
+  // resumption notification follows with play. At that moment this handler
+  // is mirroring an empty player while the saved queue sits on disk, so
+  // every resumption entry point restores first. `prepare` loads the row
+  // paused and only publishes it; `play` is what sounds it.
 
   @override
-  Future<void> play() async => _controller.play();
+  Future<void> prepare() async {
+    _log.d('playback resumption requested: preparing the saved session');
+    await _restored();
+  }
+
+  @override
+  Future<void> prepareFromMediaId(
+    String mediaId, [
+    Map<String, dynamic>? extras,
+  ]) async {
+    await _restored();
+    final index = _queueIndexOf(mediaId);
+    if (index >= 0 && index != _controller.state.index) {
+      _controller.prepareAt(index);
+    }
+  }
+
+  @override
+  Future<void> play() async {
+    await _restored();
+    _controller.play();
+  }
+
+  @override
+  Future<void> playFromMediaId(
+    String mediaId, [
+    Map<String, dynamic>? extras,
+  ]) async {
+    await _restored();
+    final index = _queueIndexOf(mediaId);
+    // The restored row itself goes through `play`, which starts it at its
+    // saved position; `playAt` on it would restart it from zero.
+    if (index >= 0 && index != _controller.state.index) {
+      _controller.playAt(index);
+    } else {
+      _controller.play();
+    }
+  }
+
+  @override
+  Future<void> playMediaItem(MediaItem mediaItem) =>
+      playFromMediaId(mediaItem.id);
 
   @override
   Future<void> pause() async => _controller.pause();
 
-  /// Stops playback and takes the notification down. The player emits
-  /// the matching stopped state, which is what removes the notification,
-  /// so [BaseAudioHandler.stop]'s wait is not needed.
+  /// Stops playback, forgets the session and takes the player down: an
+  /// explicit stop is the user saying there is nothing to resume. The
+  /// player emits the matching stopped state, which is what removes the
+  /// notification, so [BaseAudioHandler.stop]'s wait is not needed.
   @override
   Future<void> stop() async {
+    _parked = false;
     _controller.stop();
     playbackState.add(
       PlaybackState(),
@@ -234,6 +304,19 @@ class PlaybackAudioHandler extends BaseAudioHandler {
 
     return super.customAction(name, extras);
   }
+
+  /// Restores the saved session when nothing is loaded yet, then publishes
+  /// whatever now stands. The state subscription mirrors the restore on
+  /// its own; the explicit pass covers a request that lands before
+  /// [connect] subscribed (and is a no-op when nothing changed).
+  Future<void> _restored() async {
+    await _controller.ensureSessionRestored();
+    _onState(_controller.state);
+  }
+
+  /// Where [mediaId] sits in the queue, or -1 when it is not one of ours.
+  int _queueIndexOf(String mediaId) =>
+      _controller.state.queue.indexWhere((t) => t.videoId == mediaId);
 
   void _onState(PlayerState s) {
     if (!_connected) return;
@@ -302,7 +385,21 @@ class PlaybackAudioHandler extends BaseAudioHandler {
     _sentPosition = Duration(milliseconds: s.positionMs);
     _sentAt = DateTime.now();
 
-    playbackState.add(playbackStateFor(s, canRate: canRate));
+    // Parked for resumption the stopped player is published ready and
+    // paused, with its play control: that is the state the system keeps a
+    // resumption player for, where the stopped state's idle (and the
+    // cleared metadata that used to go with it) left Quick Settings with
+    // nothing to show.
+    final mirrored = playbackStateFor(s, canRate: canRate);
+    playbackState.add(
+      _parked && s.stopped && track != null
+          ? mirrored.copyWith(
+              processingState: AudioProcessingState.ready,
+              playing: false,
+              updatePosition: _parkedPosition,
+            )
+          : mirrored,
+    );
     _syncWakeLock(s.playing);
   }
 
@@ -632,10 +729,9 @@ Future<void> _askForNotifications() async {
   }
 }
 
-/// Closes the app for good on a phone: stops playback and takes the
-/// media notification down. Called when the host reports the app was
-/// closed (the activity finishing) or the task was removed, so the
-/// notification panel ends in the same state as a fully closed app.
+/// Parks the phone session for resumption: stops playback and leaves the
+/// paused player published. Called when the host reports the app was
+/// closed (the activity finishing) or the task was removed.
 Future<void> closeBackgroundAudioForGood() async {
   await backgroundAudio?.closeForGood();
 }

@@ -112,6 +112,22 @@ void main() {
       );
       expect(ms.map((l) => l.timeMs), [12345, 62345, 3723456]);
     });
+
+    test('keeps lead words before interleaved x-bg spans', () {
+      final lines = parseTtml(
+        '<tt><body><div>'
+        '<p begin="00:01.000" end="00:04.000">'
+        '<span begin="00:01.000" end="00:01.500">Bring</span> '
+        '<span ttm:role="x-bg">(<span begin="00:01.200" end="00:01.400">'
+        'Bring</span> <span begin="00:01.600" end="00:02.000">me</span>)'
+        '</span> '
+        '<span begin="00:01.500" end="00:02.000">me</span> '
+        '<span begin="00:02.000" end="00:02.500">to</span> '
+        '<span begin="00:02.500" end="00:03.000">life</span>'
+        '</p></div></body></tt>',
+      );
+      expect(lines.single.text.trim(), 'Bring me to life (Bring me)');
+    });
   });
 
   group('decodeKrcContent', () {
@@ -202,6 +218,30 @@ void main() {
       expect(lines[1].text, 'no tokens');
       expect(lines[1].wordTimed, isFalse);
       expect(lines[1].endMs, _plusSecondRowEndMs);
+    });
+
+    test('keeps lead words before interleaved background vocals', () {
+      final json = jsonDecode(
+        '{"type":"Word","lyrics":[{"time":1000,"duration":3000,"text":"",'
+        '"syllabus":['
+        '{"time":1000,"duration":500,"text":"Bring ","isBackground":false},'
+        '{"time":1200,"duration":400,"text":"(Bring ","isBackground":true},'
+        '{"time":1500,"duration":500,"text":"me ","isBackground":false},'
+        '{"time":1600,"duration":400,"text":"me)","isBackground":true},'
+        '{"time":2000,"duration":500,"text":"to ","isBackground":false},'
+        '{"time":2500,"duration":500,"text":"life","isBackground":false}]}]}',
+      );
+      final lines = parseLyricsPlusJson(json);
+      expect(lines.length, 1);
+      expect(lines[0].text, 'Bring me to life (Bring me)');
+      expect(lines[0].words.map((w) => w.startMs), [
+        1000,
+        1500,
+        2000,
+        2500,
+        1200,
+        1600,
+      ]);
     });
 
     test('an error payload yields nothing', () {
@@ -585,25 +625,42 @@ void main() {
     expect(lines.last.endMs, -1);
   });
 
-  test('words out of order inside a line are sorted', () {
-    // A karaoke row lights its words in list order: one that arrives out of
-    // order lights a later syllable first.
-    final lines = inSongOrder([
-      const LyricLine(
-        timeMs: 0,
-        text: 'one two',
-        words: [
-          LyricWord(startMs: 900, endMs: 1200, text: 'two'),
-          LyricWord(startMs: 100, endMs: 800, text: 'one '),
-        ],
-        endMs: 1200,
-      ),
-    ]);
+  test(
+    'overlapping word timestamps inside a line keep their reading order',
+    () {
+      // A karaoke row lights each word by its own timestamp, so words with
+      // overlapping timings (such as bracketed backing vocals at the end of
+      // a line) must keep their reading order instead of being sorted by time.
+      final lines = inSongOrder([
+        const LyricLine(
+          timeMs: 1000,
+          text: 'Bring me to life (Bring me)',
+          words: [
+            LyricWord(startMs: 1000, endMs: 1500, text: 'Bring '),
+            LyricWord(startMs: 1500, endMs: 2000, text: 'me '),
+            LyricWord(startMs: 2000, endMs: 2500, text: 'to '),
+            LyricWord(startMs: 2500, endMs: 3000, text: 'life '),
+            LyricWord(startMs: 1200, endMs: 1600, text: '(Bring '),
+            LyricWord(startMs: 1600, endMs: 2000, text: 'me)'),
+          ],
+          endMs: 3000,
+        ),
+      ]);
 
-    expect(lines.single.words.map((w) => w.startMs), [100, 900]);
-    // The row's own text is untouched: it is what the plain renderer draws.
-    expect(lines.single.text, 'one two');
-  });
+      expect(lines.single.words.map((w) => w.startMs), [
+        1000,
+        1500,
+        2000,
+        2500,
+        1200,
+        1600,
+      ]);
+      expect(
+        lines.single.words.map((w) => w.text).join(),
+        'Bring me to life (Bring me)',
+      );
+    },
+  );
   test('a LyricsPlus answer that declares no timing stays untimed', () {
     // The real shape of an untimed LyricsPlus record (`type: "None"`): a
     // full list of rows, every one stamped at 0. Read literally, that is

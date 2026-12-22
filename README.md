@@ -94,6 +94,28 @@ flutter build linux --release
 >
 > The path `android/app/libs/` is already gitignored — please don't force-add the AAR, and don't share it publicly. If the file is missing, the Gradle build fails with a clear error; you can also run `tool/setup_sdk.sh` (if present) to fetch/place it automatically.
 
+#### Signing release APKs
+
+Release APKs are signed with a single keystore. Create it once and keep it outside the repository:
+
+```bash
+mkdir -p ~/.android/keys
+keytool -genkeypair -v -keystore ~/.android/keys/nixietube-release.jks \
+  -alias nixietube -keyalg RSA -keysize 4096 -validity 10000 \
+  -dname "CN=NixieTube"
+```
+
+Then put the four keys Flutter reads in `android/key.properties` (gitignored; `storeFile` is absolute or relative to `android/`):
+
+```properties
+storeFile=/home/you/.android/keys/nixietube-release.jks
+storePassword=...
+keyAlias=nixietube
+keyPassword=...
+```
+
+`flutter build apk --release` signs with it; `keyPassword` may be left out when it matches `storePassword`. Without the file the release build keeps the debug key, so `flutter run --release` still works on a fresh clone. CI takes the same material from the `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD` repository secrets, and a tagged release refuses to build without them rather than publish debug-signed APKs.
+
 ## Tech Stack
 
 | Layer | Technology |

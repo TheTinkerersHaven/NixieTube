@@ -1,8 +1,30 @@
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
+
+/// Release signing material, when the developer has it: the four keys
+/// Flutter documents in `android/key.properties` (gitignored), with
+/// `storeFile` either absolute or relative to this `android/` directory.
+/// Without the file a release build keeps the debug key, so a fresh clone
+/// still runs `flutter run --release`.
+val keystoreProperties = Properties()
+val keystorePropertiesFile = rootProject.file("key.properties")
+val hasReleaseSigning = keystorePropertiesFile.exists()
+if (hasReleaseSigning) {
+    FileInputStream(keystorePropertiesFile).use { keystoreProperties.load(it) }
+}
+
+/// One required value from `key.properties`, named in the failure.
+fun signingValue(name: String): String =
+    keystoreProperties.getProperty(name)?.takeIf { it.isNotBlank() }
+        ?: throw GradleException(
+            "android/key.properties is missing '$name' (needed for release signing)"
+        )
 
 /// Android orders installs by versionCode alone, so a build number that
 /// restarts when the version moves on reads as an older app: 0.5.1+10
@@ -54,11 +76,29 @@ android {
         }
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = rootProject.file(signingValue("storeFile"))
+                storePassword = signingValue("storePassword")
+                keyAlias = signingValue("keyAlias")
+                // apksigner's default: a key shares the store's password.
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+                    ?.takeIf { it.isNotBlank() }
+                    ?: storePassword
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            // The real key when one is configured; the debug key otherwise,
+            // so `flutter run --release` works on a fresh clone.
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 }
@@ -81,4 +121,11 @@ dependencies {
     implementation(files("libs/discord_partner_sdk.aar"))
     // Custom Tabs used by the SDK's AuthenticationActivity (OAuth fallback).
     implementation("androidx.browser:browser:1.8.0")
+    // Media3 session for playback resumption (ResumptionService): the
+    // System UI resumption player is discovered through a
+    // MediaLibraryService, which audio_service's legacy session does not
+    // provide. Pinned to just_audio's ExoPlayer version so the app keeps
+    // one Media3 version throughout.
+    implementation("androidx.media3:media3-session:1.4.1")
+    implementation("androidx.media3:media3-exoplayer:1.4.1")
 }

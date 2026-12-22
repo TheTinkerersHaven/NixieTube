@@ -404,6 +404,7 @@ class AppState extends ChangeNotifier {
       formatError: friendlyError,
       recordEnrichedRating: _recordEnrichedRating,
       onChanged: _safeNotify,
+      configDirPath: _config.directory,
     );
     _playback = PlaybackReporter(tube: tube, notify: _safeNotify);
     _playerSub = _player.states.listen(_onPlayerState);
@@ -513,6 +514,11 @@ class AppState extends ChangeNotifier {
 
   /// Whether the offline interface is in force (see [offline]).
   bool _offline = false;
+
+  /// Whether the online feeds (library and home) have been started. The
+  /// first run holds them back while the setup covers the window; see
+  /// [startFeeds].
+  bool _feedsStarted = false;
   late final AccountLibrary _library;
   late final SysConfig _config;
   late final Future<void> Function(String url) _openUrl;
@@ -980,24 +986,26 @@ class AppState extends ChangeNotifier {
   /// True when the startup update check has completed (available or not).
   bool get updateChecked => _updateChecked;
 
-  /// True while a downloaded update is being written over the AppImage.
+  /// True while an update is downloading or being handed to the installer.
   bool get updateApplying => _updateApplying;
 
-  /// True once the update was installed; it takes effect on the next launch.
+  /// True once an AppImage was replaced or Android's installer was opened.
   bool get updateApplied => _updateApplied;
 
-  /// True when the install attempt could not replace the AppImage (for
-  /// example when running from a plain `flutter run` build).
+  /// True when the update could not be installed or handed to Android.
   bool get updateFailed => _updateFailed;
 
   /// True when the update banner asked Settings to show the App updates
   /// section; the screen scrolls there and clears the flag.
   bool get focusAppUpdates => _focusAppUpdates;
 
-  /// Whether this build can install an update itself (the Linux
-  /// AppImage). False on a phone, where there is no executable to
-  /// replace and updates come from the release page instead.
-  bool get canInstallUpdates => _updater.canInstallInPlace;
+  /// Whether this build has an install flow: an AppImage replacement on
+  /// desktop, or Android's system package installer on a phone.
+  bool get canInstallUpdates => _updater.canInstall;
+
+  /// Whether installing replaces the running binary directly, rather than
+  /// asking Android's package installer to confirm an APK.
+  bool get canInstallUpdatesInPlace => _updater.canInstallInPlace;
 
   /// Whether the user dismissed the update-available banner this session.
   bool get updateBannerDismissed => _dismissedUpdateBanner;
@@ -1295,8 +1303,8 @@ class AppState extends ChangeNotifier {
     _safeNotify();
   }
 
-  /// Applies a downloaded update: replaces the running AppImage
-  /// atomically so the new version takes effect on the next launch.
+  /// Applies a downloaded update: replaces the running AppImage on desktop,
+  /// or opens Android's package installer for the downloaded APK.
   /// Best-effort and never throws.
   Future<void> applyUpdate() async {
     final info = _updateInfo;
@@ -1420,6 +1428,20 @@ class AppState extends ChangeNotifier {
     _offline = false;
     _safeNotify();
     unawaited(_reloadAfterOffline());
+  }
+
+  /// Starts the online feeds once: the library and the home page.
+  ///
+  /// The first run holds them back while the setup covers the window, so
+  /// nothing is fetched anonymously and thrown away the moment the user
+  /// signs in there; the setup's end starts them against whatever session
+  /// it left. A sign-in starts them itself (see [login]), and a setup run
+  /// again from Settings finds them already started.
+  void startFeeds() {
+    if (_feedsStarted || needsOnboarding) return;
+    _feedsStarted = true;
+    unawaited(loadLibrary());
+    unawaited(loadHome());
   }
 
   /// Reloads the current detail page in place (used after edits such as
@@ -2202,10 +2224,13 @@ class AppState extends ChangeNotifier {
   }
 
   /// Marks the first-run setup as done, for good.
+  /// Ends the first-run setup: the flag is written, and the feeds it was
+  /// holding back start against whatever session it left (see [startFeeds]).
   void completeOnboarding() {
     _onboardingRequested = false;
     config.setBool('onboarding.done', true);
     _safeNotify();
+    startFeeds();
   }
 
   /// Writes any queued cache updates out now: quitting runs `exit()`
@@ -3178,6 +3203,9 @@ class AppState extends ChangeNotifier {
       _streamResolver.auth = _tube.auth;
       await _saveAuth();
       unawaited(_refreshAvatar());
+      // The feeds start here with the verified session, so the setup's end
+      // does not start them again (see [startFeeds]).
+      _feedsStarted = true;
       unawaited(loadLibrary());
       // The cookie unlocks the personalized home feed: refetch it so
       // the anonymous rows from startup are replaced, not kept.

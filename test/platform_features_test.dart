@@ -79,17 +79,18 @@ void main() {
     expect(supportsEmbeddedLogin(AppPlatform.other), isFalse);
   });
 
-  test('only a desktop build replaces itself from a release page', () {
-    // The release page carries the AppImage: useful to a desktop, nothing a
-    // phone could install.
+  test('desktop and Android have an update flow', () {
+    // Desktop replaces an AppImage; Android hands its ABI-matching APK to
+    // the system installer. iOS has no sideloading path in this build.
     for (final p in [
       AppPlatform.linux,
       AppPlatform.windows,
       AppPlatform.macOS,
+      AppPlatform.android,
     ]) {
       expect(supportsSelfUpdate(p), isTrue, reason: '$p');
     }
-    for (final p in [AppPlatform.android, AppPlatform.ios, AppPlatform.other]) {
+    for (final p in [AppPlatform.ios, AppPlatform.other]) {
       expect(supportsSelfUpdate(p), isFalse, reason: '$p');
     }
   });
