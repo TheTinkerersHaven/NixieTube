@@ -13,7 +13,6 @@ import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/core/player/player_controller.dart';
 import 'package:nixietube/core/player/player_engine.dart';
 import 'package:nixietube/core/player/player_state.dart';
-import 'package:nixietube/sys/platform_features.dart';
 
 // Fixture numbers, named: each test reads as intent rather than raw
 // milliseconds and decibels.
@@ -135,19 +134,8 @@ const _veryLoudLoudnessDb = 30.0;
 /// A master far enough below the reference to ask for more than the cap.
 const _veryQuietLoudnessDb = -30.0;
 
-/// The correction the cap allows, in dB, either way.
-const _cappedGainDb = 12.0;
-
 /// Slack for comparing the decibel corrections, which go through a `pow`.
 const _exactTolerance = 1e-9;
-
-/// The volume a 6 dB boost from [_defaultVolume] reaches: 80 × 10^(6/20) =
-/// 159.6, past full scale and taken up by the engine where the host allows.
-const _boostedVolume = 160;
-
-/// What a full slider under the whole 12 dB correction asks for:
-/// 100 × 10^(12/20) = 398, which the engine then bounds to the host.
-const _cappedBoostVolume = 398;
 
 /// The unattenuated volume the slider sits at.
 const _defaultVolume = 80;
@@ -161,13 +149,46 @@ const _heavyAttenuationVolume = 8;
 /// A phone player's ceiling: unity, as a percentage.
 const _unityCeilingPercent = 100;
 
-/// The volume a 12 dB baseline reserve leaves from [_defaultVolume]:
-/// 80 × 10^(−12/20) = 20.
-const _reservedVolume = 20;
+/// mpv's amplitude ceiling: (130/100)³ ≈ 2.19, as a percentage.
+const _mpvCeilingPercent = 219;
 
-/// The volume a loud master lands on under the unity ceiling: its 6 dB
-/// correction plus the 12 dB reserve is an 18 dB cut, 80 × 10^(−18/20) = 10.
-const _loudReservedVolume = 10;
+/// The fixed headroom the normaliser holds below full scale, in dB.
+/// Mirrors `_normalizationReserveDb` in the controller.
+const _reserveDb = 6.0;
+
+/// The normalisation cap on a unity-ceiling host: the reserve alone, since
+/// the ceiling admits no boost above unity.
+const _unityCapDb = 6.0;
+
+/// The normalisation cap on mpv: reserve + the ceiling's own +6.8 dB,
+/// clamped to the absolute 12 dB maximum.
+const _mpvCapDb = 12.0;
+
+/// The effective reserve on mpv: cap minus the ceiling's own boost.
+const _mpvReserveDb = 5.2;
+
+/// Tolerance for comparisons against the rounded [_mpvReserveDb].
+const _mpvReserveTolerance = 0.01;
+
+// Expected engine volumes at [_defaultVolume] (80), rounded.
+//
+// Mobile (ceiling 100, cap 6, reserve 6):
+//   reference (loudnessDb=0):   80 × 10^((0-6)/20)    = 40
+//   loud (loudnessDb=+6):       80 × 10^((-6-6)/20)   = 20
+//   quiet (loudnessDb=-6):      80 × 10^((+6-6)/20)   = 80
+//   unknown loudness:           80 × 10^(-6/20)       = 40
+//
+// Desktop (ceiling 219, cap 12, reserve 5.2):
+//   reference:                  80 × 10^(-5.2/20)     = 44
+//   widest boost (capped +12):  80 × 10^((12-5.2)/20) = 175
+//   widest cut (capped -12):    80 × 10^((-12-5.2)/20) = 11
+
+const _mobileReferenceVolume = 40;
+const _mobileLoudVolume = 20;
+const _mobileQuietVolume = 80;
+const _desktopReferenceVolume = 44;
+const _desktopMaxBoostVolume = 175;
+const _desktopMaxCutVolume = 11;
 
 class FakeEngine implements PlayerEngine {
   final List<PlayerEngineListener> listeners = [];
@@ -2327,150 +2348,206 @@ void main() {
       expect(c.state.volume, _defaultVolume);
     });
 
-    test('a loud track comes down and a quiet one comes up', () async {
-      final engine = FakeEngine();
-      final c = gainController(
-        engine,
+    test('on a unity-ceiling host a loud track comes down and a quiet one comes up', () async {
+      // Mobile: cap 6 dB, reserve 6 dB. The reference sits at the reserve
+      // baseline; a loud master is cut below it and a quiet one lifted to
+      // the slider's own level.
+      final loudEngine = FakeEngine();
+      final loud = gainController(
+        loudEngine,
         normalize: () => true,
+        ceilingPercent: () => _unityCeilingPercent,
         loudnessDb: _loudLoudnessDb,
       );
-      c.playTracks([_track('v1')]);
+      loud.playTracks([_track('v1')]);
       await _settle();
-      expect(engine.volume, _attenuatedVolume);
-      expect(c.normalizationGainDb, closeTo(-_loudLoudnessDb, _exactTolerance));
+      // Correction −6 dB, reserve −6 dB: net −12 dB → 80 × 10^(−12/20) = 20.
+      expect(loudEngine.volume, _mobileLoudVolume);
+      expect(
+        loud.normalizationGainDb,
+        closeTo(-_loudLoudnessDb - _reserveDb, _exactTolerance),
+      );
 
-      // The other direction: a master below the reference is lifted towards
-      // it, so the toggle no longer only ever takes level away.
       final quietEngine = FakeEngine();
-      final quietC = gainController(
+      final quiet = gainController(
         quietEngine,
         normalize: () => true,
+        ceilingPercent: () => _unityCeilingPercent,
         loudnessDb: _quietLoudnessDb,
       );
-      quietC.playTracks([_track('v2')]);
+      quiet.playTracks([_track('v2')]);
       await _settle();
-      expect(quietEngine.volume, _boostedVolume);
+      // Correction +6 dB, reserve −6 dB: net 0 dB → the slider's own level.
+      expect(quietEngine.volume, _mobileQuietVolume);
       expect(
-        quietC.normalizationGainDb,
-        closeTo(-_quietLoudnessDb, _exactTolerance),
+        quiet.normalizationGainDb,
+        closeTo(-_quietLoudnessDb - _reserveDb, _exactTolerance),
       );
       // The state keeps the slider's own value, so the bar still reads what
       // the user set.
-      expect(quietC.state.volume, _defaultVolume);
+      expect(quiet.state.volume, _defaultVolume);
       // The loudness the resolver reported is on the state too, which is
       // where the pill reads it.
-      expect(quietC.state.quality?.loudnessDb, _quietLoudnessDb);
+      expect(quiet.state.quality?.loudnessDb, _quietLoudnessDb);
     });
 
-    test('the correction stops at the cap in both directions', () async {
+    test('on a unity-ceiling host the correction stops at the cap', () async {
+      // Cap is 6 dB on mobile: a master 30 dB off the reference is corrected
+      // by only 6 dB, then the reserve is taken off.
       final loud = gainController(
         FakeEngine(),
         normalize: () => true,
+        ceilingPercent: () => _unityCeilingPercent,
         loudnessDb: _veryLoudLoudnessDb,
       );
       loud.playTracks([_track('v1')]);
       await _settle();
       expect(
         loud.normalizationGainDb,
-        closeTo(-_cappedGainDb, _exactTolerance),
+        closeTo(-_unityCapDb - _reserveDb, _exactTolerance),
       );
 
       final quiet = gainController(
         FakeEngine(),
         normalize: () => true,
+        ceilingPercent: () => _unityCeilingPercent,
         loudnessDb: _veryQuietLoudnessDb,
       );
       quiet.playTracks([_track('v2')]);
       await _settle();
       expect(
         quiet.normalizationGainDb,
-        closeTo(_cappedGainDb, _exactTolerance),
+        closeTo(_unityCapDb - _reserveDb, _exactTolerance),
       );
     });
 
-    test('a boost passes full scale, and the host bounds how far', () async {
+    test('on a unity-ceiling host the widest boost lands at the ceiling at full slider', () async {
+      // At slider 100, a track needing the full +6 dB cap asks for
+      // 100 × 10^((6-6)/20) = 100 — exactly unity, no clipping.
       final engine = FakeEngine();
       final c = gainController(
         engine,
         normalize: () => true,
+        ceilingPercent: () => _unityCeilingPercent,
         loudnessDb: _veryQuietLoudnessDb,
       );
       c.setVolume(100);
       c.playTracks([_track('v1')]);
       await _settle();
-
-      // The controller asks for the whole correction; clipping it to the
-      // fader is what left quiet tracks quiet at the top of the slider.
-      expect(engine.volume, _cappedBoostVolume);
-      // The desktop player amplifies; a phone player lands at full scale.
-      expect(engineVolumeCeiling(AppPlatform.linux), greaterThan(100));
-      expect(engineVolumeCeiling(AppPlatform.android), 100);
+      expect(c.normalizationGainDb, closeTo(0, _exactTolerance));
+      expect(engine.volume, 100);
     });
 
-    test('on a unity-ceiling host the reserve keeps boosts in range', () async {
-      // A phone player stops at unity: without the reserve a quiet
-      // master's boost clips at the slider's own headroom (+1.9 dB from
-      // 80) while a loud neighbour is corrected in full — the spread
-      // normalisation exists to remove. The reserve holds 12 dB back
-      // from every track so the corrections' differences survive.
-      final quiet = gainController(
-        FakeEngine(),
-        normalize: () => true,
-        ceilingPercent: () => _unityCeilingPercent,
-        loudnessDb: _quietLoudnessDb,
-      );
-      quiet.playTracks([_track('v1')]);
-      await _settle();
-      // +6 dB of correction, −12 dB of reserve: net −6 dB.
-      expect(
-        quiet.normalizationGainDb,
-        closeTo(_quietLoudnessDb, _exactTolerance),
-      );
-      expect(quiet.engineVolume, _attenuatedVolume);
-
+    test('on an amplifying host a loud track comes down and a quiet one comes up', () async {
+      // Desktop (mpv): cap 12 dB, reserve ≈5.2 dB. The wider cap lets both
+      // directions correct further than on mobile.
+      final loudEngine = FakeEngine();
       final loud = gainController(
-        FakeEngine(),
+        loudEngine,
         normalize: () => true,
-        ceilingPercent: () => _unityCeilingPercent,
+        ceilingPercent: () => _mpvCeilingPercent,
         loudnessDb: _loudLoudnessDb,
       );
-      loud.playTracks([_track('v2')]);
+      loud.playTracks([_track('v1')]);
       await _settle();
-      // −6 dB of correction, −12 dB of reserve: net −18 dB.
+      // Correction −6 dB, reserve −5.2 dB: net −11.2 dB.
       expect(
         loud.normalizationGainDb,
-        closeTo(-_loudLoudnessDb - _cappedGainDb, _exactTolerance),
+        closeTo(-_loudLoudnessDb - _mpvReserveDb, _mpvReserveTolerance),
       );
-      expect(loud.engineVolume, _loudReservedVolume);
 
-      // The widest boost the cap allows now lands exactly on the slider:
-      // +12 dB of correction against the 12 dB reserve.
-      final veryQuiet = gainController(
-        FakeEngine(),
+      final quietEngine = FakeEngine();
+      final quiet = gainController(
+        quietEngine,
         normalize: () => true,
-        ceilingPercent: () => _unityCeilingPercent,
-        loudnessDb: _veryQuietLoudnessDb,
+        ceilingPercent: () => _mpvCeilingPercent,
+        loudnessDb: _quietLoudnessDb,
       );
-      veryQuiet.playTracks([_track('v3')]);
+      quiet.playTracks([_track('v2')]);
       await _settle();
-      expect(veryQuiet.normalizationGainDb, closeTo(0, _exactTolerance));
-      expect(veryQuiet.engineVolume, _defaultVolume);
+      // Correction +6 dB, reserve −5.2 dB: net +0.8 dB.
+      expect(
+        quiet.normalizationGainDb,
+        closeTo(-_quietLoudnessDb - _mpvReserveDb, _mpvReserveTolerance),
+      );
     });
 
-    test('an unknown loudness still takes the reserve baseline', () async {
-      // A downloaded file (or an HLS recovery) carries no loudness: with
-      // no baseline it would sit the whole reserve hotter than a
-      // corrected neighbour. The baseline keeps one reference.
+    test('on an amplifying host the correction stops at the cap', () async {
+      final loudEngine = FakeEngine();
+      final loud = gainController(
+        loudEngine,
+        normalize: () => true,
+        ceilingPercent: () => _mpvCeilingPercent,
+        loudnessDb: _veryLoudLoudnessDb,
+      );
+      loud.playTracks([_track('v1')]);
+      await _settle();
+      expect(
+        loud.normalizationGainDb,
+        closeTo(-_mpvCapDb - _mpvReserveDb, _mpvReserveTolerance),
+      );
+      expect(loudEngine.volume, _desktopMaxCutVolume);
+
+      final quietEngine = FakeEngine();
+      final quiet = gainController(
+        quietEngine,
+        normalize: () => true,
+        ceilingPercent: () => _mpvCeilingPercent,
+        loudnessDb: _veryQuietLoudnessDb,
+      );
+      quiet.playTracks([_track('v2')]);
+      await _settle();
+      expect(
+        quiet.normalizationGainDb,
+        closeTo(_mpvCapDb - _mpvReserveDb, _mpvReserveTolerance),
+      );
+      expect(quietEngine.volume, _desktopMaxBoostVolume);
+    });
+
+    test('on an amplifying host the widest boost lands at the ceiling at full slider', () async {
+      // At slider 100, a track needing the full +12 dB cap asks for
+      // 100 × 10^((12-5.2)/20) ≈ 219 — exactly mpv's ceiling.
       final engine = FakeEngine();
       final c = gainController(
         engine,
         normalize: () => true,
-        ceilingPercent: () => _unityCeilingPercent,
+        ceilingPercent: () => _mpvCeilingPercent,
+        loudnessDb: _veryQuietLoudnessDb,
       );
+      c.setVolume(100);
       c.playTracks([_track('v1')]);
       await _settle();
-      expect(c.normalizationGainDb, closeTo(-_cappedGainDb, _exactTolerance));
-      expect(engine.volume, _reservedVolume);
+      expect(engine.volume, _mpvCeilingPercent);
+    });
+
+    test('an unknown loudness sits at the reserve baseline', () async {
+      // A downloaded file (or an HLS recovery) carries no loudness. It gets
+      // the reserve alone, sitting on the same baseline as a reference track.
+      final mobileEngine = FakeEngine();
+      final mobile = gainController(
+        mobileEngine,
+        normalize: () => true,
+        ceilingPercent: () => _unityCeilingPercent,
+      );
+      mobile.playTracks([_track('v1')]);
+      await _settle();
+      expect(mobile.normalizationGainDb, closeTo(-_reserveDb, _exactTolerance));
+      expect(mobileEngine.volume, _mobileReferenceVolume);
+
+      final desktopEngine = FakeEngine();
+      final desktop = gainController(
+        desktopEngine,
+        normalize: () => true,
+        ceilingPercent: () => _mpvCeilingPercent,
+      );
+      desktop.playTracks([_track('v2')]);
+      await _settle();
+      // On desktop the effective reserve is cap − boostDb ≈ 5.2 dB.
+      expect(
+        desktop.normalizationGainDb,
+        closeTo(-_mpvReserveDb, _mpvReserveTolerance),
+      );
+      expect(desktopEngine.volume, _desktopReferenceVolume);
     });
 
     test('nothing is corrected unless normalisation is on', () async {
@@ -2488,12 +2565,12 @@ void main() {
 
     test('the correction is off unless asked for', () async {
       final engine = FakeEngine();
-      const loudnessDb = 6.0;
       var normalize = false;
       final c = gainController(
         engine,
         normalize: () => normalize,
-        loudnessDb: loudnessDb,
+        ceilingPercent: () => _unityCeilingPercent,
+        loudnessDb: _loudLoudnessDb,
       );
       c.playTracks([_track('v1')]);
       await _settle();
@@ -2504,7 +2581,7 @@ void main() {
       normalize = true;
       c.refreshGain();
       await _settle();
-      expect(engine.volume, _attenuatedVolume);
+      expect(engine.volume, _mobileLoudVolume);
     });
 
     test('the trim applies with no track loaded', () async {
@@ -2525,8 +2602,6 @@ void main() {
 
     test("a skip re-applies the new track's own loudness", () async {
       final engine = FakeEngine();
-      // A master sitting exactly at the reference leaves the volume alone,
-      // so the skip below is what moves it.
       var loudness = 0.0;
       final c = PlayerController(
         engine: engine,
@@ -2538,6 +2613,7 @@ void main() {
           loudnessDb: id == 'v2' ? _loudLoudnessDb : loudness,
         ),
         normalizeLoudness: () => true,
+        volumeCeilingPercent: () => _unityCeilingPercent,
         configDirPath: Directory.systemTemp
             .createTempSync('nt-player-skip-gain')
             .path,
@@ -2545,12 +2621,14 @@ void main() {
       addTearDown(c.dispose);
       c.playTracks([_track('v1')]);
       await _settle();
-      expect(engine.volume, _defaultVolume);
+      // Reference track: correction 0, reserve −6 dB → 40.
+      expect(engine.volume, _mobileReferenceVolume);
 
       loudness = _loudLoudnessDb;
       c.playTracks([_track('v1'), _track('v2')], 1);
       await _settle();
-      expect(engine.volume, _attenuatedVolume);
+      // Loud track: correction −6, reserve −6 dB → 20.
+      expect(engine.volume, _mobileLoudVolume);
     });
 
     test('a stopped queue forgets the loudness', () async {
@@ -2558,6 +2636,7 @@ void main() {
       final c = gainController(
         engine,
         normalize: () => true,
+        ceilingPercent: () => _unityCeilingPercent,
         loudnessDb: _loudLoudnessDb,
       );
       c.playTracks([_track('v1')]);

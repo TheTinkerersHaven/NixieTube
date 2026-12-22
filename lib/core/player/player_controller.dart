@@ -30,11 +30,21 @@ const _defaultVolume = 80;
 const _decibelBase = 10;
 const _decibelDivisor = 20;
 
-/// How far loudness normalisation may move a track, in dB, in either
-/// direction. Past this a cut would bury a very loud master, and a boost
-/// would drive a very quiet one into its own peaks — nothing in this stack
-/// limits those, so the correction stops here.
+/// The absolute most loudness normalisation may move a track, in dB, in
+/// either direction. Past this a cut would bury a very loud master, and a
+/// boost would drive a very quiet one into its own peaks — nothing in this
+/// stack limits those, so the correction never exceeds this. The effective
+/// cap on a given host is usually lower: see `PlayerController._normalizationCapDb`.
 const _maxNormalizationGainDb = 12.0;
+
+/// Target headroom below full scale on every normalised track, in dB. All
+/// tracks sit at this offset before their own correction is applied, which
+/// leaves room above them for boosts to land under the host's ceiling.
+/// Six dB is half amplitude: enough headroom to be useful without burying
+/// the overall level. The effective reserve on a given host can be lower
+/// when the absolute cap limits the total range — see
+/// `PlayerController._normalizationReserveDb`.
+const _targetReserveDb = 6.0;
 
 /// The furthest [PlayerController.engineVolume] can go: a full slider under
 /// the loudest correction the normaliser allows, `100 × 10^(12/20)` ≈ 398.
@@ -584,16 +594,14 @@ class PlayerController implements PlayerEngineListener {
   Stream<PlayerState> get states => _states.stream;
 
   /// The volume handed to the engine: the slider, [_attenuationDb] taken off,
-  /// and — when normalisation is on — the current track brought to
-  /// YouTube's reference level.
+  /// and — when normalisation is on — the current track brought to the
+  /// normalised reference level.
   ///
   /// The correction runs both ways: a quietly mastered track comes up as
-  /// well as a loud one going down, capped at [_maxNormalizationGainDb] in
-  /// either direction, with [_normalizationReserveDb] held back so the
-  /// largest boost still fits under what the host's player can do
-  /// (`engineVolumeCeiling`) — mpv, behind the desktop backend, reaches
-  /// about +6.8 dB above unity, while a phone's linear player stops at
-  /// unity and the reserve is what makes its boosts land at all.
+  /// well as a loud one going down. Every track sits [_normalizationReserveDb]
+  /// below full scale, and its own correction moves it from there, capped at
+  /// [_normalizationCapDb]. The largest boost the cap allows lands exactly at
+  /// the host's ceiling (`engineVolumeCeiling`) when the slider is full.
   int get engineVolume {
     var gain = _amplitudeForGain(-(_attenuationDb?.call() ?? 0));
     final correction = normalizationGainDb;
@@ -602,58 +610,60 @@ class PlayerController implements PlayerEngineListener {
     return (_state.volume * gain).round().clamp(0, _maxEngineVolume);
   }
 
-  /// The correction loudness normalisation applies to the playing track, in
-  /// dB: negative for a master above YouTube's reference, positive for one
-  /// below it. Null when normalisation is off, or when nothing is playing
-  /// and no headroom baseline applies.
+  /// The net gain loudness normalisation applies to the playing track, in
+  /// dB: the track's own correction (negative for a master above YouTube's
+  /// reference, positive for one below) minus [_normalizationReserveDb].
+  /// Null when normalisation is off or no track is loaded.
   ///
   /// This is what the UI reports, so the volume can show what is heard
-  /// rather than only the slider's own position.
-  ///
-  /// The correction is first capped at [_maxNormalizationGainDb] either way,
-  /// then [_normalizationReserveDb] is taken off it — see there. A track
-  /// whose loudness is unknown (a downloaded file, an HLS recovery) gets
-  /// the baseline alone, so it sits on the same reference as a corrected
-  /// neighbour instead of sounding [_maxNormalizationGainDb] hotter.
+  /// rather than only the slider's own position. A track whose loudness is
+  /// unknown (a downloaded file, an HLS recovery) gets the reserve alone,
+  /// sitting on the same baseline as a corrected neighbour.
   double? get normalizationGainDb {
     if (!(_normalizeLoudness?.call() ?? false)) return null;
-    final reserve = _normalizationReserveDb;
-    final loudness = _state.quality?.loudnessDb;
-    if (loudness == null) return reserve > 0 ? -reserve : null;
+    // No stream resolved — nothing loaded, or stopped, or still opening.
+    final quality = _state.quality;
+    if (quality == null) return null;
+    final loudness = quality.loudnessDb;
+    if (loudness == null) return -_normalizationReserveDb;
 
     // The response reports how far the master sits *above* the reference,
     // so the correction that brings it back is the negation of that.
-    final correction = (-loudness).clamp(
-      -_maxNormalizationGainDb,
-      _maxNormalizationGainDb,
-    );
+    final cap = _normalizationCapDb;
+    final correction = (-loudness).clamp(-cap, cap);
 
-    return correction - reserve;
+    return correction - _normalizationReserveDb;
   }
 
-  /// Headroom held back from every normalised track, in dB, so the
-  /// largest boost the cap allows still fits under the host player's
-  /// ceiling at a full slider.
+  /// The effective headroom held below full scale on this host, in dB.
   ///
-  /// Without it a phone (ceiling 100, unity) clips every boost at the
-  /// slider's own headroom — at 80% only +1.9 dB lands, while a master
-  /// 10 dB under the reference stays 8 dB under it next to a corrected
-  /// loud neighbour: that spread is the wild variance normalisation was
-  /// switched on to remove. Holding the reserve back from every track
-  /// keeps the corrections' *differences* intact; the level simply sits
-  /// lower, where the system volume has room to make it up. mpv's
-  /// ceiling (219) already admits +6.8 dB, so its reserve is smaller.
+  /// On a phone (ceiling 100, +0 dB) this equals [_targetReserveDb]: the cap
+  /// is the reserve alone. On mpv (ceiling 219, +6.8 dB) the absolute cap
+  /// limits the total range, so the effective reserve shrinks to
+  /// cap − boostDb (≈5.2 dB) and the widest boost still lands at the ceiling.
   double get _normalizationReserveDb {
-    final ceiling = _volumeCeilingPercent?.call();
-    if (ceiling == null || ceiling <= 0) return 0;
+    final ceiling = _volumeCeilingPercent?.call() ?? 100;
+    if (ceiling <= 0) return _targetReserveDb;
     final boostDb = _dbOfAmplitude(ceiling / 100);
-    final reserve = _maxNormalizationGainDb - boostDb;
+    if (boostDb <= 0) return _targetReserveDb;
 
-    return reserve < 0
-        ? 0
-        : reserve > _maxNormalizationGainDb
-        ? _maxNormalizationGainDb
-        : reserve;
+    return _normalizationCapDb - boostDb;
+  }
+
+  /// The most the normaliser may correct a track on this host, in dB.
+  ///
+  /// The cap extends from the target reserve below unity up to what the
+  /// host's ceiling admits above it, so the largest boost lands exactly at
+  /// the ceiling at a full slider. A phone (ceiling 100, +0 dB) gets a cap
+  /// equal to the target reserve; mpv on desktop (ceiling 219, +6.8 dB) gets
+  /// target + 6.8, clamped to [_maxNormalizationGainDb].
+  double get _normalizationCapDb {
+    final ceiling = _volumeCeilingPercent?.call() ?? 100;
+    if (ceiling <= 0) return _targetReserveDb;
+    final boostDb = _dbOfAmplitude(ceiling / 100);
+    final cap = _targetReserveDb + (boostDb > 0 ? boostDb : 0);
+
+    return cap > _maxNormalizationGainDb ? _maxNormalizationGainDb : cap;
   }
 
   /// Waits for pending session saves to land (e.g. before app exit).
@@ -1778,7 +1788,8 @@ class PlayerController implements PlayerEngineListener {
     final previous = _state;
     _state = next;
     if (next.volume != previous.volume ||
-        next.quality?.loudnessDb != previous.quality?.loudnessDb) {
+        next.quality?.loudnessDb != previous.quality?.loudnessDb ||
+        (next.quality == null) != (previous.quality == null)) {
       _applyGain();
     }
     if (_states.isClosed) return;
