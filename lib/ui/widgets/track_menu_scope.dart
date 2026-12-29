@@ -7,12 +7,15 @@
 // first menu's dismiss barrier swallow the click. The coordinator makes
 // the newest menu win: opening one closes whichever menu is open.
 
+import 'dart:async' show unawaited;
+
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/sys/haptics.dart';
 import 'package:nixietube/ui/theme.dart';
+import 'package:nixietube/ui/widgets/action_sheet.dart';
 import 'package:nixietube/ui/widgets/track_row.dart';
 
 /// Tracks the currently open track menu.
@@ -239,6 +242,24 @@ class _TrackMenuTargetState extends State<TrackMenuTarget>
         )
         ? (details) {
             Haptics.longPress();
+            if (useMobileActionSheet(context)) {
+              unawaited(
+                showActionSheet(
+                  context,
+                  menuItems: trackMenuItems(
+                    context,
+                    widget.track,
+                    showPlaylists: widget.showPlaylists,
+                  ),
+                  title: widget.track.title,
+                  subtitle: widget.track.artistNames(),
+                  artworkUrl: widget.track.displayArtwork,
+                  squareCoverKey: widget.track.videoId,
+                ),
+              );
+
+              return;
+            }
             openTrackMenu(
               context,
               menuController,

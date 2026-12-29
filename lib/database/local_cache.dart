@@ -1553,6 +1553,49 @@ class LocalCache {
     });
   }
 
+  /// Loads persisted remote YouTube play/like counts, most recently updated
+  /// first, so info panels reuse them across sessions without re-fetching.
+  Future<({Map<String, int> plays, Map<String, int> likes})> loadRemoteCounts({
+    int limit = _defaultRemoteCountsLimit,
+  }) async {
+    final rows =
+        await (_db.select(_db.songs)
+              ..where(
+                (s) =>
+                    s.remotePlayCount.isNotNull() |
+                    s.remoteLikeCount.isNotNull(),
+              )
+              ..orderBy([(s) => OrderingTerm.desc(s.updatedAt)])
+              ..limit(limit))
+            .get();
+    final plays = <String, int>{};
+    final likes = <String, int>{};
+    for (final row in rows) {
+      final play = row.remotePlayCount;
+      if (play != null && play > 0) plays[row.videoId] = play;
+      final like = row.remoteLikeCount;
+      if (like != null && like >= 0) likes[row.videoId] = like;
+    }
+
+    return (plays: plays, likes: likes);
+  }
+
+  /// Loads persisted remote YouTube play/like counts for one song, or null
+  /// when none have been recorded.
+  Future<({int? plays, int? likes})?> loadSongRemoteCounts(
+    String videoId,
+  ) async {
+    final clean = videoId.trim();
+    if (clean.isEmpty) return null;
+    final song = await songById(clean);
+    if (song == null) return null;
+    if (song.remotePlayCount == null && song.remoteLikeCount == null) {
+      return null;
+    }
+
+    return (plays: song.remotePlayCount, likes: song.remoteLikeCount);
+  }
+
   /// Persists remote YouTube play/like counts separately from local plays and
   /// user ratings.
   Future<void> saveRemoteCounts(
@@ -1728,10 +1771,17 @@ class LocalCache {
     required String albumTitle,
   }) async {
     final artist = await findArtistByName(artistName);
-    final album = await findAlbumByTitle(
+    var album = await findAlbumByTitle(
       albumTitle,
       artistId: artist?.artistId,
     );
+    if (album == null) {
+      final cleaned = cleanInfoTitle(albumTitle);
+      if (cleaned.isNotEmpty &&
+          normalizeEntityKey(cleaned) != normalizeEntityKey(albumTitle)) {
+        album = await findAlbumByTitle(cleaned, artistId: artist?.artistId);
+      }
+    }
     final fetchedAt = album?.factsUpdatedAt;
     if (album == null || fetchedAt == null) return null;
 
@@ -2147,6 +2197,7 @@ class LocalCache {
   static const int _defaultPlayCountsLimit = 300;
   static const int _defaultTrackMetaLimit = 500;
   static const int _defaultArtistAvatarsLimit = 300;
+  static const int _defaultRemoteCountsLimit = 500;
   static const int _minYear = 1000;
   static const int _maxYear = 2999;
 

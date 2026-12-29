@@ -20,6 +20,7 @@ import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/artwork_image.dart';
 import 'package:nixietube/ui/widgets/haptic_dialog.dart';
 import 'package:nixietube/ui/widgets/song_info.dart';
+import 'package:nixietube/ui/widgets/syncing_indicator.dart';
 
 /// Shows [track]'s song card: a modal bottom sheet on a compact layout and
 /// a dialog on a wide one. The modal owns its route, so opening an artist
@@ -94,14 +95,19 @@ class _SongCard extends ConsumerStatefulWidget {
 class _SongCardState extends ConsumerState<_SongCard> {
   late Track _track;
   int? _likeCount;
+  bool _syncingMissing = false;
   int _generation = 0;
+  _CardDetails? _cachedDetails;
   Future<_CardDetails>? _details;
 
   @override
   void initState() {
     super.initState();
-    _track = widget.track;
-    _likeCount = widget.track.likeCount >= 0 ? widget.track.likeCount : null;
+    final state = ref.read(appStateProvider.notifier);
+    _track = state.withCachedMeta(widget.track);
+    _likeCount = _track.likeCount >= 0
+        ? _track.likeCount
+        : state.songInfoLikeCount(_track.videoId);
     unawaited(_loadMissing());
     _startDetails();
   }
@@ -114,10 +120,12 @@ class _SongCardState extends ConsumerState<_SongCard> {
     final missingYear = _track.album?.year.trim().isEmpty ?? true;
     if (!missingYear && _likeCount != null) return;
     final generation = ++_generation;
+    _syncingMissing = true;
     final state = ref.read(appStateProvider.notifier);
     final result = await state.resolveSongInfo(_track);
     if (!mounted || generation != _generation) return;
     setState(() {
+      _syncingMissing = false;
       _track = result.track;
       final likes = result.likeCount;
       if (likes != null && likes >= 0) _likeCount = likes;
@@ -135,13 +143,30 @@ class _SongCardState extends ConsumerState<_SongCard> {
     }
     final state = ref.read(appStateProvider.notifier);
     final views = playsLabel(widget.track.views);
-    final plays = views.isNotEmpty
-        ? Future<String>.value(views)
+    final cachedPlayCount = views.isEmpty
+        ? state.ytmPlayCount(widget.track.videoId)
+        : null;
+    final syncPlays = views.isNotEmpty
+        ? views
+        : (cachedPlayCount != null && cachedPlayCount > 0
+              ? compactCount(cachedPlayCount)
+              : null);
+    final cachedFacts = facts?.cachedTrackFacts(widget.track);
+    if (syncPlays != null && (facts == null || cachedFacts != null)) {
+      _cachedDetails = (facts: cachedFacts, plays: syncPlays);
+      _details = null;
+
+      return;
+    }
+    final plays = syncPlays != null
+        ? Future<String>.value(syncPlays)
         : state
               .fetchYtmPlayCount(widget.track.videoId)
               .then((n) => n > 0 ? compactCount(n) : '');
     final factsFuture = facts == null
         ? Future<TrackFacts?>.value()
+        : cachedFacts != null
+        ? Future<TrackFacts?>.value(cachedFacts)
         : facts.trackFacts(widget.track).then<TrackFacts?>((f) => f);
     _details = _collect(factsFuture, plays);
   }
@@ -323,6 +348,7 @@ class _SongCardState extends ConsumerState<_SongCard> {
                           ],
                         ),
                       ),
+                      SyncingIndicator(syncing: _syncingMissing),
                       if (!widget.showHandle)
                         IconButton(
                           tooltip: 'Close',
@@ -333,10 +359,12 @@ class _SongCardState extends ConsumerState<_SongCard> {
                   ),
                   const SizedBox(height: 22),
                   FutureBuilder<_CardDetails>(
+                    initialData: _cachedDetails,
                     future: details,
                     builder: (context, snapshot) {
                       final waiting =
-                          snapshot.connectionState == ConnectionState.waiting;
+                          snapshot.connectionState == ConnectionState.waiting &&
+                          !snapshot.hasData;
                       final data = snapshot.data;
                       final plays = data?.plays ?? playsLabel(track.views);
                       final likes = _likeCount ?? track.likeCount;

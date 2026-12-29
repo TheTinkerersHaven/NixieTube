@@ -16,6 +16,7 @@ import 'package:nixietube/ui/format.dart';
 import 'package:nixietube/ui/state/album_detail_providers.dart';
 import 'package:nixietube/ui/state/app_state_provider.dart';
 import 'package:nixietube/ui/theme.dart';
+import 'package:nixietube/ui/widgets/action_sheet.dart';
 import 'package:nixietube/ui/widgets/app_message.dart';
 import 'package:nixietube/ui/widgets/artwork_image.dart';
 import 'package:nixietube/ui/widgets/downloaded_mark.dart';
@@ -158,8 +159,35 @@ class _TrackRowState extends ConsumerState<TrackRow>
   /// rating, and the flags that add or drop one. Anything else reuses the
   /// list, so a rebuild costs one record comparison instead of a menu.
   (Object, List<Widget>)? _menu;
+  List<Widget> _latestMenuItems = const [];
+
+  void _openMobileSheet(List<Widget> items) {
+    setState(() => _menuOpen = true);
+    widget.onMenuOpenChanged?.call(true);
+    unawaited(
+      showActionSheet(
+        context,
+        menuItems: items,
+        title: widget.track.title,
+        subtitle: widget.track.artistNames(),
+        artworkUrl: widget.track.displayArtwork,
+        squareCoverKey: widget.track.videoId,
+        onClose: () {
+          if (mounted) {
+            setState(() => _menuOpen = false);
+            widget.onMenuOpenChanged?.call(false);
+          }
+        },
+      ),
+    );
+  }
 
   void _openMoreMenu() {
+    if (useMobileActionSheet(context)) {
+      _openMobileSheet(_latestMenuItems);
+
+      return;
+    }
     setState(() => _menuOpen = true);
     widget.onMenuOpenChanged?.call(true);
     final anchorBox =
@@ -481,6 +509,7 @@ class _TrackRowState extends ConsumerState<TrackRow>
               onRemove: widget.removable ? widget.onRemove : null,
             ),
           )).$2;
+    _latestMenuItems = menuItems;
     final anchored = showAnchor
         ? M3EMenuAnchor(
             key: _anchorKey,
@@ -523,6 +552,11 @@ class _TrackRowState extends ConsumerState<TrackRow>
       onLongPressStart: holdOpensMenu(context)
           ? (details) {
               Haptics.longPress();
+              if (useMobileActionSheet(context)) {
+                _openMobileSheet(menuItems);
+
+                return;
+              }
               openTrackMenu(
                 context,
                 menuController,

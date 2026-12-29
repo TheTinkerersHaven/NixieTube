@@ -76,6 +76,7 @@ class LyricsList extends ConsumerStatefulWidget {
     this.textAlign = TextAlign.center,
     this.visibleTabIndex,
     this.tabController,
+    this.animateInitialArrival = true,
   });
 
   /// Drives the scroll position, so opening the list can put it back at the
@@ -111,6 +112,12 @@ class LyricsList extends ConsumerStatefulWidget {
   /// strip. Used to gate auto-scroll to the active tab. Null in the
   /// fullscreen view (always follows playback).
   final TabController? tabController;
+
+  /// Whether the first mount plays the vertical fade-in arrival. Tabbed panes
+  /// that already slide in (Up next / Lyrics / Info) pass false so switching
+  /// tabs never replays a bottom fade-in; a lyrics load or song swap still
+  /// animates in `didUpdateWidget`.
+  final bool animateInitialArrival;
 
   @override
   ConsumerState<LyricsList> createState() => _LyricsListState();
@@ -422,13 +429,9 @@ class _LyricsListState extends ConsumerState<LyricsList>
   void _onTabChanged() {
     if (!mounted) return;
     // Either the tab is being shown (centre on the spot) or it is going
-    // away (the next visit centres again).
+    // away (the next visit centres again). Do not replay the fade-in arrival:
+    // the tab transition itself already brings the pane into view.
     setState(() => _centred = false);
-    // Coming back is an arrival too; leaving is not. The strip is still
-    // reporting the change this frame, so ask again once it has landed.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && _isVisible()) _playEntrance();
-    });
   }
 
   /// True while this list is the tab on screen (the fullscreen view has no
@@ -680,7 +683,7 @@ class _LyricsListState extends ConsumerState<LyricsList>
     super.didChangeDependencies();
     if (!_arrived) {
       _arrived = true;
-      _playEntrance();
+      if (widget.animateInitialArrival) _playEntrance();
     }
     final tabs = widget.tabController ?? DefaultTabController.maybeOf(context);
     if (tabs == _tabs) return;

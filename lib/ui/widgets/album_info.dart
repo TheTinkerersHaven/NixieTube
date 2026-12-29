@@ -76,6 +76,7 @@ class AlbumInfoView extends ConsumerStatefulWidget {
 }
 
 class _AlbumInfoViewState extends ConsumerState<AlbumInfoView> {
+  AlbumFacts? _cached;
   Future<AlbumFacts>? _future;
 
   @override
@@ -91,15 +92,25 @@ class _AlbumInfoViewState extends ConsumerState<AlbumInfoView> {
     try {
       facts = ref.read(factsServiceProvider);
     } on Object catch (_) {
+      _cached = null;
       _future = null;
 
       return;
     }
     if (artist.isEmpty || album.isEmpty) {
+      _cached = null;
       _future = null;
 
       return;
     }
+    final cached = facts.cachedAlbumFacts(artist, album);
+    if (cached != null) {
+      _cached = cached;
+      _future = null;
+
+      return;
+    }
+    _cached = null;
     _future = facts.albumFacts(artist, album, year: widget.album.year);
   }
 
@@ -251,7 +262,8 @@ class _AlbumInfoViewState extends ConsumerState<AlbumInfoView> {
     // YouTube Music's own description when the page had one, otherwise the
     // article a source found.
     final future = _future;
-    if (future == null) {
+    final cached = _cached;
+    if (future == null && cached == null) {
       final rows = <Widget>[
         if (ytDescription.isNotEmpty) buildAbout(ytDescription),
       ];
@@ -261,10 +273,13 @@ class _AlbumInfoViewState extends ConsumerState<AlbumInfoView> {
     }
 
     return FutureBuilder<AlbumFacts>(
+      initialData: cached,
       future: future,
       builder: (context, snapshot) {
         final facts = snapshot.data ?? const AlbumFacts();
-        final loading = snapshot.connectionState == ConnectionState.waiting;
+        final loading =
+            snapshot.connectionState == ConnectionState.waiting &&
+            !snapshot.hasData;
         // The rows are rebuilt here, from scratch, on every snapshot: the
         // closure must never share a list with an earlier build, or the
         // facts would be appended once per rebuild.

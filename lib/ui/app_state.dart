@@ -2950,6 +2950,13 @@ class AppState extends Notifier<AppSnapshot> {
   /// Cached YTM play count for [videoId], or null when not fetched yet.
   int? ytmPlayCount(String videoId) => _ytmPlays[videoId];
 
+  /// Cached public like count for [videoId], or null when not fetched yet.
+  int? songInfoLikeCount(String videoId) => _songInfoLikes[videoId];
+
+  /// Applies cached track enrichment (artists, album, year, explicit) to
+  /// [track] without network.
+  Track withCachedMeta(Track track) => _withCachedMeta(track);
+
   /// Fetches (and caches) YTM's canonical play count for a track.
   Future<int> fetchYtmPlayCount(String videoId) {
     if (videoId.trim().isEmpty) return Future.value(0);
@@ -2968,21 +2975,47 @@ class AppState extends Notifier<AppSnapshot> {
   /// Both are best effort — a failure keeps the track and a null count,
   /// so the dialog still shows everything it already knew.
   Future<({Track track, int? likeCount})> resolveSongInfo(Track track) async {
-    final needsYear = track.album?.year.trim().isEmpty ?? true;
+    final stamped = _withCachedMeta(track);
+    final needsYear = stamped.album?.year.trim().isEmpty ?? true;
     final enrichedF = needsYear
-        ? _tube.enrichTrack(track).catchError((_) => track)
-        : Future<Track>.value(track);
-    final cachedLikes =
+        ? _tube.enrichTrack(stamped).catchError((_) => stamped)
+        : Future<Track>.value(stamped);
+    var cachedLikes =
         _songInfoLikes[track.videoId] ??
-        (track.likeCount >= 0 ? track.likeCount : null);
-    if (cachedLikes != null) {
-      return (track: await enrichedF, likeCount: cachedLikes);
+        (stamped.likeCount >= 0 ? stamped.likeCount : null);
+    if (cachedLikes == null && track.videoId.isNotEmpty) {
+      try {
+        final stored = await _localCache?.loadSongRemoteCounts(track.videoId);
+        final dbLikes = stored?.likes;
+        if (dbLikes != null && dbLikes >= 0) {
+          _songInfoLikes[track.videoId] = dbLikes;
+          cachedLikes = dbLikes;
+        }
+      } on Object catch (_) {}
     }
-    final likesF = track.videoId.isEmpty
-        ? Future<int?>.value()
-        : _api.videoLikeCount(track.videoId).catchError((_) => null);
+    Future<int?>? likesF;
+    if (cachedLikes == null && track.videoId.isNotEmpty) {
+      likesF = _api.videoLikeCount(track.videoId).catchError((_) => null);
+    }
     final enriched = await enrichedF;
-    final likes = await likesF;
+    if (needsYear &&
+        enriched.videoId.isNotEmpty &&
+        (enriched.album != null ||
+            enriched.artists.isNotEmpty ||
+            enriched.explicit)) {
+      final entry = (
+        artists: enriched.artists,
+        album: enriched.album,
+        explicit: enriched.explicit,
+      );
+      _trackMeta[enriched.videoId] = entry;
+      _dirtyTrackMeta[enriched.videoId] = entry;
+      _saveTrackMeta();
+    }
+    if (cachedLikes != null) {
+      return (track: enriched, likeCount: cachedLikes);
+    }
+    final likes = likesF == null ? null : await likesF;
     if (likes != null && likes >= 0) {
       _songInfoLikes[track.videoId] = likes;
       _saveRemoteCounts(track.videoId, remoteLikeCount: likes);
@@ -3676,6 +3709,13 @@ class AppState extends Notifier<AppSnapshot> {
       final storedMeta = await db.loadTrackMeta();
       final storedCounts = await db.loadPlayCounts();
       final storedAvatars = await db.loadArtistAvatars();
+      final storedRemote = await db.loadRemoteCounts();
+      storedRemote.plays.forEach((videoId, count) {
+        _ytmPlays.putIfAbsent(videoId, () => count);
+      });
+      storedRemote.likes.forEach((videoId, count) {
+        _songInfoLikes.putIfAbsent(videoId, () => count);
+      });
 
       // Preserve anything recorded live while the async startup read ran.
       final seenRecents = <String>{};
@@ -4342,6 +4382,14 @@ class AppState extends Notifier<AppSnapshot> {
 
   Future<int> _fetchYtmPlayCount(String videoId) async {
     try {
+      final stored = await _localCache?.loadSongRemoteCounts(videoId);
+      final dbPlays = stored?.plays;
+      if (dbPlays != null && dbPlays > 0) {
+        _ytmPlays[videoId] = dbPlays;
+        _safeNotify();
+
+        return dbPlays;
+      }
       final n = await _tube.viewCount(videoId);
       if (n > 0) {
         _ytmPlays[videoId] = n;

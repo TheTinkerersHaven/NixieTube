@@ -7,8 +7,11 @@
 // the button's position (right-click and hold included), so it uses
 // [moreMenuIcon], the same trigger without its own anchor.
 
+import 'dart:async' show unawaited;
+
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:nixietube/ui/widgets/action_sheet.dart';
 
 /// The app's standard ⋮: a transparent icon button with the neutral
 /// [Icons.more_vert_rounded] and a 'More actions' tooltip.
@@ -49,6 +52,10 @@ class MoreMenuButton extends StatefulWidget {
     this.onOpen,
     this.onClose,
     this.triggerStyle,
+    this.sheetTitle,
+    this.sheetSubtitle,
+    this.sheetArtworkUrl,
+    this.sheetSquareCoverKey,
   });
 
   /// The entries the menu shows; the host builds them, so a menu can
@@ -71,6 +78,18 @@ class MoreMenuButton extends StatefulWidget {
   /// button in [ColorScheme.onSurfaceVariant].
   final ButtonStyle? triggerStyle;
 
+  /// Optional item title shown in the mobile action-sheet header.
+  final String? sheetTitle;
+
+  /// Optional subtitle shown in the mobile action-sheet header.
+  final String? sheetSubtitle;
+
+  /// Optional cover artwork URL shown in the mobile action-sheet header.
+  final String? sheetArtworkUrl;
+
+  /// Optional square-cover cache key for the mobile action-sheet header.
+  final String? sheetSquareCoverKey;
+
   @override
   State<MoreMenuButton> createState() => _MoreMenuButtonState();
 }
@@ -80,6 +99,29 @@ class _MoreMenuButtonState extends State<MoreMenuButton> {
 
   @override
   Widget build(BuildContext context) {
+    final color = Theme.of(context).colorScheme.onSurfaceVariant;
+    if (useMobileActionSheet(context)) {
+      return moreMenuIcon(
+        color: color,
+        style: widget.triggerStyle,
+        tooltip: widget.tooltip,
+        onPressed: () {
+          widget.onOpen?.call();
+          unawaited(
+            showActionSheet(
+              context,
+              menuItems: widget.menuChildren,
+              title: widget.sheetTitle,
+              subtitle: widget.sheetSubtitle,
+              artworkUrl: widget.sheetArtworkUrl,
+              squareCoverKey: widget.sheetSquareCoverKey,
+              onClose: widget.onClose,
+            ),
+          );
+        },
+      );
+    }
+
     return M3EMenuAnchor(
       controller: _controller,
       style: widget.menuStyle,
@@ -87,7 +129,7 @@ class _MoreMenuButtonState extends State<MoreMenuButton> {
       onOpen: widget.onOpen,
       onClose: widget.onClose,
       builder: (context, controller, _) => moreMenuIcon(
-        color: Theme.of(context).colorScheme.onSurfaceVariant,
+        color: color,
         style: widget.triggerStyle,
         tooltip: widget.tooltip,
         onPressed: () =>

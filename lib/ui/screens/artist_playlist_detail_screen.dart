@@ -23,6 +23,7 @@ import 'package:nixietube/ui/widgets/detail_menu.dart';
 import 'package:nixietube/ui/widgets/loading_placeholders.dart';
 import 'package:nixietube/ui/widgets/palette_backdrop.dart';
 import 'package:nixietube/ui/widgets/rails.dart';
+import 'package:nixietube/ui/widgets/syncing_indicator.dart';
 import 'package:skeletonizer/skeletonizer.dart';
 
 /// Artist or playlist detail page for one browse item.
@@ -141,6 +142,7 @@ class _ArtistPlaylistDetailScreenState
               ),
         onChanged: stamped == null ? null : () => _refreshPage(ref, target),
         sort: _sort,
+        syncing: playlistValue.isRefreshing,
       );
     }
 
@@ -220,6 +222,7 @@ Widget _playlistChrome({
   required Widget body,
   required VoidCallback? onChanged,
   required int sort,
+  bool syncing = false,
 }) {
   final playlistTitle = playlist?.title ?? '';
   final title = playlistTitle.isNotEmpty ? playlistTitle : target.title;
@@ -245,12 +248,18 @@ Widget _playlistChrome({
           child: _DetailScrollFade(
             title: title,
             onBack: state.goBack,
-            trailing: DetailMenuButton(
-              item: target,
-              title: title,
-              tracks: tracksInSortOrder(tracks, sort),
-              playlist: playlist,
-              onChanged: onChanged,
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SyncingIndicator(syncing: syncing),
+                DetailMenuButton(
+                  item: target,
+                  title: title,
+                  tracks: tracksInSortOrder(tracks, sort),
+                  playlist: playlist,
+                  onChanged: onChanged,
+                ),
+              ],
             ),
             body: body,
           ),

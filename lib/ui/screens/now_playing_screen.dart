@@ -357,7 +357,12 @@ class _DesktopLyricsPane extends StatelessWidget {
           child: child,
         );
       },
-      child: _LyricsBody(ctrl: ctrl, large: false, textAlign: TextAlign.start),
+      child: _LyricsBody(
+        ctrl: ctrl,
+        large: false,
+        textAlign: TextAlign.start,
+        animateInitialArrival: false,
+      ),
     );
   }
 }
@@ -1097,7 +1102,10 @@ class _TabsContentState extends ConsumerState<_TabsContent>
           child: TabBarView(
             controller: _tabController,
             children: [
-              const _UpNextTab(),
+              // Horizontal swipes in the mobile sheet switch tabs (Up next →
+              // Lyrics), so disable swipe-to-remove on rows; removal stays in
+              // each row's ⋮ menu.
+              const _UpNextTab(allowSwipeRemove: false),
               _LyricsTab(lyrics: _lyrics, tabController: _tabController),
               _InfoTab(theme: Theme.of(context), onNavigate: widget.onNavigate),
             ],
@@ -1187,7 +1195,9 @@ String sleepMenuLabel(SleepTimerMode mode, int? endsAtMs) {
 }
 
 class _UpNextTab extends ConsumerStatefulWidget {
-  const _UpNextTab();
+  const _UpNextTab({this.allowSwipeRemove = true});
+
+  final bool allowSwipeRemove;
 
   @override
   ConsumerState<_UpNextTab> createState() => _UpNextTabState();
@@ -1396,7 +1406,9 @@ class _UpNextTabState extends ConsumerState<_UpNextTab> {
 
                       return Dismissible(
                         key: ValueKey('${t.videoId}#${occurrences[i]}'),
-                        direction: DismissDirection.endToStart,
+                        direction: widget.allowSwipeRemove
+                            ? DismissDirection.endToStart
+                            : DismissDirection.none,
                         background: Container(
                           alignment: Alignment.centerRight,
                           padding: const EdgeInsets.only(right: 16),
@@ -1625,6 +1637,7 @@ class _LyricsTab extends ConsumerWidget {
             large: false,
             tabIndex: _LyricsBody.lyricsTabIndex,
             tabController: tabController,
+            animateInitialArrival: false,
           ),
         ),
       ],
@@ -1640,6 +1653,7 @@ class _LyricsBody extends ConsumerWidget {
     this.tabIndex,
     this.tabController,
     this.textAlign = TextAlign.center,
+    this.animateInitialArrival = true,
   });
 
   static const int lyricsTabIndex = 1;
@@ -1649,6 +1663,7 @@ class _LyricsBody extends ConsumerWidget {
   final int? tabIndex;
   final TabController? tabController;
   final TextAlign textAlign;
+  final bool animateInitialArrival;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -1672,6 +1687,7 @@ class _LyricsBody extends ConsumerWidget {
           textAlign: textAlign,
           visibleTabIndex: tabIndex,
           tabController: tabController,
+          animateInitialArrival: animateInitialArrival,
         ),
       );
     }
@@ -1697,6 +1713,7 @@ class _LyricsBody extends ConsumerWidget {
       textAlign: textAlign,
       visibleTabIndex: tabIndex,
       tabController: tabController,
+      animateInitialArrival: animateInitialArrival,
     );
   }
 }

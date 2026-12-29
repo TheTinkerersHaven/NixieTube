@@ -18,7 +18,6 @@ import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/artwork_image.dart';
 import 'package:nixietube/ui/widgets/haptic_dialog.dart';
 import 'package:nixietube/ui/widgets/more_menu_button.dart';
-import 'package:nixietube/ui/widgets/quality_pill.dart';
 import 'package:nixietube/ui/widgets/share_action.dart';
 import 'package:nixietube/ui/widgets/track_row.dart';
 
@@ -338,6 +337,14 @@ class _NowPlayingMobileState extends ConsumerState<NowPlayingMobile> {
   Widget _menuAnchor(BuildContext context, AppState state, Track track) =>
       MoreMenuButton(
         menuStyle: const M3EMenuStyle(maxWidth: 320),
+        triggerStyle: IconButton.styleFrom(
+          foregroundColor: Theme.of(context).colorScheme.onSurfaceVariant,
+          visualDensity: VisualDensity.compact,
+        ),
+        sheetTitle: track.title,
+        sheetSubtitle: track.artistNames(),
+        sheetArtworkUrl: track.displayArtwork,
+        sheetSquareCoverKey: track.videoId,
         menuChildren: _buildMenuItems(context, state, track),
       );
 
@@ -388,7 +395,8 @@ class _NowPlayingMobileState extends ConsumerState<NowPlayingMobile> {
           Row(
             children: [
               IconButton(
-                icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 28),
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 26),
                 tooltip: 'Close',
                 onPressed: Haptics.tapThen(state.closeNow),
               ),
@@ -418,7 +426,6 @@ class _NowPlayingMobileState extends ConsumerState<NowPlayingMobile> {
                   ],
                 ),
               ),
-              const QualityPill(),
               // Rebuilt on every download step, so reopening the menu after
               // a download finishes says where the track stands now.
               if (state.downloads case final downloads?)
@@ -436,12 +443,14 @@ class _NowPlayingMobileState extends ConsumerState<NowPlayingMobile> {
             child: LayoutBuilder(
               builder: (context, constraints) {
                 const sideInset = 8.0;
+                // Align every surface (cover, title/rating row, seek bar,
+                // bottom pill, and the outer icon glyphs) on one 8 dp optical
+                // rail, shrinking the cover only when height is tight.
                 final maxArtByWidth = constraints.maxWidth - (sideInset * 2);
-                final maxArtByHeight =
-                    (constraints.maxHeight - _deckBudget(context)).clamp(
-                      160.0,
-                      380.0,
-                    );
+                final maxArtByHeight = math.max(
+                  160.0,
+                  constraints.maxHeight - _deckBudget(context),
+                );
                 final artSize = math.min(maxArtByWidth, maxArtByHeight);
 
                 final artwork = Center(
@@ -461,7 +470,9 @@ class _NowPlayingMobileState extends ConsumerState<NowPlayingMobile> {
                   children: [
                     // Title and Like / Dislike Row
                     Padding(
-                      padding: const EdgeInsets.only(left: sideInset, right: 2),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: sideInset,
+                      ),
                       child: Row(
                         children: [
                           Expanded(
@@ -657,6 +668,7 @@ class _NowPlayingMobileState extends ConsumerState<NowPlayingMobile> {
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         IconButton(
+                          visualDensity: VisualDensity.compact,
                           icon: const Icon(Icons.shuffle_rounded),
                           tooltip: 'Shuffle',
                           color: shuffle
@@ -731,6 +743,7 @@ class _NowPlayingMobileState extends ConsumerState<NowPlayingMobile> {
                               : Haptics.tapThen(() => state.player.next()),
                         ),
                         IconButton(
+                          visualDensity: VisualDensity.compact,
                           icon: Icon(
                             repeatOne
                                 ? Icons.repeat_one_rounded

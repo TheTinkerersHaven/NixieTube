@@ -20,6 +20,7 @@ import 'package:nixietube/ui/widgets/detail_menu.dart';
 import 'package:nixietube/ui/widgets/loading_placeholders.dart';
 import 'package:nixietube/ui/widgets/palette_backdrop.dart';
 import 'package:nixietube/ui/widgets/rails.dart';
+import 'package:nixietube/ui/widgets/syncing_indicator.dart';
 import 'package:skeletonizer/skeletonizer.dart';
 
 /// Album detail page for one browse item, or for the current navigation
@@ -125,11 +126,17 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
             child: _DetailScrollFade(
               title: title,
               onBack: state.goBack,
-              trailing: DetailMenuButton(
-                item: target,
-                title: title,
-                tracks: tracksInSortOrder(stamped.tracks, _sort),
-                album: stamped,
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SyncingIndicator(syncing: albumValue.isRefreshing),
+                  DetailMenuButton(
+                    item: target,
+                    title: title,
+                    tracks: tracksInSortOrder(stamped.tracks, _sort),
+                    album: stamped,
+                  ),
+                ],
               ),
               body: body,
             ),

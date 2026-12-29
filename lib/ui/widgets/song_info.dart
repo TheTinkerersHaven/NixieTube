@@ -320,6 +320,7 @@ class _SongFacts extends ConsumerStatefulWidget {
 }
 
 class _SongFactsState extends ConsumerState<_SongFacts> {
+  _SongInfo? _cached;
   Future<_SongInfo>? _future;
 
   @override
@@ -337,23 +338,46 @@ class _SongFactsState extends ConsumerState<_SongFacts> {
       facts = ref.read(factsServiceProvider);
       state = ref.read(appStateProvider.notifier);
     } on Object catch (_) {
+      _cached = null;
       _future = null;
 
       return;
     }
     final views = playsLabel(widget.track.views);
+    final cachedPlayCount = views.isEmpty
+        ? state.ytmPlayCount(widget.track.videoId)
+        : null;
+    final syncPlays = views.isNotEmpty
+        ? views
+        : (cachedPlayCount != null && cachedPlayCount > 0
+              ? compactCount(cachedPlayCount)
+              : null);
+    final cachedFacts = facts.cachedTrackFacts(widget.track);
+    if (syncPlays != null && cachedFacts != null) {
+      _cached = (facts: cachedFacts, plays: syncPlays);
+      _future = null;
+
+      return;
+    }
+    _cached = null;
     // List rows carry "1.2M plays"-style strings; queue rows have nothing,
     // so the canonical count is fetched once and cached in [AppState].
-    final plays = views.isNotEmpty
-        ? Future<String>.value(views)
+    final plays = syncPlays != null
+        ? Future<String>.value(syncPlays)
         : state
               .fetchYtmPlayCount(widget.track.videoId)
               .then((n) => n > 0 ? compactCount(n) : '');
-    _future = _start(facts, plays);
+    final factsFuture = cachedFacts != null
+        ? Future<TrackFacts>.value(cachedFacts)
+        : facts.trackFacts(widget.track);
+    _future = _start(factsFuture, plays);
   }
 
-  Future<_SongInfo> _start(FactsService facts, Future<String> plays) async {
-    final resolved = await facts.trackFacts(widget.track);
+  Future<_SongInfo> _start(
+    Future<TrackFacts> facts,
+    Future<String> plays,
+  ) async {
+    final resolved = await facts;
 
     return (facts: resolved, plays: await plays);
   }
@@ -361,12 +385,15 @@ class _SongFactsState extends ConsumerState<_SongFacts> {
   @override
   Widget build(BuildContext context) {
     final future = _future;
-    if (future == null) return const SizedBox.shrink();
+    final cached = _cached;
+    if (future == null && cached == null) return const SizedBox.shrink();
 
     return FutureBuilder<_SongInfo>(
+      initialData: cached,
       future: future,
       builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting) {
+        if (snapshot.connectionState == ConnectionState.waiting &&
+            !snapshot.hasData) {
           // Centered M3E morphing shapes, no text; the rows below
           // appear in place once the lookups settle.
           return Padding(

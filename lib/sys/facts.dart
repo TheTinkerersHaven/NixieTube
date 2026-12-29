@@ -236,6 +236,31 @@ class FactsService {
   final Map<String, Future<TrackFacts>> _pendingTracks = {};
   final Map<String, Future<AlbumFacts>> _pendingAlbums = {};
 
+  /// Synchronously returns cached facts for [track] when already in memory
+  /// and within [ttl], or null on a miss.
+  TrackFacts? cachedTrackFacts(Track track) {
+    final artist = lastfmArtistName(track).trim();
+    final title = cleanInfoTitle(track.title);
+    if (artist.isEmpty || title.isEmpty) return null;
+    final key = 'track|${artist.toLowerCase()}|${title.toLowerCase()}';
+    final mem = _readMemory(key);
+
+    return mem == null ? null : TrackFacts.fromJson(mem);
+  }
+
+  /// Synchronously returns cached facts for [album] by [artist] when already
+  /// in memory and within [ttl], or null on a miss.
+  AlbumFacts? cachedAlbumFacts(String artist, String album) {
+    final cleanArtist = artist.trim();
+    final cleanAlbum = album.trim();
+    if (cleanArtist.isEmpty || cleanAlbum.isEmpty) return null;
+    final key =
+        'album|${cleanArtist.toLowerCase()}|${cleanAlbum.toLowerCase()}';
+    final mem = _readMemory(key);
+
+    return mem == null ? null : AlbumFacts.fromJson(mem);
+  }
+
   /// The facts about [track]: its genres, its release context and a
   /// paragraph about the artist.
   Future<TrackFacts> trackFacts(Track track) {

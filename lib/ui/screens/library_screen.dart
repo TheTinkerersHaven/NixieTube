@@ -16,6 +16,7 @@ import 'package:nixietube/ui/widgets/haptic_dialog.dart';
 import 'package:nixietube/ui/widgets/player_dock.dart' show playerBarHeight;
 import 'package:nixietube/ui/widgets/rails.dart';
 import 'package:nixietube/ui/widgets/screen_list.dart';
+import 'package:nixietube/ui/widgets/syncing_indicator.dart';
 import 'package:silky_scroll/silky_scroll.dart';
 
 /// Account library (playlists, artists, liked songs).
@@ -196,6 +197,15 @@ class LibraryScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final state = ref.read(appStateProvider.notifier);
     final account = ref.watch(accountStateProvider.select((s) => s.account));
+    final syncing = ref.watch(
+      libraryStateProvider.select(
+        (s) =>
+            s.libraryLoading &&
+            (s.playlists.isNotEmpty ||
+                s.artists.isNotEmpty ||
+                s.liked.isNotEmpty),
+      ),
+    );
 
     // The library is the index of the account's own lists. Opening one
     // pushes a page of its own — albums and playlists share that view — so
@@ -210,10 +220,19 @@ class LibraryScreen extends ConsumerWidget {
             children: [
               DetailHeader(
                 title: 'Library',
-                trailing: IconButton(
-                  icon: const Icon(Icons.settings_rounded),
-                  tooltip: 'Settings',
-                  onPressed: Haptics.tapThen(() => state.go(Screen.settings)),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SyncingIndicator(syncing: syncing, label: 'Syncing'),
+                    if (syncing) const SizedBox(width: 4),
+                    IconButton(
+                      icon: const Icon(Icons.settings_rounded),
+                      tooltip: 'Settings',
+                      onPressed: Haptics.tapThen(
+                        () => state.go(Screen.settings),
+                      ),
+                    ),
+                  ],
                 ),
               ),
               if (account == null)

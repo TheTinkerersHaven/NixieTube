@@ -224,6 +224,9 @@ class DetailMenuButton extends StatelessWidget {
       // The default flat trigger: the same component as the other headers'
       // ⋮, not a bespoke text-styled button. The entries are the page's.
       onOpen: Haptics.tap,
+      sheetTitle: title,
+      sheetSubtitle: item.subtitle,
+      sheetArtworkUrl: item.displayArtwork,
       menuChildren: [
         if (tracks.isNotEmpty)
           M3EMenuItemButton(

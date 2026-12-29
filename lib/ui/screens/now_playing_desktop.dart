@@ -353,19 +353,16 @@ class _HeaderIconButton extends StatelessWidget {
 }
 
 /// Where the queue comes from, stacked as an editorial lockup: the eyebrow
-/// names the relationship, the source carries the weight, and the stream's
-/// quality trails it as telemetry rather than sitting among the buttons.
-class _SourceLockup extends ConsumerWidget {
+/// names the relationship and the source carries the weight.
+class _SourceLockup extends StatelessWidget {
   const _SourceLockup({required this.source});
 
   final String source;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final quality = ref.watch(playerStateProvider.select((s) => s.quality));
-    final stream = quality == null || quality.isEmpty ? null : quality.label;
     final muted = scheme.onSurfaceVariant;
 
     return Column(
@@ -383,29 +380,14 @@ class _SourceLockup extends ConsumerWidget {
           ),
         ),
         const SizedBox(height: 2),
-        Text.rich(
-          TextSpan(
-            children: [
-              TextSpan(
-                text: source,
-                style: theme.textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.w700,
-                  height: 1.2,
-                ),
-              ),
-              if (stream != null)
-                TextSpan(
-                  text: '  ·  $stream',
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    color: muted.withValues(alpha: 0.9),
-                    letterSpacing: 0.2,
-                    height: 1.2,
-                  ),
-                ),
-            ],
-          ),
+        Text(
+          source,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.titleMedium?.copyWith(
+            fontWeight: FontWeight.w700,
+            height: 1.2,
+          ),
         ),
       ],
     );

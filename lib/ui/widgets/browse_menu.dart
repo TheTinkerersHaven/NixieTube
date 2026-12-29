@@ -15,6 +15,7 @@ import 'package:nixietube/sys/haptics.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/state/app_state_provider.dart';
 import 'package:nixietube/ui/theme.dart';
+import 'package:nixietube/ui/widgets/action_sheet.dart';
 import 'package:nixietube/ui/widgets/album_info.dart';
 import 'package:nixietube/ui/widgets/album_panel.dart' show reportEnqueue;
 import 'package:nixietube/ui/widgets/app_message.dart';
@@ -227,6 +228,19 @@ class _BrowseMenuTargetState extends State<BrowseMenuTarget>
         holdOpensMenu(context)
         ? (details) {
             Haptics.longPress();
+            if (useMobileActionSheet(context)) {
+              unawaited(
+                showActionSheet(
+                  context,
+                  menuItems: browseMenuItems(context, widget.item),
+                  title: widget.item.title,
+                  subtitle: widget.item.subtitle,
+                  artworkUrl: widget.item.displayArtwork,
+                ),
+              );
+
+              return;
+            }
             openTrackMenu(
               context,
               menuController,

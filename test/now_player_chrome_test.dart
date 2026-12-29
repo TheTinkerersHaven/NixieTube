@@ -31,7 +31,6 @@ import 'package:nixietube/ui/widgets/palette_backdrop.dart';
 import 'package:nixietube/ui/widgets/player_bar.dart';
 import 'package:nixietube/ui/widgets/player_bar_mobile.dart';
 import 'package:nixietube/ui/widgets/player_dock.dart';
-import 'package:nixietube/ui/widgets/quality_pill.dart';
 import 'package:nixietube/ui/widgets/song_info.dart';
 import 'package:nixietube/ui/widgets/volume_slider.dart';
 
@@ -393,7 +392,7 @@ void main() {
       );
     });
 
-    testWidgets('the stream quality trails the source, out of the buttons', (
+    testWidgets('the source lockup sits between close and the pane strip', (
       tester,
     ) async {
       await _pump(
@@ -404,11 +403,10 @@ void main() {
         codec: 'opus',
       );
 
-      // What the resolver picked is telemetry about the song, so it rides
-      // with the source lockup on the left rather than interrupting the run
-      // of action controls on the right. It names the stream the player got,
-      // not the ceiling the setting asked for.
-      final lockup = find.textContaining('Opus · 160 kbps');
+      // The source lockup stays clean without a stream-quality suffix.
+      expect(find.textContaining('Opus'), findsNothing);
+      expect(find.textContaining('kbps'), findsNothing);
+      final lockup = find.text('Your queue');
       expect(lockup, findsOneWidget);
       final lockupRect = tester.getRect(lockup);
       final close = tester.getRect(find.byTooltip('Close'));
@@ -424,14 +422,6 @@ void main() {
         greaterThanOrEqualTo(tester.getRect(find.text('PLAYING FROM')).bottom),
       );
 
-      // The right end is buttons only — the quality is not one of them.
-      expect(
-        find.descendant(
-          of: find.byType(NowPlayingDesktop),
-          matching: find.byType(QualityPill),
-        ),
-        findsNothing,
-      );
       // The lyrics tools and the overflow are all the end of the row holds,
       // one gap apart, each in its own container.
       final provider = tester.getRect(find.byTooltip('Lyrics providers'));

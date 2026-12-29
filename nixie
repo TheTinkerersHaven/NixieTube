@@ -24,8 +24,10 @@ Commands:
   build db                Regenerate Drift schema and database code
   build linux [args...]   Build Linux release bundle with APP_VERSION
   build android [args...] Regenerate release plugin registrant and build Android release APK
-  dev linux [args...]     Run on Linux desktop with APP_VERSION
-  dev android [args...]   Run on a connected Android device/emulator (interactive picker if 2+)
+  run linux [args...]     Run release on Linux with APP_VERSION
+  run android [args...]   Run release on a connected Android device/emulator (interactive picker if 2+)
+  dev linux [args...]     Run debug on Linux desktop with APP_VERSION
+  dev android [args...]   Run debug on a connected Android device/emulator (interactive picker if 2+)
   help                    Show this help
 EOF
 }
@@ -67,7 +69,7 @@ cmd_build_android() {
   # (pulling in integration_test); --config-only regenerates it for release
   # so compileReleaseJavaWithJavac does not fail after a test run.
   flutter build apk --release --config-only
-  flutter build apk --release --dart-define="APP_VERSION=$version" "$@"
+  flutter build apk --release --split-per-abi --dart-define="APP_VERSION=$version" "$@"
 }
 
 has_device_flag() {
@@ -126,6 +128,24 @@ pick_android_device() {
     fi
     echo "Invalid selection: $choice" >&2
   done
+}
+
+cmd_run_linux() {
+  local version
+  version="$(app_version)"
+  flutter run -d linux --release --dart-define="APP_VERSION=$version" "$@"
+}
+
+cmd_run_android() {
+  local version
+  version="$(app_version)"
+  if has_device_flag "$@"; then
+    flutter run --release --dart-define="APP_VERSION=$version" "$@"
+  else
+    local dev
+    dev="$(pick_android_device)"
+    flutter run -d "$dev" --release --dart-define="APP_VERSION=$version" "$@"
+  fi
 }
 
 cmd_dev_linux() {
@@ -192,6 +212,23 @@ cmd_build() {
   esac
 }
 
+cmd_run() {
+  case "${1:-}" in
+    linux)
+      shift
+      cmd_run_linux "$@"
+      ;;
+    android)
+      shift
+      cmd_run_android "$@"
+      ;;
+    *)
+      echo "Usage: ./nixie.sh run <linux|android> [args...]" >&2
+      exit 2
+      ;;
+  esac
+}
+
 cmd_dev() {
   case "${1:-}" in
     linux)
@@ -225,6 +262,10 @@ case "${1:-help}" in
   build)
     shift
     cmd_build "$@"
+    ;;
+  run)
+    shift
+    cmd_run "$@"
     ;;
   dev)
     shift

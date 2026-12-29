@@ -20,6 +20,7 @@ import 'package:nixietube/ui/widgets/cards.dart';
 import 'package:nixietube/ui/widgets/loading_placeholders.dart';
 import 'package:nixietube/ui/widgets/rails.dart';
 import 'package:nixietube/ui/widgets/screen_list.dart';
+import 'package:nixietube/ui/widgets/syncing_indicator.dart';
 import 'package:nixietube/ui/widgets/track_row.dart';
 import 'package:silky_scroll/silky_scroll.dart';
 import 'package:skeletonizer/skeletonizer.dart';
@@ -116,6 +117,7 @@ class HomeScreen extends ConsumerWidget {
     BuildContext context, {
     required String? account,
     required String? accountAvatar,
+    required bool syncing,
   }) {
     final scheme = Theme.of(context).colorScheme;
     // A phone gets a compact header: a smaller avatar, a title in
@@ -191,6 +193,10 @@ class HomeScreen extends ConsumerWidget {
                 ],
               ),
             ),
+            if (syncing) ...[
+              const SizedBox(width: 8),
+              const SyncingIndicator(syncing: true, label: 'Syncing'),
+            ],
           ],
         ),
       ],
@@ -596,7 +602,16 @@ class HomeScreen extends ConsumerWidget {
             screenPadding + playerBarClearance,
           ),
           children: [
-            _greeting(context, account: account, accountAvatar: accountAvatar),
+            _greeting(
+              context,
+              account: account,
+              accountAvatar: accountAvatar,
+              syncing:
+                  (home.loading || discoverLoading || quickPicksLoading) &&
+                  (home.shelves.isNotEmpty ||
+                      home.explore.isNotEmpty ||
+                      activity.isNotEmpty),
+            ),
             SizedBox(height: sectionGap),
             _moods(context, state),
             // Personal block next, no matter what: the quick-picks
