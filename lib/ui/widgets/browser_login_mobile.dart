@@ -17,8 +17,10 @@ import 'package:flutter/services.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/sys/browser_cookies.dart';
+import 'package:nixietube/sys/haptics.dart';
 import 'package:nixietube/sys/platform_features.dart'
     show currentPlatform, ownsWebViewCookieJar;
+import 'package:nixietube/ui/widgets/haptic_dialog.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 /// The page the user signs in on.
@@ -107,11 +109,11 @@ Future<String?> showMobileBrowserLoginDialog(
   Future<String?> Function()? readCookies,
   Widget? page,
   Duration timeout = const Duration(minutes: 5),
-}) {
+}) async {
   final reader =
       readCookies ?? (() => readSystemCookies(Uri.parse(loginPageUrl)));
 
-  return showDialog<String>(
+  return showHapticDialog<String>(
     context: context,
     // The dialog is a full-screen page: it owns its own SafeArea so the
     // WebView can draw behind the bars without the route insetting it twice.
@@ -247,7 +249,7 @@ class _MobileBrowserLoginDialogState extends State<_MobileBrowserLoginDialog> {
                   ],
                   const SizedBox(height: 12),
                   M3EFilledButton.icon(
-                    onPressed: _checking ? null : _check,
+                    onPressed: _checking ? null : Haptics.tapThen(_check),
                     icon: const Icon(Icons.login_rounded),
                     label: Text(
                       _checking

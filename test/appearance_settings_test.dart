@@ -3,6 +3,7 @@
 
 import 'dart:io';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/artwork/artwork_store.dart';
@@ -14,8 +15,9 @@ import 'package:nixietube/sys/mpris.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/screens/settings_screen.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
+import 'package:nixietube/ui/state/service_providers.dart';
 import 'package:nixietube/ui/theme.dart';
-import 'package:provider/provider.dart';
 
 import 'fakes.dart';
 
@@ -65,12 +67,12 @@ Future<({AppState state, String configPath})> _pumpSettings(
     MaterialApp(
       theme: buildTheme(),
       home: Scaffold(
-        body: MultiProvider(
-          providers: [
-            ChangeNotifierProvider.value(value: state),
-            ChangeNotifierProvider.value(value: mpris),
-            ChangeNotifierProvider.value(value: discord),
-            ChangeNotifierProvider.value(value: lastfm),
+        body: ProviderScope(
+          overrides: [
+            appStateProvider.overrideWith(() => state),
+            mprisServiceProvider.overrideWithValue(mpris),
+            discordServiceProvider.overrideWithValue(discord),
+            lastfmServiceProvider.overrideWithValue(lastfm),
           ],
           child: const SettingsScreen(),
         ),

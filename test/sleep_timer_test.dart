@@ -18,7 +18,6 @@ import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/screens/now_playing_screen.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/player_bar.dart';
-import 'package:provider/provider.dart';
 
 import 'fakes.dart';
 
@@ -47,14 +46,12 @@ Future<AppState> _boot(WidgetTester tester) async {
   addTearDown(state.dispose);
   state.testAccount = 'Tester';
   await tester.pumpWidget(
-    MaterialApp(
-      theme: buildTheme(),
-      home: Scaffold(
-        body: ChangeNotifierProvider.value(
-          value: state,
-          // The window draws the page and the one player bar over it: the
-          // thumbs belong to the bar.
-          child: const Stack(
+    playerScope(
+      state,
+      MaterialApp(
+        theme: buildTheme(),
+        home: const Scaffold(
+          body: Stack(
             children: [
               Positioned.fill(child: NowPlayingScreen()),
               Positioned(left: 0, right: 0, bottom: 0, child: PlayerBar()),

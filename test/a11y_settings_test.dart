@@ -4,6 +4,7 @@
 
 import 'dart:io';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
@@ -13,17 +14,20 @@ import 'package:nixietube/core/innertube/stream_resolver.dart';
 import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/core/player/player_controller.dart';
 import 'package:nixietube/sys/discord.dart';
+import 'package:nixietube/sys/haptics.dart';
 import 'package:nixietube/sys/lastfm.dart';
 import 'package:nixietube/sys/mpris.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/screens/now_playing_screen.dart';
 import 'package:nixietube/ui/screens/settings_screen.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
+
+import 'package:nixietube/ui/state/service_providers.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/palette_backdrop.dart';
 import 'package:nixietube/ui/widgets/player_bar.dart';
 import 'package:nixietube/ui/widgets/song_info.dart';
-import 'package:provider/provider.dart';
 
 import 'fakes.dart';
 
@@ -64,12 +68,12 @@ Future<({AppState state, String configPath})> _pumpWith(
     MaterialApp(
       theme: buildTheme(),
       home: Scaffold(
-        body: MultiProvider(
-          providers: [
-            ChangeNotifierProvider.value(value: state),
-            ChangeNotifierProvider.value(value: mpris),
-            ChangeNotifierProvider.value(value: discord),
-            ChangeNotifierProvider.value(value: lastfm),
+        body: ProviderScope(
+          overrides: [
+            appStateProvider.overrideWith(() => state),
+            mprisServiceProvider.overrideWithValue(mpris),
+            discordServiceProvider.overrideWithValue(discord),
+            lastfmServiceProvider.overrideWithValue(lastfm),
           ],
           child: child,
         ),
@@ -279,16 +283,17 @@ void main() {
     );
     addTearDown(state.dispose);
     await tester.pumpWidget(
-      MaterialApp(
-        theme: buildTheme(),
-        home: Scaffold(
-          body: Builder(
-            builder: (ctx) {
-              return ChangeNotifierProvider.value(
-                value: state,
-                // The window's page and its one player bar, which owns the
-                // pane buttons.
-                child: const Stack(
+      ProviderScope(
+        overrides: [
+          appStateProvider.overrideWith(() => state),
+          playerControllerProvider.overrideWithValue(player),
+        ],
+        child: MaterialApp(
+          theme: buildTheme(),
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) {
+                return const Stack(
                   children: [
                     Positioned.fill(child: NowPlayingScreen()),
                     Positioned(
@@ -298,9 +303,9 @@ void main() {
                       child: PlayerBar(),
                     ),
                   ],
-                ),
-              );
-            },
+                );
+              },
+            ),
           ),
         ),
       ),
@@ -361,5 +366,32 @@ void main() {
     );
     state.player.dispose();
     await tester.pump();
+  });
+
+  testWidgets('haptics toggle defaults on, persists, and gates the engine', (
+    tester,
+  ) async {
+    addTearDown(() => Haptics.enabled = true);
+    final (:state, :configPath) = await _pumpSettings(tester);
+    await tester.scrollUntilVisible(
+      find.text('Haptics'),
+      _scrollStepPx,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    expect(state.config.haptics, isTrue);
+    expect(Haptics.enabled, isTrue);
+
+    await tester.tap(_switchOf('Haptics'));
+    await tester.pumpAndSettle();
+    expect(state.config.haptics, isFalse);
+    expect(Haptics.enabled, isFalse);
+    expect(SysConfig(configPath: configPath).haptics, isFalse);
+
+    await tester.tap(_switchOf('Haptics'));
+    await tester.pumpAndSettle();
+    expect(state.config.haptics, isTrue);
+    expect(Haptics.enabled, isTrue);
+    expect(SysConfig(configPath: configPath).haptics, isTrue);
   });
 }

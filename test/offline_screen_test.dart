@@ -4,6 +4,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/artwork/artwork_store.dart';
@@ -15,7 +16,9 @@ import 'package:nixietube/core/player/player_controller.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/screens/offline_screen.dart';
-import 'package:provider/provider.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
+import 'package:nixietube/ui/state/player_providers.dart'
+    show playerControllerProvider;
 
 import 'fakes.dart';
 
@@ -79,8 +82,11 @@ Future<AppState> _boot(
   addTearDown(state.dispose);
 
   await tester.pumpWidget(
-    ChangeNotifierProvider<AppState>.value(
-      value: state,
+    ProviderScope(
+      overrides: [
+        appStateProvider.overrideWith(() => state),
+        playerControllerProvider.overrideWithValue(state.player),
+      ],
       child: MaterialApp(
         home: Scaffold(body: OfflineBrowser(tab: tab)),
       ),

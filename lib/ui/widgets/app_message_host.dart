@@ -6,14 +6,15 @@
 // belongs to the navigation bar and the transport. Either way it leaves the
 // same way it arrived: the spring pulls it back down.
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:motor/motor.dart';
+import 'package:nixietube/sys/haptics.dart';
 import 'package:nixietube/ui/a11y.dart';
 import 'package:nixietube/ui/state/app_messages.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/player_dock.dart';
-import 'package:provider/provider.dart';
 
 /// The width a message bar stops growing at on a wide window.
 const double _maxBarWidth = 640;
@@ -24,16 +25,18 @@ const _arrival = M3EMotion.custom(stiffness: 430, damping: 0.74);
 
 /// The message bar, mounted in the shell's window stack just before the
 /// player bar so the bar paints over its first few pixels.
-class AppMessageHost extends StatelessWidget {
-  /// Creates the host; it reads [AppMessages] from above.
+class AppMessageHost extends ConsumerWidget {
+  /// Creates the host; it reads the message state from above.
   const AppMessageHost({super.key});
 
   @override
-  Widget build(BuildContext context) {
-    final message = context.select<AppMessages, AppMessage?>((m) => m.message);
-    final visible = context.select<AppMessages, bool>((m) => m.visible);
+  Widget build(BuildContext context, WidgetRef ref) {
+    final state = ref.watch(appMessagesProvider);
+    final message = state.message;
+    final visible = state.visible;
     if (message == null) return const SizedBox.shrink();
-    final reduced = reducedMotionOf(context);
+    final controller = ref.read(appMessagesProvider.notifier);
+    final reduced = reducedMotionOf(ref);
     final compact = isCompactLayout(context);
     final safeBottom = MediaQuery.viewPaddingOf(context).bottom;
     // Where the bar rests, and how far it travels to get there: on a phone
@@ -75,8 +78,8 @@ class AppMessageHost extends StatelessWidget {
                       translation: Offset(0, 1 - t),
                       child: _MessageBar(
                         message: message,
-                        onDismiss: context.read<AppMessages>().dismiss,
-                        onAction: context.read<AppMessages>().runAction,
+                        onDismiss: controller.dismiss,
+                        onAction: controller.runAction,
                       ),
                     ),
                   ),
@@ -131,7 +134,7 @@ class _MessageBar extends StatelessWidget {
             ),
             if (action != null)
               TextButton(
-                onPressed: onAction,
+                onPressed: Haptics.tapThen(onAction),
                 style: TextButton.styleFrom(
                   foregroundColor: scheme.inversePrimary,
                   minimumSize: const Size(0, 40),
@@ -140,7 +143,7 @@ class _MessageBar extends StatelessWidget {
                 child: Text(action),
               ),
             IconButton(
-              onPressed: onDismiss,
+              onPressed: Haptics.tapThen(onDismiss),
               tooltip: 'Dismiss',
               iconSize: 20,
               color: scheme.onInverseSurface,

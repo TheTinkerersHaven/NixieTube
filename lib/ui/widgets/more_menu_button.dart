@@ -1,0 +1,104 @@
+// The app's one overflow trigger.
+//
+// Every page and header ⋮ goes through [MoreMenuButton]: the same
+// [M3EMenuAnchor], the same transparent icon button and the same tooltip,
+// so the control cannot drift back into a filled chip or a text-styled
+// button. A track row already anchors its menu to the row and opens it at
+// the button's position (right-click and hold included), so it uses
+// [moreMenuIcon], the same trigger without its own anchor.
+
+import 'package:m3e_core/m3e_core.dart';
+import 'package:material_ui/material_ui.dart';
+
+/// The app's standard ⋮: a transparent icon button with the neutral
+/// [Icons.more_vert_rounded] and a 'More actions' tooltip.
+///
+/// Hosts that anchor the menu themselves (a track row, whose menu is opened
+/// at the button's position) use this directly; [MoreMenuButton] builds the
+/// same button.
+Widget moreMenuIcon({
+  Key? key,
+  required Color color,
+  ButtonStyle? style,
+  VoidCallback? onPressed,
+  String tooltip = 'More actions',
+}) {
+  return IconButton(
+    key: key,
+    icon: const Icon(Icons.more_vert_rounded),
+    tooltip: tooltip,
+    style: style ?? ButtonStyle(foregroundColor: WidgetStatePropertyAll(color)),
+    onPressed: onPressed,
+  );
+}
+
+/// The overflow menu at a page or header's top right.
+///
+/// One component for every ⋮ that owns its menu: the anchor, the trigger
+/// and the open haptic live here, so the control reads the same on the
+/// album/playlist pages, the phone's Now Playing and the desktop's. Pass
+/// [triggerStyle] to wear the header's glass circle (the desktop Now
+/// Playing) instead of the flat default; the menu entries are the host's.
+class MoreMenuButton extends StatefulWidget {
+  /// Creates a menu whose trigger is the app's ⋮.
+  const MoreMenuButton({
+    super.key,
+    required this.menuChildren,
+    this.tooltip = 'More actions',
+    this.menuStyle,
+    this.onOpen,
+    this.onClose,
+    this.triggerStyle,
+  });
+
+  /// The entries the menu shows; the host builds them, so a menu can
+  /// reflect the current download or like state when it is opened.
+  final List<Widget> menuChildren;
+
+  /// The tooltip on the trigger.
+  final String tooltip;
+
+  /// The menu's own style, such as its maximum width.
+  final M3EMenuStyle? menuStyle;
+
+  /// Called when the menu opens, for the open haptic.
+  final VoidCallback? onOpen;
+
+  /// Called when the menu closes.
+  final VoidCallback? onClose;
+
+  /// Overrides the trigger's button style; the default is a flat icon
+  /// button in [ColorScheme.onSurfaceVariant].
+  final ButtonStyle? triggerStyle;
+
+  @override
+  State<MoreMenuButton> createState() => _MoreMenuButtonState();
+}
+
+class _MoreMenuButtonState extends State<MoreMenuButton> {
+  final M3EMenuController _controller = M3EMenuController();
+
+  @override
+  Widget build(BuildContext context) {
+    return M3EMenuAnchor(
+      controller: _controller,
+      style: widget.menuStyle,
+      menuChildren: widget.menuChildren,
+      onOpen: widget.onOpen,
+      onClose: widget.onClose,
+      builder: (context, controller, _) => moreMenuIcon(
+        color: Theme.of(context).colorScheme.onSurfaceVariant,
+        style: widget.triggerStyle,
+        tooltip: widget.tooltip,
+        onPressed: () =>
+            controller.isOpen ? controller.close() : controller.open(),
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+}

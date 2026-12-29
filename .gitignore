@@ -52,3 +52,5 @@ app.*.map.json
 
 # AAR Libraries
 android/app/libs/*.aar
+
+references/

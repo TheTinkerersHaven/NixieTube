@@ -1,20 +1,23 @@
 // Desktop album and playlist panel: 320px fixed left art and metadata column,
 // and right sortable track list.
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/models/models.dart';
-import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/sys/haptics.dart';
 import 'package:nixietube/ui/format.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
+import 'package:nixietube/ui/state/player_providers.dart'
+    show playerStateProvider;
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/album_panel.dart';
 import 'package:nixietube/ui/widgets/loading_placeholders.dart';
 import 'package:nixietube/ui/widgets/track_row.dart';
-import 'package:provider/provider.dart';
 import 'package:skeletonizer/skeletonizer.dart';
 
 /// Desktop 2-column layout for albums and playlists.
-class AlbumPlaylistViewDesktop extends StatelessWidget {
+class AlbumPlaylistViewDesktop extends ConsumerWidget {
   /// Takes the header's parts and the already-sorted list, and keeps nothing
   /// of its own: the sort it is given is the sort it draws.
   const AlbumPlaylistViewDesktop({
@@ -102,12 +105,14 @@ class AlbumPlaylistViewDesktop extends StatelessWidget {
   final bool showViews;
 
   @override
-  Widget build(BuildContext context) {
-    final state = context.read<AppState>();
-    final playingId = context.select<AppState, String?>(
-      (s) => s.playerState.current?.videoId,
+  Widget build(BuildContext context, WidgetRef ref) {
+    final state = ref.read(appStateProvider.notifier);
+    final playingId = ref.watch(
+      playerStateProvider.select((s) => s.current?.videoId),
     );
-    final account = context.select<AppState, String?>((s) => s.account);
+    final account = ref.watch(
+      accountStateProvider.select((s) => s.account),
+    );
     final totalSec = tracks.fold(0, (n, t) => n + t.durationSec);
 
     return Row(
@@ -191,10 +196,12 @@ class AlbumPlaylistViewDesktop extends StatelessWidget {
                           M3EFilledButton.icon(
                             onPressed: sortedTracks.isEmpty
                                 ? null
-                                : () => state.playSongs(
-                                    sortedTracks,
-                                    0,
-                                    sourceName: title,
+                                : Haptics.tapThen(
+                                    () => state.playSongs(
+                                      sortedTracks,
+                                      0,
+                                      sourceName: title,
+                                    ),
                                   ),
                             icon: const Icon(
                               Icons.play_arrow_rounded,
@@ -208,9 +215,11 @@ class AlbumPlaylistViewDesktop extends StatelessWidget {
                             tooltip: 'Shuffle',
                             onPressed: sortedTracks.isEmpty
                                 ? null
-                                : () => state.playShuffled(
-                                    sortedTracks,
-                                    sourceName: title,
+                                : Haptics.tapThen(
+                                    () => state.playShuffled(
+                                      sortedTracks,
+                                      sourceName: title,
+                                    ),
                                   ),
                           ),
                         ],
@@ -242,10 +251,10 @@ class AlbumPlaylistViewDesktop extends StatelessWidget {
                         type: M3EButtonGroupType.connected,
                         semanticLabel: 'Sort order',
                         selectedIndex: sort,
-                        onSelectedIndexChanged: (i) {
+                        onSelectedIndexChanged: Haptics.selectIndexThen((i) {
                           if (i == null) return;
                           onSortChanged(i);
-                        },
+                        }),
                         actions: const [
                           M3EToggleButtonGroupAction(
                             label: Text(

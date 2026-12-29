@@ -6,16 +6,18 @@
 // while the finger is still down. The page underneath keeps its state,
 // so returning to it shows what the user left.
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/motion.dart';
-import 'package:nixietube/ui/screens/detail_screen.dart';
+import 'package:nixietube/ui/screens/album_detail_screen.dart';
+import 'package:nixietube/ui/screens/artist_playlist_detail_screen.dart';
 import 'package:nixietube/ui/screens/home_screen.dart';
 import 'package:nixietube/ui/screens/library_screen.dart';
 import 'package:nixietube/ui/screens/offline_screen.dart';
 import 'package:nixietube/ui/screens/search_screen.dart';
 import 'package:nixietube/ui/screens/settings_screen.dart';
-import 'package:provider/provider.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
 
 /// The [Page] for one navigation entry.
 ///
@@ -54,7 +56,7 @@ class NavScreenPage extends Page<void> implements MotionRouteSettings {
 /// has to refuse the pop: without it a back gesture would throw away the
 /// page the user is still looking past, and the overlay would outlive its
 /// screen.
-class NavScreenView extends StatelessWidget {
+class NavScreenView extends ConsumerWidget {
   /// Creates the view of a single navigation entry.
   const NavScreenView({super.key, required this.entry});
 
@@ -62,16 +64,18 @@ class NavScreenView extends StatelessWidget {
   final NavEntry entry;
 
   @override
-  Widget build(BuildContext context) {
-    final covered = context.select<AppState, bool>(
-      (state) => _overlayCovers(state, entry),
+  Widget build(BuildContext context, WidgetRef ref) {
+    final covered = ref.watch(
+      nowPlayingUiStateProvider.select((s) => s.nowOpen || s.lyricsFull),
     );
     // A page that is not on top is still built (that is what makes going
     // back instant) but must not keep animating behind the page above
     // it: shimmering skeletons and scroll physics would burn frames on
     // something nobody can see.
     final onTop = ModalRoute.of(context)?.isCurrent ?? true;
-    final offline = context.select<AppState, bool>((state) => state.offline);
+    final offline = ref.watch(
+      appShellStateProvider.select((s) => s.offline),
+    );
 
     return PopScope(
       canPop: !covered,
@@ -92,12 +96,6 @@ class NavScreenView extends StatelessWidget {
       ),
     );
   }
-}
-
-bool _overlayCovers(AppState state, NavEntry entry) {
-  if (state.nowOpen || state.lyricsFull) return true;
-
-  return false;
 }
 
 Widget _screenFor(NavEntry entry, {required bool offline}) {
@@ -128,6 +126,9 @@ Widget _screenFor(NavEntry entry, {required bool offline}) {
     case Screen.detail:
       final item = entry.detail;
       if (item == null) return const SizedBox.shrink();
-      return DetailScreen(item: item);
+      if (item.browseId.startsWith('MPRE')) {
+        return AlbumDetailScreen(item: item);
+      }
+      return ArtistPlaylistDetailScreen(item: item);
   }
 }

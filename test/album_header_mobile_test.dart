@@ -4,6 +4,7 @@
 
 import 'dart:io';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/artwork/artwork_store.dart';
@@ -12,12 +13,14 @@ import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/core/player/player_controller.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
+import 'package:nixietube/ui/state/player_providers.dart'
+    show playerControllerProvider;
 import 'package:nixietube/ui/widgets/album_panel.dart';
 import 'package:nixietube/ui/widgets/album_panel_mobile.dart';
 import 'package:nixietube/ui/widgets/artwork_image.dart';
 import 'package:nixietube/ui/widgets/detail_header.dart';
 import 'package:nixietube/ui/widgets/track_row.dart';
-import 'package:provider/provider.dart';
 
 import 'fakes.dart';
 
@@ -107,11 +110,14 @@ void main() {
     state.testAccount = 'Tester';
 
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: ChangeNotifierProvider.value(
-            value: state,
-            child: const AlbumPlaylistView(
+      ProviderScope(
+        overrides: [
+          appStateProvider.overrideWith(() => state),
+          playerControllerProvider.overrideWithValue(state.player),
+        ],
+        child: const MaterialApp(
+          home: Scaffold(
+            body: AlbumPlaylistView(
               title: 'Test Album',
               subtitle: '',
               description: '',
@@ -180,11 +186,14 @@ void main() {
     state.testAccount = 'Tester';
 
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: ChangeNotifierProvider.value(
-            value: state,
-            child: TrackRow(
+      ProviderScope(
+        overrides: [
+          appStateProvider.overrideWith(() => state),
+          playerControllerProvider.overrideWithValue(state.player),
+        ],
+        child: MaterialApp(
+          home: Scaffold(
+            body: TrackRow(
               track: _albumTrack,
               onPlay: () {},
               rateable: true,
@@ -222,11 +231,14 @@ void main() {
     final state = await _boot();
 
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: ChangeNotifierProvider.value(
-            value: state,
-            child: const AlbumPlaylistView(
+      ProviderScope(
+        overrides: [
+          appStateProvider.overrideWith(() => state),
+          playerControllerProvider.overrideWithValue(state.player),
+        ],
+        child: const MaterialApp(
+          home: Scaffold(
+            body: AlbumPlaylistView(
               title: 'My Playlist',
               subtitle: '',
               description: '',

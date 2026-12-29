@@ -2,14 +2,15 @@
 // entity is shown as a prominent card above the categories on the All
 // tab, and tapping it plays (song) — while a category filter hides it.
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/screens/search_screen.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
 import 'package:nixietube/ui/widgets/artwork_image.dart';
-import 'package:provider/provider.dart';
 
 import 'fakes.dart';
 
@@ -54,11 +55,11 @@ class _CardTube extends FakeTube {
 
 Future<void> _pumpSearch(WidgetTester tester, AppState state) {
   return tester.pumpWidget(
-    MaterialApp(
-      home: Scaffold(
-        body: ChangeNotifierProvider.value(
-          value: state,
-          child: const SearchScreen(),
+    ProviderScope(
+      overrides: [appStateProvider.overrideWith(() => state)],
+      child: const MaterialApp(
+        home: Scaffold(
+          body: SearchScreen(),
         ),
       ),
     ),

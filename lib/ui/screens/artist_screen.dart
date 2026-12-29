@@ -1,12 +1,18 @@
 // Artist detail page: collapsing banner, action row, top songs, rails
-// and bio. Rendered by DetailScreen once a UC* browse id is opened.
+// and bio. Rendered by ArtistPlaylistDetailScreen when a UC* browse id is
+// opened.
 
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/sys/haptics.dart';
 import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
+import 'package:nixietube/ui/state/player_providers.dart'
+    show playerStateProvider;
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/about_card.dart';
 import 'package:nixietube/ui/widgets/artist_action_group.dart';
@@ -16,7 +22,6 @@ import 'package:nixietube/ui/widgets/loading_placeholders.dart';
 import 'package:nixietube/ui/widgets/palette_backdrop.dart';
 import 'package:nixietube/ui/widgets/rails.dart';
 import 'package:nixietube/ui/widgets/track_row.dart';
-import 'package:provider/provider.dart';
 import 'package:silky_scroll/silky_scroll.dart';
 import 'package:skeletonizer/skeletonizer.dart';
 
@@ -32,7 +37,7 @@ const double _aboutColumnWidth = 440.0;
 /// Artist detail view: banner, actions, top songs, rails and bio.
 /// Phones keep the collapsing banner hero and get the compact content
 /// panel below it; wider windows keep the full layout.
-class ArtistScreen extends StatelessWidget {
+class ArtistScreen extends ConsumerWidget {
   /// Creates the page for the artist detail the user opened.
   const ArtistScreen({required this.artist, super.key});
 
@@ -40,12 +45,12 @@ class ArtistScreen extends StatelessWidget {
   final ArtistDetail artist;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final compact = isCompactLayout(context);
     final horizontalGutter = _horizontalGutter(compact);
-    final state = context.read<AppState>();
-    final playingId = context.select<AppState, String?>(
-      (s) => s.playerState.current?.videoId,
+    final state = ref.read(appStateProvider.notifier);
+    final playingId = ref.watch(
+      playerStateProvider.select((s) => s.current?.videoId),
     );
     final songsPlaylistId = artist.songsPlaylistId;
     final seeAll = songsPlaylistId == null
@@ -202,7 +207,7 @@ class ArtistScreen extends StatelessWidget {
       artUrl: banner,
       paletteFor: state.paletteFor,
       ensurePalette: (url) => state.ensurePalette(url, fromSource: true),
-      tick: state.paletteTick,
+      tick: ref.watch(paletteTickProvider),
       child: page,
     );
   }
@@ -338,7 +343,7 @@ const _backIconInset = 12.0;
 /// Diameter of the back button's avatar, which the collapsed title sits past.
 const _backButtonDiameter = 48.0;
 
-class _ArtistFlexibleSpace extends StatelessWidget {
+class _ArtistFlexibleSpace extends ConsumerWidget {
   const _ArtistFlexibleSpace({required this.artist, required this.bannerUrl});
 
   static double _lerp(double a, double b, double t) => a + (b - a) * t;
@@ -347,10 +352,10 @@ class _ArtistFlexibleSpace extends StatelessWidget {
   final String? bannerUrl;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
     final backdrop = theme.scaffoldBackgroundColor;
-    final state = context.read<AppState>();
+    final state = ref.read(appStateProvider.notifier);
     final settings = context
         .dependOnInheritedWidgetOfExactType<FlexibleSpaceBarSettings>();
     final maxExtent = settings?.maxExtent ?? 0.0;
@@ -529,7 +534,7 @@ class _ArtistFlexibleSpace extends StatelessWidget {
             child: IconButton(
               icon: Icon(Icons.arrow_back_rounded, color: iconColor),
               tooltip: 'Back',
-              onPressed: state.goBack,
+              onPressed: Haptics.tapThen(state.goBack),
             ),
           ),
         ),
@@ -540,18 +545,20 @@ class _ArtistFlexibleSpace extends StatelessWidget {
 
 /// Bottom-anchored hero identity row pairing the artist's title and subscriber
 /// count with their channel subscription pill.
-class _HeroIdentityRow extends StatelessWidget {
+class _HeroIdentityRow extends ConsumerWidget {
   const _HeroIdentityRow({required this.artist, required this.compact});
 
   final ArtistDetail artist;
   final bool compact;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
     // Whether the wide hero's group has a Subscribe segment to carry the
     // subscriber count (signed out, it only has Shuffle and Radio).
-    final signedIn = context.select<AppState, bool>((s) => s.account != null);
+    final signedIn = ref.watch(
+      accountStateProvider.select((s) => s.account != null),
+    );
     // Phones keep the name alone under the banner, centred, and carry the
     // actions in the panel below it; wider layouts keep the name on the
     // gutter keyline and close the row with the action group.
@@ -630,17 +637,17 @@ const double _groupBesideNameMinWidth = 760.0;
 
 /// Detail banner: memoizes one PNG render per URL so list scrolls
 /// back and forth don't re-decode it.
-class _BannerImage extends StatefulWidget {
+class _BannerImage extends ConsumerStatefulWidget {
   const _BannerImage({required this.url, this.alignment = Alignment.center});
 
   final String url;
   final Alignment alignment;
 
   @override
-  State<_BannerImage> createState() => _BannerImageState();
+  ConsumerState<_BannerImage> createState() => _BannerImageState();
 }
 
-class _BannerImageState extends State<_BannerImage> {
+class _BannerImageState extends ConsumerState<_BannerImage> {
   Future<Uint8List>? _future;
 
   @override
@@ -648,7 +655,7 @@ class _BannerImageState extends State<_BannerImage> {
     super.didChangeDependencies();
     // Finished bytes are memoized in the store, so remounts after a
     // scroll unmount resolve (near-)instantly instead of re-decoding.
-    _future ??= context.read<AppState>().art.bannerPng(widget.url);
+    _future ??= ref.read(appStateProvider.notifier).art.bannerPng(widget.url);
   }
 
   @override

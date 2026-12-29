@@ -6,17 +6,20 @@
 
 import 'dart:async';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/sys/haptics.dart';
 import 'package:nixietube/ui/a11y.dart';
 import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
+import 'package:nixietube/ui/state/player_providers.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/artwork_image.dart';
 import 'package:nixietube/ui/widgets/palette_backdrop.dart';
 import 'package:nixietube/ui/widgets/player_bar_mobile.dart';
 import 'package:nixietube/ui/widgets/player_dock.dart';
 import 'package:nixietube/ui/widgets/sleep_timer.dart';
-import 'package:provider/provider.dart';
 
 /// Bottom player bar; tap the compact surface to expand Now Playing.
 ///
@@ -26,7 +29,7 @@ import 'package:provider/provider.dart';
 ///
 /// Narrow windows delegate to [PlayerBarMobile], which sits above the
 /// mobile navigation bar.
-class PlayerBar extends StatefulWidget {
+class PlayerBar extends ConsumerWidget {
   /// Creates the bar; [tappable] opens Now Playing when the bar is
   /// pressed, and [alwaysCompact] forces the phone's narrow layout.
   const PlayerBar({
@@ -44,26 +47,22 @@ class PlayerBar extends StatefulWidget {
   final bool alwaysCompact;
 
   @override
-  State<PlayerBar> createState() => _PlayerBarState();
-}
-
-class _PlayerBarState extends State<PlayerBar> {
-  @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     if (isCompactLayout(context)) {
-      return PlayerBarMobile(tappable: widget.tappable);
+      return PlayerBarMobile(tappable: tappable);
     }
 
-    final track = context.select<AppState, Track?>(
-      (s) => s.playerState.current,
+    final player = ref.watch(playerStateProvider);
+    final track = player.current;
+    final loading = player.loading;
+    final open = ref.watch(
+      nowPlayingUiStateProvider.select((s) => s.nowOpen),
     );
-    final loading = context.select<AppState, bool>(
-      (s) => s.playerState.loading,
+    final lyricsFull = ref.watch(
+      nowPlayingUiStateProvider.select((s) => s.lyricsFull),
     );
-    final open = context.select<AppState, bool>((s) => s.nowOpen);
-    final lyricsFull = context.select<AppState, bool>((s) => s.lyricsFull);
-    final expanded = open && !widget.alwaysCompact;
-    final state = context.read<AppState>();
+    final expanded = open && !alwaysCompact;
+    final state = ref.read(appStateProvider.notifier);
     final scheme = Theme.of(context).colorScheme;
 
     void handleExpandOrCollapse() {
@@ -110,7 +109,9 @@ class _PlayerBarState extends State<PlayerBar> {
             // The whole bar is the affordance: anywhere that is not a control
             // opens the player (or closes it while browsing is over). Ink stays
             // transparent — the surface is a dock, not a button.
-            onTap: widget.tappable && !expanded ? handleExpandOrCollapse : null,
+            onTap: tappable && !expanded
+                ? Haptics.tapThen(handleExpandOrCollapse)
+                : null,
             splashColor: Colors.transparent,
             highlightColor: Colors.transparent,
             hoverColor: Colors.transparent,
@@ -188,9 +189,11 @@ class _PlayerBarState extends State<PlayerBar> {
                                             ),
                                             track: track,
                                             subtitle: subtitle,
-                                            onTap: !widget.tappable || expanded
+                                            onTap: !tappable || expanded
                                                 ? null
-                                                : handleExpandOrCollapse,
+                                                : Haptics.tapThen(
+                                                    handleExpandOrCollapse,
+                                                  ),
                                           ),
                                   ),
                                 ),
@@ -233,7 +236,9 @@ class _PlayerBarState extends State<PlayerBar> {
                                             fixedSize: const Size(38, 38),
                                             minimumSize: const Size(38, 38),
                                           ),
-                                          onPressed: handleExpandOrCollapse,
+                                          onPressed: Haptics.tapThen(
+                                            handleExpandOrCollapse,
+                                          ),
                                         ),
                                       ],
                                     ],
@@ -379,7 +384,7 @@ class _CompactIdentity extends StatelessWidget {
 /// Expanded left zone: track & session utilities (sleep timer, playlist add)
 /// that complement the top header without duplicating its pane strip or the
 /// contextual fullscreen lyrics button.
-class _FullscreenCluster extends StatelessWidget {
+class _FullscreenCluster extends ConsumerWidget {
   const _FullscreenCluster({
     super.key,
     required this.state,
@@ -390,17 +395,19 @@ class _FullscreenCluster extends StatelessWidget {
   final Track? track;
 
   @override
-  Widget build(BuildContext context) {
-    final signedIn = context.select<AppState, bool>((s) => s.account != null);
-    final libraryAvailable = context.select<AppState, bool>(
-      (s) => s.libraryAvailable,
+  Widget build(BuildContext context, WidgetRef ref) {
+    final signedIn = ref.watch(
+      accountStateProvider.select((s) => s.account != null),
+    );
+    final libraryAvailable = ref.watch(
+      accountStateProvider.select((s) => s.libraryAvailable),
     );
     final currentTrack = track;
 
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        SleepTimerButton(state: state),
+        const SleepTimerButton(),
         if (signedIn && libraryAvailable && currentTrack != null) ...[
           const SizedBox(width: 6),
           IconButton(
@@ -425,27 +432,25 @@ class _FullscreenCluster extends StatelessWidget {
 /// twenty-five times over the open. High contrast skips it: separation must
 /// not depend on artwork luminance, the same rule the page's own
 /// [CoverAccent] follows.
-class _BarAccent extends StatelessWidget {
+class _BarAccent extends ConsumerWidget {
   const _BarAccent({required this.active, required this.child});
 
   final bool active;
   final Widget child;
 
   @override
-  Widget build(BuildContext context) {
-    final palette = context.select<AppState, List<Color>>(
-      (s) => s.coverPalette,
+  Widget build(BuildContext context, WidgetRef ref) {
+    final palette = ref.watch(
+      nowPlayingUiStateProvider.select((s) => s.coverPalette),
     );
     final theme = Theme.of(context);
     final base = theme.colorScheme;
-    final accent = active && !highContrastOf(context)
-        ? coverAccent(palette)
-        : null;
+    final accent = active && !highContrastOf(ref) ? coverAccent(palette) : null;
     final target = accent == null ? base : coverAccentScheme(base, accent);
 
     return SchemeFade(
       scheme: target,
-      duration: motionDuration(context, AppState.nowPlayingTransition),
+      duration: motionDuration(ref, AppState.nowPlayingTransition),
       child: child,
     );
   }

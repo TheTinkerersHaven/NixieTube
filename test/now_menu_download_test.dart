@@ -20,7 +20,7 @@ import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/screens/now_playing_desktop.dart';
 import 'package:nixietube/ui/screens/now_playing_mobile.dart';
 import 'package:nixietube/ui/theme.dart';
-import 'package:provider/provider.dart';
+import 'package:nixietube/ui/widgets/more_menu_button.dart';
 
 import 'fakes.dart';
 
@@ -89,11 +89,11 @@ void main() {
     addTearDown(state.dispose);
 
     await tester.pumpWidget(
-      MaterialApp(
-        theme: buildTheme(),
-        home: MultiProvider(
-          providers: [ChangeNotifierProvider.value(value: state)],
-          child: Scaffold(body: body),
+      playerScope(
+        state,
+        MaterialApp(
+          theme: buildTheme(),
+          home: Scaffold(body: body),
         ),
       ),
     );
@@ -122,6 +122,9 @@ void main() {
     );
     await openMenu(tester);
 
+    // The phone's ⋮ is the same shared component as the album/playlist
+    // page's, not a bespoke menu button.
+    expect(find.byType(MoreMenuButton), findsOneWidget);
     expect(find.text('Download'), findsOneWidget);
     expect(find.text('Remove download'), findsNothing);
   });

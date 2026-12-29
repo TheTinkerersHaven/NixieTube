@@ -15,7 +15,6 @@ import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/screens/now_playing_screen.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/player_bar_mobile.dart';
-import 'package:provider/provider.dart';
 
 import 'fakes.dart';
 
@@ -49,12 +48,12 @@ Future<({AppState state, PlayerController player})> _pumpFullscreenLyrics(
   ]);
   state.expandLyrics();
   await tester.pumpWidget(
-    MaterialApp(
-      theme: buildTheme(),
-      home: Scaffold(
-        body: ChangeNotifierProvider.value(
-          value: state,
-          child: const NowPlayingScreen(),
+    playerScope(
+      state,
+      MaterialApp(
+        theme: buildTheme(),
+        home: const Scaffold(
+          body: NowPlayingScreen(),
         ),
       ),
     ),

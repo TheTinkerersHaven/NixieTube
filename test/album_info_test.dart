@@ -4,20 +4,20 @@
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:dio/dio.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/models/models.dart';
-import 'package:nixietube/sys/cache_store.dart';
+import 'package:nixietube/database/local_cache.dart';
 import 'package:nixietube/sys/deezer.dart';
 import 'package:nixietube/sys/facts.dart';
 import 'package:nixietube/sys/musicbrainz.dart';
 import 'package:nixietube/sys/theaudiodb.dart';
 import 'package:nixietube/sys/wikipedia.dart';
+import 'package:nixietube/ui/state/service_providers.dart';
 import 'package:nixietube/ui/widgets/album_info.dart';
-import 'package:provider/provider.dart';
 
 import 'mock_dio.dart';
 
@@ -28,10 +28,10 @@ const _settlePumps = 4;
 const _settleStepMs = 20;
 
 /// A facts service whose four sources all answer through one scripted Dio,
-/// with its cache in a fresh temp dir.
+/// backed by an isolated in-memory SQLite cache.
 FactsService _facts(Future<(int, Object)> Function(RequestOptions) onRequest) {
-  final dir = Directory.systemTemp.createTempSync('nixie_album_info');
-  addTearDown(() => dir.deleteSync(recursive: true));
+  final cache = LocalCache.inMemory();
+  addTearDown(cache.close);
   final dio = mockDio(onRequest);
 
   return FactsService(
@@ -39,7 +39,7 @@ FactsService _facts(Future<(int, Object)> Function(RequestOptions) onRequest) {
     wikipedia: WikipediaService(dio: dio),
     audioDb: TheAudioDbService(dio: dio),
     deezer: DeezerService(dio: dio),
-    cache: CacheStore(dir: dir.path),
+    localCache: cache,
   );
 }
 
@@ -56,9 +56,13 @@ Future<void> _settle(WidgetTester tester) async {
 
 Widget _host(Widget view, {FactsService? facts}) {
   final app = MaterialApp(home: Scaffold(body: view));
-  if (facts == null) return app;
 
-  return Provider<FactsService>.value(value: facts, child: app);
+  return ProviderScope(
+    overrides: [
+      if (facts != null) factsServiceProvider.overrideWithValue(facts),
+    ],
+    child: app,
+  );
 }
 
 void main() {

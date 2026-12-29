@@ -5,7 +5,7 @@
 //   config.properties — app settings only (plain text, next to the
 //   other app data):
 //     discord.appId, discord.enabled, discord.statusText,
-//     mpris.enabled, reportPlayback, lyrics.source,
+//     mpris.enabled, reportPlayback, share.template, lyrics.source,
 //     a11y.highContrast, a11y.reducedMotion, a11y.underlineLinks,
 //     theme.source, theme.seedColor, theme.primary, theme.secondary,
 //     theme.tertiary, theme.surface, theme.systemPrimary.
@@ -75,6 +75,11 @@ const trackGapSteps = <int>[
   5000,
   8000,
 ];
+
+/// The share message until the user writes their own: the title and
+/// credited artists over the link. An album or playlist renders the same
+/// template without artists, leaving just its title over the link.
+const defaultShareTemplate = '<title> — <artists>\n<link>';
 
 /// Lyrics providers asked in this order until one answers, highest first:
 /// the word-synced sources, then LRCLIB, with YouTube Music's untimed text
@@ -378,6 +383,11 @@ class SysConfig {
   /// Whether plays report watchtime beacons to YouTube history.
   bool get reportPlayback => getBool('reportPlayback');
 
+  /// The message a Share hands the system panel, as a template with
+  /// `<keywords>` (see `share_action.dart` for the list). Stored empty
+  /// shares just the link; absent means [defaultShareTemplate].
+  String get shareTemplate => get('share.template', defaultShareTemplate);
+
   /// Whether played and upcoming tracks are kept on disk. On by default:
   /// a queue that outlasts a dead connection is the point of the cache.
   bool get audioCacheEnabled => getBool('audio.cache', true);
@@ -413,6 +423,10 @@ class SysConfig {
   /// Whether an artist page draws the artist's wordmark where the name
   /// would be. Off keeps the name everywhere, and no logo is looked up.
   bool get showArtistLogos => getBool('ui.artistLogos', true);
+
+  /// Whether controls give haptic feedback where the host has a vibrator.
+  /// Off silences the app's own events and every m3e drag tracker.
+  bool get haptics => getBool('ui.haptics', true);
 
   /// Whether the next track is handed over inside the player, with no gap
   /// between tracks at all. Off inserts [trackGapMs] of silence.
@@ -504,6 +518,8 @@ class SysConfig {
   /// Stores a new user token in the secret store.
   set listenbrainzToken(String v) => set('listenbrainz.token', v);
 
+  set shareTemplate(String v) => set('share.template', v);
+
   set audioCacheMb(int v) => set('audio.cacheMb', '$v');
 
   set audioDownloadAhead(int v) =>
@@ -515,6 +531,9 @@ class SysConfig {
 
   /// Switches artist wordmarks on or off.
   set showArtistLogos(bool v) => setBool('ui.artistLogos', v);
+
+  /// Switches haptic feedback on or off.
+  set haptics(bool v) => setBool('ui.haptics', v);
 
   set seamlessPlayback(bool v) => setBool('playback.seamless', v);
 

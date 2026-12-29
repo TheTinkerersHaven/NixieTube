@@ -9,6 +9,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/gestures.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
@@ -22,7 +23,10 @@ import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/screens/now_playing_desktop.dart';
 import 'package:nixietube/ui/screens/now_playing_screen.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
+import 'package:nixietube/ui/state/player_providers.dart';
 import 'package:nixietube/ui/theme.dart';
+import 'package:nixietube/ui/widgets/more_menu_button.dart';
 import 'package:nixietube/ui/widgets/palette_backdrop.dart';
 import 'package:nixietube/ui/widgets/player_bar.dart';
 import 'package:nixietube/ui/widgets/player_bar_mobile.dart';
@@ -30,7 +34,6 @@ import 'package:nixietube/ui/widgets/player_dock.dart';
 import 'package:nixietube/ui/widgets/quality_pill.dart';
 import 'package:nixietube/ui/widgets/song_info.dart';
 import 'package:nixietube/ui/widgets/volume_slider.dart';
-import 'package:provider/provider.dart';
 
 import 'fakes.dart';
 
@@ -201,10 +204,16 @@ Future<_Env> _pump(
   if (signedIn) state.testAccount = 'Tester';
   if (reducedMotion) state.config.reducedMotion = true;
   await tester.pumpWidget(
-    MaterialApp(
-      theme: buildTheme(),
-      home: Scaffold(
-        body: ChangeNotifierProvider.value(value: state, child: child),
+    ProviderScope(
+      overrides: [
+        appStateProvider.overrideWith(() => state),
+        playerControllerProvider.overrideWithValue(player),
+      ],
+      child: MaterialApp(
+        theme: buildTheme(),
+        home: Scaffold(
+          body: child,
+        ),
       ),
     ),
   );
@@ -219,6 +228,14 @@ Future<_Env> _pump(
   } else {
     await tester.pump(const Duration(milliseconds: 100));
   }
+  // Unmount before the invariant check so the root scope (and the facts
+  // service behind the song-info card) is disposed and its timers dropped.
+  addTearDown(() async {
+    // Let the song-info facts future's timeout fire before unmounting, so
+    // the test's fake clock has no pending timer left behind.
+    await tester.pump(const Duration(seconds: 13));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   return _Env(state, player);
 }
@@ -316,6 +333,9 @@ void main() {
         'fullscreen': fullscreen,
         'menu': tester.getRect(find.byTooltip('More actions')),
       };
+      // The desktop ⋮ is the same shared component as the phone's and the
+      // album/playlist pages'.
+      expect(find.byType(MoreMenuButton), findsOneWidget);
       for (final entry in controls.entries) {
         expect(
           entry.value.height,

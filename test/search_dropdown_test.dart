@@ -4,6 +4,7 @@
 // the page clears it.
 
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
@@ -11,8 +12,8 @@ import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/sys/platform_features.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/screens/search_screen.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
 import 'package:nixietube/ui/theme.dart';
-import 'package:provider/provider.dart';
 
 import 'fakes.dart';
 
@@ -55,12 +56,12 @@ Future<AppState> _boot(WidgetTester tester, _SearchTube tube) async {
   addTearDown(tester.view.resetPhysicalSize);
   final state = await _bootState(tube);
   await tester.pumpWidget(
-    MaterialApp(
-      theme: buildTheme(),
-      home: Scaffold(
-        body: ChangeNotifierProvider.value(
-          value: state,
-          child: const SearchScreen(),
+    ProviderScope(
+      overrides: [appStateProvider.overrideWith(() => state)],
+      child: MaterialApp(
+        theme: buildTheme(),
+        home: const Scaffold(
+          body: SearchScreen(),
         ),
       ),
     ),

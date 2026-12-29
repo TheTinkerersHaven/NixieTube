@@ -1,35 +1,26 @@
-import 'dart:async' show unawaited;
-import 'dart:io' show exit;
+import 'dart:async' show Stream, unawaited;
+import 'dart:io' show Platform, exit;
 import 'dart:ui' show PlatformDispatcher;
 
 import 'package:dynamic_color/dynamic_color.dart';
 import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:just_audio_media_kit/just_audio_media_kit.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:nixietube/core/artwork/artwork_store.dart';
-import 'package:nixietube/core/innertube/inner_tube.dart';
-import 'package:nixietube/core/innertube/stream_resolver.dart';
 import 'package:nixietube/core/player/audio_backend.dart';
-import 'package:nixietube/core/player/audio_cache.dart';
-import 'package:nixietube/core/player/downloads.dart';
-import 'package:nixietube/core/player/just_audio_player_engine.dart';
-import 'package:nixietube/core/player/player_controller.dart';
-import 'package:nixietube/core/player/stream_proxy.dart';
+import 'package:nixietube/database/json_migration.dart';
+import 'package:nixietube/database/local_cache.dart';
 import 'package:nixietube/sys/app_icon.dart';
 import 'package:nixietube/sys/artist_logo.dart';
-import 'package:nixietube/sys/cache_store.dart';
 import 'package:nixietube/sys/discord.dart';
-import 'package:nixietube/sys/discord_sdk_mobile.dart';
 import 'package:nixietube/sys/facts.dart';
 import 'package:nixietube/sys/lastfm.dart';
 import 'package:nixietube/sys/listenbrainz.dart';
 import 'package:nixietube/sys/log.dart';
 import 'package:nixietube/sys/media_session.dart';
 import 'package:nixietube/sys/mpris.dart';
-import 'package:nixietube/sys/musicbrainz.dart';
-import 'package:nixietube/sys/paths.dart'
-    show downloadsDirPath, initPlatformPaths;
+import 'package:nixietube/sys/paths.dart' show cacheDirPath, initPlatformPaths;
 import 'package:nixietube/sys/platform_features.dart';
 import 'package:nixietube/sys/sleep_inhibit.dart';
 import 'package:nixietube/sys/sys_config.dart';
@@ -37,16 +28,18 @@ import 'package:nixietube/sys/system_accent.dart';
 import 'package:nixietube/sys/theaudiodb.dart';
 import 'package:nixietube/sys/tray_service.dart';
 import 'package:nixietube/sys/version.dart';
-import 'package:nixietube/sys/wikipedia.dart';
+import 'package:nixietube/sys/youtube_link.dart';
 import 'package:nixietube/ui/app.dart';
 import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/deep_link_listener.dart';
+import 'package:nixietube/ui/state/app_messages.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
+import 'package:nixietube/ui/state/service_providers.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/js_solver_host.dart';
 import 'package:nixietube/ui/widgets/player_dock.dart';
 import 'package:nixietube/ui/widgets/track_menu_scope.dart';
-import 'package:provider/provider.dart';
 import 'package:skeletonizer/skeletonizer.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 /// Image cache ceilings, in megabytes: a desktop keeps more covers around
 /// than a phone needs.
@@ -162,82 +155,47 @@ void main(List<String> args) async {
   // be told from a log that was closed properly.
   const lifecycle = TaggedLog('app');
   lifecycle.i('$appVersionLabel starting on ${platform.name}');
+  // Open the local metadata database and migrate any legacy JSON caches into
+  // it before services read from it.
   final config = SysConfig();
-  final tube = InnerTube();
-  final streamResolver = StreamResolver(
-    auth: tube.auth,
-    authProvider: () => tube.auth,
-    quality: () => config.audioQuality,
+  final localCache = await LocalCache.open();
+  final migrator = JsonCacheMigrator(
+    cache: localCache,
+    configDirPath: config.directory,
+    cacheDirPath: cacheDirPath(),
+    config: config,
   );
-  // The first play otherwise pays for the YouTube homepage read that
-  // yields the visitor id; fetching it while the app starts hides that
-  // round trip from the user. Fire-and-forget: a failure is retried by
-  // the normal resolve path.
-  streamResolver.warmUp();
-  // Played tracks and the next few queue rows are kept on disk, so a
-  // connection that dies mid-queue only costs the track already playing.
-  // The cache resolves its own raw URL (unproxied, fresh visitor) instead
-  // of reusing the playback one, whose byte budget the play is spending.
-  // A manifest is not a track: caching one would serve its playlist text as
-  // audio/mp4 for that video id forever after, so only progressive URLs are
-  // handed to the cache and to the proxy's re-resolve.
-  Future<String?> freshRawUrl(String videoId) async {
-    final stream = await streamResolver.resolve(
-      videoId,
-      proxy: false,
-      force: true,
-      // The proxy splices ranges of one file; an HLS rendition cannot
-      // answer those, so its re-resolve stays progressive.
-      preferHls: false,
-    );
-    if (stream == null || stream.codec == 'hls') return null;
-
-    return stream.url;
+  if (migrator.hasPendingLegacyData()) {
+    await migrator.migrate();
   }
-
-  final audioCache = AudioCache(
-    resolveUrl: freshRawUrl,
-    // Downloads go segment by segment over HLS when a manifest answers:
-    // each segment is its own request, so the edge's per-URL budget that
-    // progressive chunking spends re-resolves against never comes up.
-    // The proxy's re-resolve above stays progressive — it splices ranges
-    // of one file, which a manifest cannot answer.
-    resolveHlsUrl: (videoId) async =>
-        (await streamResolver.resolveHls(videoId))?.url,
-    isEnabled: () => config.audioCacheEnabled,
-    maxBytes: () => config.audioCacheMb * 1024 * 1024,
-    // Explicit downloads live outside the cache: a cache cleaner or the
-    // size trim must not take a song the user asked to keep.
-    downloadsDirPath: downloadsDirPath(),
+  // Services live in Riverpod providers: one container builds each once
+  // and owns their lifetime, so startup wiring cannot drift from the
+  // provider graph.
+  final container = ProviderContainer(
+    retry: (_, _) => null,
+    overrides: [
+      appConfigurationProvider.overrideWithValue(config),
+      localCacheProvider.overrideWithValue(localCache),
+      appMessagesProvider.overrideWith(AppMessages.new),
+    ],
   );
-  StreamProxy.instance.cache = audioCache;
-  // When the media edge's per-URL budget runs out mid-stream, the
-  // loopback proxy asks for a fresh raw URL for the same video.
-  StreamProxy.instance.resolveFresh = freshRawUrl;
-  final player = PlayerController(
-    engine: JustAudioPlayerEngine(),
-    tube: tube,
-    resolveStream: streamResolver.resolve,
-    refreshStream: streamResolver.refreshVisitor,
-    resetStream: streamResolver.reset,
-    resolveHlsStream: streamResolver.resolveHls,
-    resolveFailure: () => streamResolver.lastFailure,
-    createEngine: JustAudioPlayerEngine.new,
-    downloadTrack: audioCache.download,
-    downloadAhead: () => config.audioDownloadAhead,
-    cachedUrlFor: (videoId) async => audioCache.isCached(videoId)
-        ? await StreamProxy.instance.cachedUrl(videoId)
-        : null,
-    isCached: audioCache.isCached,
-    seamlessPlayback: () => config.seamlessPlayback,
-    trackGapMs: () => config.trackGapMs,
-    attenuationDb: () => config.audioAttenuationDb.toDouble(),
-    normalizeLoudness: () => config.loudnessNormalization,
-    volumeCeilingPercent: () => engineVolumeCeiling(platform),
-  );
+  final resolver = container.read(streamResolverProvider);
+  final cache = container.read(audioCacheProvider);
+  bindStreamProxy(cache: cache, resolver: resolver);
+  resolver.warmUp();
+  final player = container.read(playerControllerProvider);
+  final state = container.read(appStateProvider.notifier);
+  final tube = container.read(innerTubeProvider);
+  await Future.wait([state.loadLocalCaches(), tube.loadSquareCovers()]);
+  final mpris = container.read(mprisServiceProvider);
+  final discord = container.read(discordServiceProvider);
+  final lastfm = container.read(lastfmServiceProvider);
+  // Read the ListenBrainz provider so its player subscription starts; it
+  // owns the service and disposes it with the container.
+  container.read(listenBrainzServiceProvider);
   // A progressive stream the edge cuts mid-track is held open by the proxy
   // while the player reopens the same song over its HLS manifest.
-  StreamProxy.instance.onStreamStalled = player.recoverStalledStream;
+  // [bindStreamProxy] above wires the proxy hooks during startup.
   // Phones suspend a backgrounded app, so playback has to be attached to
   // an OS media session (a foreground service on Android, the audio
   // background mode on iOS) to survive the screen locking. The same
@@ -262,16 +220,6 @@ void main(List<String> args) async {
       return null;
     });
   }
-  final state = AppState(
-    tube: tube,
-    player: player,
-    art: ArtworkStore(),
-    config: config,
-    openUrl: (url) =>
-        launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication),
-    downloads: Downloads(audioCache),
-    streamResolver: streamResolver,
-  );
   // The notification's like button needs the app's rating path (the
   // optimistic update, the liked list and the backend call), which only
   // exists once the state does.
@@ -287,34 +235,12 @@ void main(List<String> args) async {
   // flushes the session first, from either MPRIS or the tray menu.
   // Sleep inhibition must drop before exit, or the lock outlives us.
   //
-  // Discord presence rides the local IPC socket on desktop and the
-  // official Social SDK AAR on Android (presence via the installed
-  // Discord app's RPC service, no OAuth) — both behind the shared
-  // DiscordPresenceBase surface.
-  final DiscordPresenceBase discord = supportsDiscordSocialSdk(platform)
-      ? DiscordSdkPresence(
-          appId: config.discordAppIdOrDefault,
-          enabled: config.discordEnabled,
-          statusText: discordStatusTextFromKey(config.discordStatusText),
-          pauseHideAfter: Duration(minutes: config.discordPauseHideMinutes),
-        )
-      : DiscordPresence(
-          appId: config.discordAppId,
-          enabled: config.discordEnabled,
-          statusText: discordStatusTextFromKey(config.discordStatusText),
-          pauseHideAfter: Duration(minutes: config.discordPauseHideMinutes),
-          supported: supportsDiscordRpc(platform),
-        );
-  unawaited(player.states.forEach(discord.update));
-  unawaited(discord.start());
-
+  // The providers own the Discord client and the scrobblers: they listen
+  // to the player and are disposed with the container.
   final sleepInhibit = SleepInhibitService(controller: player);
   Future<void> quitApp() async {
     lifecycle.i('quitting');
     await sleepInhibit.dispose();
-    await StreamProxy.instance.close();
-    audioCache.close();
-    streamResolver.close();
     // Covers resolved in the last couple of seconds are still waiting on
     // their debounce: close() only schedules the write, and exit() would
     // drop it.
@@ -333,19 +259,27 @@ void main(List<String> args) async {
     // in a microtask; exit() would drop them. Credential writes are queued
     // on the secret store the same way, and a keyring that is slow to
     // answer used to lose the cookies written just before quitting.
-    state.flushCaches();
+    await state.flushCaches().timeout(
+      const Duration(seconds: 2),
+      onTimeout: () {},
+    );
     await config.flushCredentials().timeout(
+      const Duration(seconds: 2),
+      onTimeout: () {},
+    );
+    container.dispose();
+    await localCache.close().timeout(
       const Duration(seconds: 2),
       onTimeout: () {},
     );
     exit(0);
   }
 
-  final mpris = MprisService(controller: player, artworkStore: state.art)
-    ..onQuit = () => unawaited(quitApp());
+  mpris.onQuit = () => unawaited(quitApp());
   if (config.mprisEnabled && supportsMpris(platform)) {
     unawaited(mpris.start());
   }
+  unawaited(discord.start());
   // The tray is a desktop thing, and so is everything the service builds
   // — its own update checker included. A phone has no tray to show, no
   // window to hide on close and no binary to replace, so nothing of it is
@@ -358,31 +292,6 @@ void main(List<String> args) async {
     );
     unawaited(tray.start().catchError((_) {}));
   }
-
-  final lastfm = LastFmService(config: config);
-  unawaited(player.states.forEach(lastfm.update));
-  final listenbrainz = ListenBrainzService(config: config);
-  unawaited(player.states.forEach(listenbrainz.update));
-  final musicbrainz = MusicBrainzService();
-  final wikipedia = WikipediaService();
-  final audioDb = TheAudioDbService();
-  // The info panels' facts: MusicBrainz, Wikipedia, TheAudioDB and Deezer
-  // behind one cache that keeps an answer for a fortnight. It shares the
-  // MusicBrainz client, so its rate gate covers the whole app.
-  final facts = FactsService(
-    musicbrainz: musicbrainz,
-    wikipedia: wikipedia,
-    audioDb: audioDb,
-    cache: CacheStore(dir: config.directory),
-  );
-  // Where an artist's wordmark comes from: Wikidata's press-kit logo first,
-  // then TheAudioDB's, with what it finds kept for two months.
-  final artistLogos = ArtistLogoService(
-    musicbrainz: musicbrainz,
-    wikipedia: wikipedia,
-    audioDb: audioDb,
-    cache: CacheStore(dir: config.directory),
-  );
 
   // The credentials live in the platform secret store: load them in
   // the background (the legacy plain-text file is migrated into the
@@ -418,16 +327,26 @@ void main(List<String> args) async {
   if (state.canInstallUpdates) {
     unawaited(state.checkForUpdates());
   }
+  final linkHandler = YouTubeLinkHandler(
+    onVideo: state.playVideoId,
+    onPlaylist: state.openPlaylistById,
+  );
+  // Deep links are an Android feature; elsewhere the listener stays idle.
+  final Stream<String> links = Platform.isAndroid
+      ? const EventChannel('nixietube/links')
+            .receiveBroadcastStream()
+            .map((event) => event as String)
+      : const Stream<String>.empty();
   runApp(
-    NixieTubeApp(
-      state: state,
-      mpris: mpris,
-      discord: discord,
-      lastfm: lastfm,
-      listenbrainz: listenbrainz,
-      facts: facts,
-      audioDb: audioDb,
-      artistLogos: artistLogos,
+    UncontrolledProviderScope(
+      container: container,
+      child: DeepLinkListener(
+        links: links,
+        handler: linkHandler,
+        // The root scope above already provides every provider; a nested
+        // scope here would duplicate it and shadow it.
+        child: const NixieTubeApp(provideScope: false),
+      ),
     ),
   );
 }
@@ -448,66 +367,86 @@ class NixieTubeApp extends StatelessWidget {
   /// below it.
   const NixieTubeApp({
     super.key,
-    required this.state,
-    required this.mpris,
-    required this.discord,
-    required this.lastfm,
+    this.mpris,
+    this.discord,
+    this.lastfm,
     this.listenbrainz,
     this.facts,
     this.audioDb,
     this.artistLogos,
     this.systemAccent,
+    this.provideScope = true,
   });
 
-  /// The app's own state: account, navigation, library and the player.
-  final AppState state;
-
   /// The MPRIS service that publishes the player to the desktop's media
-  /// controls.
-  final MprisService mpris;
+  /// controls; standalone builds override it with this instance.
+  final MprisService? mpris;
 
-  /// The Discord Rich Presence client, whichever transport the platform uses.
-  final DiscordPresenceBase discord;
+  /// The Discord Rich Presence client, whichever transport the platform uses;
+  /// standalone builds override it with this instance.
+  final DiscordPresenceBase? discord;
 
-  /// The Last.fm scrobbler, which also publishes what is playing.
-  final LastFmService lastfm;
+  /// The Last.fm scrobbler, which also publishes what is playing; standalone
+  /// builds override it with this instance.
+  final LastFmService? lastfm;
 
-  /// The ListenBrainz scrobbler; null leaves it out of the tree, as a test
-  /// would.
+  /// The ListenBrainz scrobbler; standalone builds override it with this
+  /// instance, and null leaves it out of the tree.
   final ListenBrainzService? listenbrainz;
 
-  /// The keyless metadata lookup behind the info panels; null leaves it out
-  /// of the tree, as a test would.
+  /// The keyless metadata lookup behind the info panels; standalone builds
+  /// override it with this instance.
   final FactsService? facts;
 
   /// TheAudioDB lookups: the biography the info panels fall back on and the
-  /// wordmark an artist page draws; null leaves them out of the tree.
+  /// wordmark an artist page draws; standalone builds override it.
   final TheAudioDbService? audioDb;
 
-  /// The artist wordmark resolver an artist page asks for addresses; null
-  /// leaves it out of the tree, as a test would.
+  /// The artist wordmark resolver an artist page asks for addresses; standalone
+  /// builds override it with this instance.
   final ArtistLogoService? artistLogos;
 
   /// Reads the desktop accent (GTK stylesheet, then the XDG portal).
   /// Injectable so a test can hand the theme a colour without either.
   final Future<Color?> Function()? systemAccent;
 
+  /// Whether this builds its own provider scope.
+  ///
+  /// Production passes false: the root scope built by `bootstrap` already
+  /// provides every provider the shell reads, and a nested scope would
+  /// shadow it with a second copy. Standalone use (a test or an embedding
+  /// that builds [NixieTubeApp] under its own scope) keeps the default
+  /// true, so the app root still works without a caller-provided scope.
+  final bool provideScope;
+
   @override
   Widget build(BuildContext context) {
-    return MultiProvider(
-      providers: [
-        ChangeNotifierProvider.value(value: state),
-        ChangeNotifierProvider.value(value: mpris),
-        ChangeNotifierProvider.value(value: discord),
-        ChangeNotifierProvider.value(value: lastfm),
+    // Everything the shell reads crosses the tree as a Riverpod provider,
+    // so there is no `provider` package and no per-widget `context.read`
+    // of a ChangeNotifier. With [provideScope] false the root scope built
+    // by `bootstrap` is the single authority; a nested scope would shadow
+    // it with a second copy of the app-level overrides. Standalone use
+    // (a test builds [NixieTubeApp] under its own [ProviderScope]) keeps
+    // the default true and the app root's own scope.
+    if (!provideScope) return _ThemedApp(systemAccent: systemAccent);
+
+    return ProviderScope(
+      overrides: [
+        appMessagesProvider.overrideWith(AppMessages.new),
+        if (mpris case final service?)
+          mprisServiceProvider.overrideWithValue(service),
+        if (discord case final service?)
+          discordServiceProvider.overrideWithValue(service),
+        if (lastfm case final service?)
+          lastfmServiceProvider.overrideWithValue(service),
         if (listenbrainz case final service?)
-          ChangeNotifierProvider.value(value: service),
+          listenBrainzServiceProvider.overrideWithValue(service),
         if (facts case final service?)
-          Provider<FactsService>.value(value: service),
+          factsServiceProvider.overrideWithValue(service),
         if (audioDb case final service?)
-          Provider<TheAudioDbService>.value(value: service),
+          audioDbServiceProvider.overrideWithValue(service),
         if (artistLogos case final service?)
-          Provider<ArtistLogoService>.value(value: service),
+          artistLogoServiceProvider.overrideWithValue(service),
       ],
       child: _ThemedApp(systemAccent: systemAccent),
     );
@@ -591,8 +530,8 @@ class _ThemedAppState extends State<_ThemedApp> {
 /// Publishes the effective [scheme] for non-widget consumers (tray
 /// icon) and returns it for [MaterialApp]. Only the tray listens, so
 /// publishing mid-build schedules no widget rebuilds.
-ColorScheme? _publishScheme(BuildContext context, ColorScheme? scheme) {
-  final displayScheme = context.read<AppState>().displayScheme;
+ColorScheme? _publishScheme(AppState state, ColorScheme? scheme) {
+  final displayScheme = state.displayScheme;
   if (displayScheme.value != scheme) displayScheme.value = scheme;
 
   return scheme;
@@ -602,7 +541,7 @@ ColorScheme? _publishScheme(BuildContext context, ColorScheme? scheme) {
 /// plus every theme setting, so the root rebuilds when any of
 /// them flips (theme + skeleton effect) and on nothing else —
 /// the frequent progress ticks never rebuild the tree.
-class _ThemedMaterialApp extends StatefulWidget {
+class _ThemedMaterialApp extends ConsumerStatefulWidget {
   const _ThemedMaterialApp({this.darkDynamic});
 
   /// System dark scheme from [DynamicColorBuilder], or null
@@ -610,10 +549,10 @@ class _ThemedMaterialApp extends StatefulWidget {
   final ColorScheme? darkDynamic;
 
   @override
-  State<_ThemedMaterialApp> createState() => _ThemedMaterialAppState();
+  ConsumerState<_ThemedMaterialApp> createState() => _ThemedMaterialAppState();
 }
 
-class _ThemedMaterialAppState extends State<_ThemedMaterialApp> {
+class _ThemedMaterialAppState extends ConsumerState<_ThemedMaterialApp> {
   /// One menu coordinator for the whole app: opening a track menu closes
   /// whichever one is already open, so a right-click elsewhere swaps the
   /// menu in the same gesture.
@@ -622,32 +561,32 @@ class _ThemedMaterialAppState extends State<_ThemedMaterialApp> {
   @override
   Widget build(BuildContext context) {
     final darkDynamic = widget.darkDynamic;
-    final highContrast = context.select<AppState, bool>(
-      (s) => s.config.highContrast,
+    final highContrast = ref.watch(
+      configStateProvider.select((c) => c.highContrast),
     );
-    final reducedMotion = context.select<AppState, bool>(
-      (s) => s.config.reducedMotion,
+    final reducedMotion = ref.watch(
+      configStateProvider.select((c) => c.reducedMotion),
     );
-    final themeSource = context.select<AppState, String>(
-      (s) => s.config.themeSource,
+    final themeSource = ref.watch(
+      configStateProvider.select((c) => c.themeSource),
     );
-    final themeSeed = context.select<AppState, int>(
-      (s) => s.config.themeSeedColor,
+    final themeSeed = ref.watch(
+      configStateProvider.select((c) => c.themeSeedColor),
     );
-    final themePrimary = context.select<AppState, int?>(
-      (s) => s.config.themePrimaryOverride,
+    final themePrimary = ref.watch(
+      configStateProvider.select((c) => c.themePrimaryOverride),
     );
-    final themeSecondary = context.select<AppState, int?>(
-      (s) => s.config.themeSecondaryOverride,
+    final themeSecondary = ref.watch(
+      configStateProvider.select((c) => c.themeSecondaryOverride),
     );
-    final themeTertiary = context.select<AppState, int?>(
-      (s) => s.config.themeTertiaryOverride,
+    final themeTertiary = ref.watch(
+      configStateProvider.select((c) => c.themeTertiaryOverride),
     );
-    final themeSurface = context.select<AppState, int?>(
-      (s) => s.config.themeSurfaceOverride,
+    final themeSurface = ref.watch(
+      configStateProvider.select((c) => c.themeSurfaceOverride),
     );
-    final rememberedSystem = context.select<AppState, int?>(
-      (s) => s.config.themeSystemPrimary,
+    final rememberedSystem = ref.watch(
+      configStateProvider.select((c) => c.themeSystemPrimary),
     );
     // Remember the live desktop accent for the next cold start: the
     // tray/window icon renders before this async fetch lands, so
@@ -657,7 +596,7 @@ class _ThemedMaterialAppState extends State<_ThemedMaterialApp> {
     if (darkDynamic != null) {
       final live = darkDynamic.primary.toARGB32();
       if (rememberedSystem != live) {
-        context.read<AppState>().config.themeSystemPrimary = live;
+        ref.read(appStateProvider.notifier).config.themeSystemPrimary = live;
       }
     }
     // The launcher icon follows the same platform accent (an alias per hue
@@ -672,7 +611,7 @@ class _ThemedMaterialAppState extends State<_ThemedMaterialApp> {
     final theme = buildTheme(
       highContrast: highContrast,
       scheme: _publishScheme(
-        context,
+        ref.read(appStateProvider.notifier),
         resolveColorScheme(
           source: ThemeSource.fromKey(themeSource),
           seedColor: themeSeed,
@@ -700,7 +639,7 @@ class _ThemedMaterialAppState extends State<_ThemedMaterialApp> {
     );
 
     return MaterialApp(
-      title: 'NixieTube',
+      title: kDebugMode ? 'NixieTube Debug' : 'NixieTube',
       theme: theme,
       // The menu coordinator sits above the navigator, so every track
       // row and rail card can swap the open menu in one gesture.
@@ -743,7 +682,8 @@ class _ThemedMaterialAppState extends State<_ThemedMaterialApp> {
       // from the platform as a pushed route with no generator, which
       // would throw "Could not find a generator for route". Show the
       // normal home instead and hand the URI to the link handler —
-      // app_links delivers the same link through its own stream.
+      // the nixietube/links channel delivers the same link through its
+      // own stream.
       onUnknownRoute: (settings) {
         // Deep-link route pushes are a platform side effect, not real
         // navigation: render home for a frame, then drop the route so

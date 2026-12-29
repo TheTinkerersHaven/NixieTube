@@ -1,20 +1,22 @@
 // Central UI state holder wiring navigation, content, library, ratings
 // and playback reporting.
 //
-// State changes reach the widgets through ChangeNotifier + Provider.
-// Async jobs are fenced with generation counters, so a stale load never
-// publishes over a newer one.
+// [AppState] is a Riverpod Notifier publishing immutable [AppSnapshot]s.
+// Widgets watch the domain providers in state/app_state_provider.dart,
+// which select one slice of that snapshot, and send commands through
+// `appStateProvider.notifier`. Async jobs are fenced with generation
+// counters, so a stale load never publishes over a newer one.
 
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io' show SocketException;
 import 'dart:math' show Random;
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/painting.dart' show PaintingBinding;
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart'
-    show BuildContext, ChangeNotifier, Color, ColorScheme, ValueNotifier;
+    show BuildContext, Color, ColorScheme, ValueNotifier;
 import 'package:nixietube/core/artwork/artwork_store.dart';
 import 'package:nixietube/core/innertube/account_library.dart';
 import 'package:nixietube/core/innertube/auth_session.dart';
@@ -29,25 +31,45 @@ import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/core/player/downloads.dart';
 import 'package:nixietube/core/player/player_controller.dart';
 import 'package:nixietube/core/player/player_state.dart';
-import 'package:nixietube/sys/cache_store.dart';
+import 'package:nixietube/database/local_cache.dart'
+    show LocalCache, TrackMetaEntry;
+import 'package:nixietube/sys/haptics.dart';
 import 'package:nixietube/sys/log.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/sys/updater.dart';
 import 'package:nixietube/ui/playback_reporter.dart';
+import 'package:nixietube/ui/state/app_snapshot.dart';
 import 'package:nixietube/ui/state/navigation_state.dart'
-    show NavEntry, Screen, NavigationState, sameNavigationName;
+    show NavEntry, Screen, NavigationController, sameNavigationName;
 import 'package:nixietube/ui/state/pinned_picks_state.dart'
     show PinnedPicksState;
+import 'package:nixietube/ui/state/player_providers.dart'
+    show playerControllerProvider;
+import 'package:nixietube/ui/state/player_state_compare.dart'
+    show isProgressOnlyUpdate, isVolumeOnlyUpdate;
 import 'package:nixietube/ui/state/quick_picks.dart' show rankPickSongs;
 import 'package:nixietube/ui/state/rating_service.dart' show RatingService;
 import 'package:nixietube/ui/state/search_state.dart'
     show SearchState, SearchUiState;
+import 'package:nixietube/ui/state/service_providers.dart'
+    show
+        appConfigurationProvider,
+        appUpdatesProvider,
+        artworkStoreProvider,
+        downloadsProvider,
+        innerTubeProvider,
+        localCacheProvider,
+        openUrlProvider,
+        streamResolverProvider;
 import 'package:nixietube/ui/theme.dart' show ThemeSource, resolveColorScheme;
-import 'package:nixietube/ui/widgets/app_message.dart' show reportAppMessage;
+import 'package:nixietube/ui/widgets/app_message.dart'
+    show AppMessageKind, reportAppMessage;
 import 'package:nixietube/ui/widgets/browser_login_mobile.dart'
     show clearSystemCookies;
 
-export 'state/navigation_state.dart' show NavEntry, Screen;
+export 'state/app_snapshot.dart' show HomeUiState;
+export 'state/navigation_state.dart'
+    show NavEntry, NavigationController, Screen;
 export 'state/search_state.dart' show SearchUiState;
 
 /// Loads one track's LRCLIB lyrics (with the album LRCLIB knows).
@@ -68,301 +90,38 @@ typedef LyricsFetch = Future<List<LyricLine>> Function(Track track);
 /// screen's other rows instead of the whole chart.
 const _globalTrendingMax = 25;
 
-/// Immutable: every update reassigns a new instance via [copyWith], so
-/// `context.select((s) => s.home)` can detect changes by identity and the
-/// home screen rebuilds only when the feed actually changes.
-class HomeUiState {
-  /// Creates the home state; nothing has been fetched yet.
-  HomeUiState({
-    this.loading = true,
-    this.shelvesLoading = true,
-    this.exploreLoading = true,
-    this.chartsLoading = true,
-    this.shelves = const [],
-    this.explore = const [],
-    this.country,
-    this.globalTrending = const [],
-    this.moods = const [],
-    this.error,
-  });
-
-  /// Whether any of the three feeds is still on its way. Each one has its
-  /// own flag below; this one stays true until the last lands.
-  final bool loading;
-
-  /// Whether the personalized feed (moods and the user's own rows) is
-  /// still on its way.
-  final bool shelvesLoading;
-
-  /// Whether Explore's editorial shelves are still on their way.
-  final bool exploreLoading;
-
-  /// Whether the Charts preview (and the country label) is still on its
-  /// way.
-  final bool chartsLoading;
-
-  /// The home's shelves, in the order they are shown.
-  final List<Shelf> shelves;
-
-  /// Stable editorial shelves from YouTube's Explore feed ("New albums
-  /// & singles", "Trending", …), kept separate from the rotating
-  /// personalized [shelves] so the home screen can pin fixed sections
-  /// that would otherwise come and go.
-  final List<Shelf> explore;
-
-  /// Display name of the user's own country, as the Charts feed labels
-  /// it; null when unknown, in which case the country trending row
-  /// drops the name.
-  final String? country;
-
-  /// Preview of YouTube's worldwide music chart (the Charts feed's
-  /// "Trending globally" row), empty while loading or when the feed is
-  /// unavailable.
-  final List<Track> globalTrending;
-
-  /// Mood filter chips from the feed's chip cloud (feed order, no
-  /// hardcoding). Empty while loading or when the feed has none, in
-  /// which case the chips row hides.
-  final List<String> moods;
-
-  /// Why the last home refresh failed, when it did.
-  final String? error;
-
-  static const _unset = Object();
-
-  /// Returns a copy with the given fields replaced.
-  HomeUiState copyWith({
-    bool? loading,
-    bool? shelvesLoading,
-    bool? exploreLoading,
-    bool? chartsLoading,
-    List<Shelf>? shelves,
-    List<Shelf>? explore,
-    String? country,
-    List<Track>? globalTrending,
-    List<String>? moods,
-    Object? error = _unset,
-  }) {
-    return HomeUiState(
-      loading: loading ?? this.loading,
-      shelvesLoading: shelvesLoading ?? this.shelvesLoading,
-      exploreLoading: exploreLoading ?? this.exploreLoading,
-      chartsLoading: chartsLoading ?? this.chartsLoading,
-      shelves: shelves ?? this.shelves,
-      explore: explore ?? this.explore,
-      country: country ?? this.country,
-      globalTrending: globalTrending ?? this.globalTrending,
-      moods: moods ?? this.moods,
-      // `error` may be cleared explicitly (set to null).
-      error: identical(error, _unset) ? this.error : error as String?,
-    );
-  }
-}
-
-/// Loaded state of the current detail page.
-class DetailUiState {
-  /// Creates a detail snapshot; a page still in flight starts [loading].
-  DetailUiState({
-    this.loading = true,
-    this.album,
-    this.artist,
-    this.playlist,
-    this.error,
-  });
-
-  /// True while the page's first payload is on its way.
-  bool loading;
-
-  /// The album this page shows, when it shows one.
-  AlbumDetail? album;
-
-  /// The artist this page shows, when it shows one.
-  ArtistDetail? artist;
-
-  /// The playlist this page shows, when it shows one.
-  PlaylistDetail? playlist;
-
-  /// Why the page could not be loaded, when it could not.
-  String? error;
-}
-
 /// The library's own liked-songs list. YouTube serves it as a playlist, but
 /// the app already holds every row, so its page is built from the state.
 const likedPlaylistId = '__liked';
 
-/// Multiplier that folds the queue length into [queueSignature].
-const _signatureLengthFactor = 31;
-
-/// Offset that keeps an empty queue's signature away from zero.
-const _signatureSeed = 7;
-
-/// Multiplier that folds each item's id and rating into the running hash
-/// (`h * 33 + c`, the classic string-hash step).
-const _signatureItemFactor = 33;
-
-/// Mask that holds the mix to 29 bits, so a signature stays a small
-/// positive int wherever it is compared or stored.
-const _signatureMask = 0x1fffffff;
-
-/// Content signature for change detection: length plus per-item identity
-/// and rating. Ratings arrive through the player stream, so they must
-/// participate or like buttons would go stale.
-int queueSignature(List<Track> queue) {
-  var h = queue.length * _signatureLengthFactor + _signatureSeed;
-  for (final t in queue) {
-    h = _signatureMask & (h * _signatureItemFactor + t.videoId.hashCode);
-    h = _signatureMask & (h * _signatureItemFactor + t.rating.index);
-  }
-
-  return h;
-}
-
-/// True when [next] differs from [prev] only in playback progress
-/// (position ticks). Everything else — track, transport, queue content,
-/// settings — requires a full rebuild. `durationMs` participates because
-/// its 0→actual latch reveals the duration label; `seekEpoch` because
-/// sliders re-anchor on it.
-bool isProgressOnlyUpdate(PlayerState prev, PlayerState next) {
-  // A new instance of the track or the queue means the player rebuilt them:
-  // a track change, or the late enrichment merging fuller credits into a
-  // sparse row. That is a content change even when the ids and ratings
-  // match, and treating it as progress is what left the player bar and the
-  // Now Playing header showing the pre-enrichment row for the whole song.
-  if (!identical(prev.current, next.current) ||
-      !identical(prev.queue, next.queue)) {
-    return false;
-  }
-
-  return prev.current?.videoId == next.current?.videoId &&
-      prev.current?.rating == next.current?.rating &&
-      prev.playing == next.playing &&
-      prev.loading == next.loading &&
-      prev.stopped == next.stopped &&
-      prev.durationMs == next.durationMs &&
-      prev.seekEpoch == next.seekEpoch &&
-      prev.volume == next.volume &&
-      prev.index == next.index &&
-      prev.shuffle == next.shuffle &&
-      prev.repeat == next.repeat &&
-      prev.autoplay == next.autoplay &&
-      prev.error == next.error &&
-      prev.sleepTimerMode == next.sleepTimerMode &&
-      prev.sleepTimerEndsAtMs == next.sleepTimerEndsAtMs;
-}
-
-/// True when [next] differs from [prev] only in volume: everything a
-/// progress tick covers, plus the volume equality flipped. Volume drags
-/// (throttled to ~8/s) must bump [AppState.volumeTick], not rebuild the
-/// whole app through [AppState.notifyListeners].
-bool isVolumeOnlyUpdate(PlayerState prev, PlayerState next) {
-  return prev.volume != next.volume &&
-      prev.current?.videoId == next.current?.videoId &&
-      prev.current?.rating == next.current?.rating &&
-      prev.playing == next.playing &&
-      prev.loading == next.loading &&
-      prev.stopped == next.stopped &&
-      prev.durationMs == next.durationMs &&
-      prev.seekEpoch == next.seekEpoch &&
-      prev.index == next.index &&
-      prev.shuffle == next.shuffle &&
-      prev.repeat == next.repeat &&
-      prev.autoplay == next.autoplay &&
-      prev.error == next.error &&
-      prev.sleepTimerMode == next.sleepTimerMode &&
-      prev.sleepTimerEndsAtMs == next.sleepTimerEndsAtMs &&
-      queueSignature(prev.queue) == queueSignature(next.queue);
-}
-
-/// Remembered panel enrichment for one track (see
-/// `AppState._trackMeta`): fuller artists, album, explicit flag.
-/// Compact JSON (`home.trackMeta`); junk-tolerant decode, null when
-/// the stored value no longer parses.
-class _TrackMeta {
-  const _TrackMeta({
-    this.artists = const [],
-    this.album,
-    this.explicit = false,
-  });
-
-  final List<ArtistRef> artists;
-  final AlbumRef? album;
-  final bool explicit;
-
-  Map<String, dynamic> toJson() => {
-    if (artists.isNotEmpty)
-      'a': [
-        for (final a in artists) [a.name, if (a.browseId != null) a.browseId],
-      ],
-    if (album case final album?)
-      'al': [
-        album.name,
-        ?album.browseId,
-        ?album.kind?.name,
-        if (album.year.isNotEmpty) album.year,
-      ],
-    if (explicit) 'e': 1,
-  };
-
-  static _TrackMeta? fromJson(dynamic e) {
-    if (e is! Map) return null;
-    try {
-      final artists = <ArtistRef>[];
-      final a = e['a'];
-      if (a is List) {
-        for (final r in a) {
-          if (r is List && r.isNotEmpty && r[0] is String) {
-            final name = r[0] as String;
-            if (name.isEmpty) continue;
-            artists.add(
-              ArtistRef(
-                name,
-                browseId: r.length > 1 && r[1] is String
-                    ? r[1] as String
-                    : null,
-              ),
-            );
-          }
-        }
-      }
-      AlbumRef? album;
-      final al = e['al'];
-      if (al is List && al.isNotEmpty && al[0] is String) {
-        final name = al[0] as String;
-        if (name.isNotEmpty) {
-          ReleaseKind? kind;
-          if (al.length > 2 && al[2] is String) {
-            for (final k in ReleaseKind.values) {
-              if (k.name == al[2]) kind = k;
-            }
-          }
-          album = AlbumRef(
-            name,
-            browseId: al.length > 1 && al[1] is String ? al[1] as String : null,
-            kind: kind,
-            year: al.length > 3 && al[3] is String ? al[3] as String : '',
-          );
-        }
-      }
-
-      return _TrackMeta(artists: artists, album: album, explicit: e['e'] == 1);
-    } on Object catch (_) {
-      return null;
-    }
-  }
-}
-
 const _log = TaggedLog('app');
 
-/// Central UI state holder (ChangeNotifier).
-class AppState extends ChangeNotifier {
+/// Central UI state holder, owned by Riverpod as a [Notifier].
+///
+/// The notifier keeps the mutable working state and publishes an immutable
+/// [AppSnapshot] on every change. The domain providers select one slice of
+/// that snapshot, so a change in one domain never wakes a watcher of
+/// another. Tests may build it directly with the services under test; the
+/// provider path reads those services from the container instead.
+class AppState extends Notifier<AppSnapshot> {
   /// Wires the state to the services it drives. Everything else starts
   /// empty and unloaded; [loadLibrary] fills it once the session is read.
+  ///
+  /// The service arguments are optional only for the provider path: when
+  /// they are omitted, [build] reads them from the app's service providers.
+  /// Direct construction (tests and standalone use) passes them explicitly
+  /// and works before the state is attached to a container.
   AppState({
-    required InnerTube tube,
-    required PlayerController player,
-    required ArtworkStore art,
-    required SysConfig config,
-    required Future<void> Function(String url) openUrl,
+    InnerTube? tube,
+    PlayerController? player,
+    ArtworkStore? art,
+    SysConfig? config,
+
+    /// The navigation controller that owns the stack. Bootstrap injects one;
+    /// tests and standalone use may omit it and let the state create one.
+    NavigationController? navigation,
+    Future<void> Function(String url)? openUrl,
+    LocalCache? localCache,
     Downloads? downloads,
     StreamResolver? streamResolver,
     Updater? updater,
@@ -372,16 +131,67 @@ class AppState extends ChangeNotifier {
     YtmLyrics? ytmLyrics,
     // Test seam: replaces any of the chain's providers wholesale.
     Map<LyricsSource, LyricsFetch>? lyricFetchers,
-    // Test seam: cookie session file. Production uses the shared
-    // config dir; tests must pass a temp path — the login/logout
-    // flows create and delete this file, and must never touch the
-    // real session.
+  }) : _nav = navigation ?? NavigationController() {
+    _pendingLocalCache = localCache;
+    _pendingDownloads = downloads;
+    _pendingStreamResolver = streamResolver;
+    _pendingUpdater = updater;
+    _pendingLrclibLyrics = lrclibLyrics;
+    _pendingYtmLyrics = ytmLyrics;
+    _pendingLyricFetchers = lyricFetchers;
+    if (tube != null &&
+        player != null &&
+        art != null &&
+        config != null &&
+        openUrl != null) {
+      _initialize(
+        tube: tube,
+        player: player,
+        art: art,
+        config: config,
+        openUrl: openUrl,
+        localCache: localCache,
+        downloads: downloads,
+        streamResolver: streamResolver,
+        updater: updater,
+        lrclibLyrics: lrclibLyrics,
+        ytmLyrics: ytmLyrics,
+        lyricFetchers: lyricFetchers,
+      );
+    }
+  }
+
+  bool _initialized = false;
+  bool _attached = false;
+  LocalCache? _pendingLocalCache;
+  Downloads? _pendingDownloads;
+  StreamResolver? _pendingStreamResolver;
+  Updater? _pendingUpdater;
+  LrclibLyrics? _pendingLrclibLyrics;
+  YtmLyrics? _pendingYtmLyrics;
+  Map<LyricsSource, LyricsFetch>? _pendingLyricFetchers;
+
+  void _initialize({
+    required InnerTube tube,
+    required PlayerController player,
+    required ArtworkStore art,
+    required SysConfig config,
+    required Future<void> Function(String url) openUrl,
+    LocalCache? localCache,
+    Downloads? downloads,
+    StreamResolver? streamResolver,
+    Updater? updater,
+    LrclibLyrics? lrclibLyrics,
+    YtmLyrics? ytmLyrics,
+    Map<LyricsSource, LyricsFetch>? lyricFetchers,
   }) {
     _tube = tube;
     _player = player;
     _art = art;
     _library = AccountLibrary(tube: tube);
     _config = config;
+    _localCache = localCache;
+    Haptics.enabled = config.haptics;
     _openUrl = openUrl;
     _downloads = downloads;
     _lrclibLyrics = lrclibLyrics ?? _fetchLrclibLyrics;
@@ -403,15 +213,11 @@ class AppState extends ChangeNotifier {
       stampSections: _stampSearchSections,
       formatError: friendlyError,
       recordEnrichedRating: _recordEnrichedRating,
-      onChanged: _safeNotify,
       configDirPath: _config.directory,
+      onChanged: _safeNotify,
     );
     _playback = PlaybackReporter(tube: tube, notify: _safeNotify);
     _playerSub = _player.states.listen(_onPlayerState);
-    _loadLocalRecents();
-    _loadTrackMeta();
-    _loadArtistAvatars();
-    _loadPlayCounts();
     _pins.load();
     // Seed the published scheme from the remembered system accent:
     // the tray/window icon renders before the async platform fetch
@@ -426,16 +232,200 @@ class AppState extends ChangeNotifier {
       tertiaryOverride: _config.themeTertiaryOverride,
       surfaceOverride: _config.themeSurfaceOverride,
     );
+    _initialized = true;
   }
+
+  @override
+  AppSnapshot build() {
+    if (!_initialized) {
+      _initialize(
+        tube: ref.read(innerTubeProvider),
+        player: ref.read(playerControllerProvider),
+        art: ref.read(artworkStoreProvider),
+        config: ref.read(appConfigurationProvider),
+        openUrl: ref.read(openUrlProvider),
+        localCache: _pendingLocalCache ?? ref.read(localCacheProvider),
+        downloads: _pendingDownloads ?? ref.read(downloadsProvider),
+        streamResolver:
+            _pendingStreamResolver ?? ref.read(streamResolverProvider),
+        updater: _pendingUpdater ?? ref.read(appUpdatesProvider),
+        lrclibLyrics: _pendingLrclibLyrics,
+        ytmLyrics: _pendingYtmLyrics,
+        lyricFetchers: _pendingLyricFetchers,
+      );
+    }
+    if (!_attached) {
+      _attached = true;
+      ref.onDispose(_disposeInternal);
+    }
+
+    return _snapshot();
+  }
+
+  AppSnapshot _snapshot() => (
+    config: _configSnapshot(),
+    account: _accountSnapshot(),
+    library: _librarySnapshot(),
+    home: _homeSnapshot(),
+    updates: _updatesSnapshot(),
+    shell: _shellSnapshot(),
+    nowPlaying: _nowPlayingSnapshot(),
+    lyrics: _lyricsSnapshot(),
+    lyricsUi: LyricsUiState(
+      offers: Map.unmodifiable(_lyricsOffers),
+      asking: Set.unmodifiable(_lyricsAsking),
+      providers: List.unmodifiable(lyricsProviders),
+      pinned: _lyricsPinned,
+      autoSource: _lyricsAutoSource,
+    ),
+    playlistDialog: _playlistDialogSnapshot(),
+    navigation: NavigationSnapshot(
+      screen: _nav.screen,
+      detailItem: _nav.detailItem,
+      parentScreen: _nav.parentScreen,
+      canGoBack: _nav.canGoBack,
+      pages: _nav.pages,
+    ),
+    search: SearchSnapshot(
+      search: _searchState.search,
+      searchSuggestions: _searchState.searchSuggestions,
+      searchHistory: _searchState.searchHistory,
+    ),
+    subscribedChannels: _subscribedSnapshot,
+    artworkTicks: (cache: _artworkCacheTick, squareCover: _squareCoverTick),
+    paletteTick: _paletteTick,
+    progressTick: _progressTick,
+    volumeTick: _volumeTick,
+    likedRevision: _likedRevision,
+    playlistRevision: _playlistRevision,
+  );
+
+  ConfigSnapshot _configSnapshot() {
+    final config = _config;
+
+    return (
+      audioQuality: config.audioQuality,
+      audioCacheEnabled: config.audioCacheEnabled,
+      audioCacheMb: config.audioCacheMb,
+      audioDownloadAhead: config.audioDownloadAhead,
+      seamlessPlayback: config.seamlessPlayback,
+      trackGapMs: config.trackGapMs,
+      audioAttenuationDb: config.audioAttenuationDb,
+      loudnessNormalization: config.loudnessNormalization,
+      showArtistLogos: config.showArtistLogos,
+      haptics: config.haptics,
+      highContrast: config.highContrast,
+      reducedMotion: config.reducedMotion,
+      underlineLinks: config.underlineLinks,
+      lyricsProviders: config.lyricsProviders,
+      themeSource: config.themeSource,
+      themeSeedColor: config.themeSeedColor,
+      themePrimaryOverride: config.themePrimaryOverride,
+      themeSecondaryOverride: config.themeSecondaryOverride,
+      themeTertiaryOverride: config.themeTertiaryOverride,
+      themeSurfaceOverride: config.themeSurfaceOverride,
+      themeSystemPrimary: config.themeSystemPrimary,
+      reportPlayback: config.reportPlayback,
+      shareTemplate: config.shareTemplate,
+      lastfmEnabled: config.lastfmEnabled,
+      lastfmApiKey: config.lastfmApiKey,
+      lastfmSecret: config.lastfmSecret,
+      lastfmSessionKey: config.lastfmSessionKey,
+      lastfmUsername: config.lastfmUsername,
+      listenbrainzEnabled: config.listenbrainzEnabled,
+      listenbrainzToken: config.listenbrainzToken,
+      mprisEnabled: config.mprisEnabled,
+      discordEnabled: config.discordEnabled,
+      discordAppId: config.discordAppId,
+      discordStatusText: config.discordStatusText,
+      discordPauseHideMinutes: config.discordPauseHideMinutes,
+    );
+  }
+
+  AccountSnapshot _accountSnapshot() => (
+    account: account,
+    accountAvatar: accountAvatar,
+    hasCookieSession: hasCookieSession,
+    loginValid: loginValid,
+    loginBusy: loginBusy,
+    loginDetail: loginDetail,
+    authLoaded: authLoaded,
+    libraryAvailable: libraryAvailable,
+    signedIn: signedIn,
+  );
+
+  LibrarySnapshot _librarySnapshot() => (
+    playlists: _playlists,
+    liked: _liked,
+    artists: _artists,
+    recentArtists: _recentArtists,
+    libraryLoading: _libraryLoading,
+    likedLoadNote: likedLoadNote,
+  );
+
+  HomeSnapshot _homeSnapshot() => (
+    home: home,
+    activity: _activity,
+    playCounts: _playCounts,
+    historyTracks: _historyTracks,
+    discover: _discover,
+    discoverLoading: _discoverLoading,
+    quickPicksLoading: _quickPicksLoading,
+    pinnedPicks: pinnedPicks,
+    localRecents: _localRecents,
+  );
+
+  UpdatesSnapshot _updatesSnapshot() => (
+    info: _updateInfo,
+    checking: _updateChecking,
+    checked: _updateChecked,
+    applying: _updateApplying,
+    applied: _updateApplied,
+    failed: _updateFailed,
+    bannerDismissed: _dismissedUpdateBanner,
+    focusAppUpdates: _focusAppUpdates,
+  );
+
+  AppShellSnapshot _shellSnapshot() => (
+    needsOnboarding: needsOnboarding,
+    offline: _offline,
+    audioBackendUnavailable: _audioBackendError != null,
+    sessionBannerDismissed: _dismissedSessionBanner,
+    transientMessage: transientMessage,
+    downloads: _downloads,
+  );
+
+  NowPlayingUiSnapshot _nowPlayingSnapshot() => (
+    nowOpen: _nowOpen,
+    nowReady: _nowReady,
+    lyricsFull: _lyricsFull,
+    lyricsSheetPending: _lyricsSheetPending,
+    nowPlayingTabIndex: _nowPlayingTabIndex,
+    nowPlayingTransitionDuration: nowPlayingTransitionDuration,
+    coverPalette: _coverPalette,
+  );
+
+  LyricsSnapshot _lyricsSnapshot() => (
+    lyrics: _lyrics,
+    lyricsLoading: _lyricsLoading,
+    lyricsProvider: _lyricsProvider,
+  );
+
+  PlaylistDialogSnapshot _playlistDialogSnapshot() => (
+    track: _playlistDialogTrack,
+    membership: _playlistMembership,
+    loading: _playlistDialogLoading,
+    error: _playlistDialogError,
+  );
+
+  @override
+  bool updateShouldNotify(AppSnapshot previous, AppSnapshot next) =>
+      previous != next;
 
   // ---------- Home / search / detail ----------
 
   /// What the home screen shows: its shelves, its loading and error state.
   HomeUiState home = HomeUiState();
-
-  /// How many top songs to show in the multi-column grid: up to 5 per
-  /// column, across up to 3 columns.
-  static const artistTopSongsCap = 15;
 
   /// Test-only sign-in stub: widget tests set this (with
   /// [libraryOverride]) to reach signed-in UI without running
@@ -457,33 +447,69 @@ class AppState extends ChangeNotifier {
   /// How many tracks the lyrics cache holds before the oldest is evicted.
   static const lyricsCacheCap = 96;
 
-  /// Bumped on player updates that carry only playback progress. Sliders
-  /// and time labels listen to this; everything else uses notifications.
-  final ValueNotifier<int> progressTick = ValueNotifier(0);
+  /// Counts player updates that carry only playback progress. Sliders and
+  /// time labels read the derived provider; everything else uses domains.
+  int _progressTick = 0;
 
-  /// Bumped on player updates that carry only a volume change. The
-  /// volume slider listens to this; volume drags no longer rebuild the
-  /// whole app on every throttled step.
-  final ValueNotifier<int> volumeTick = ValueNotifier(0);
+  /// Counts player updates that carry only a volume change.
+  int _volumeTick = 0;
 
   /// Effective UI color scheme for non-widget consumers (tray icon),
-  /// published by the themed shell next to MaterialApp.
+  /// published by the themed shell next to MaterialApp. This remains a
+  /// [ValueNotifier] because the tray renders outside the widget tree.
   final ValueNotifier<ColorScheme?> displayScheme = ValueNotifier(null);
 
   // ---------- Square cover resolution for lists ----------
 
-  /// Bumped when a square cover is resolved, so artwork widgets that
-  /// opted into resolution re-check their video's cached cover.
-  final ValueNotifier<int> squareCoverTick = ValueNotifier(0);
+  /// Counts resolutions of square covers, so artwork widgets re-check the
+  /// cached cover through the artwork tick provider.
+  int _squareCoverTick = 0;
 
-  /// Bumped whenever a palette resolves or the cache resets: the
-  /// backdrop washes listen to this instead of watching the whole
-  /// app state, so ~2 Hz progress notifications never recompute them.
-  final ValueNotifier<int> paletteTick = ValueNotifier(0);
+  /// Counts palette resolutions; the backdrop washes select this through
+  /// the palette tick provider instead of watching the whole app state.
+  int _paletteTick = 0;
 
-  /// Bumped when the on-disk artwork cache is cleared (Settings debug
-  /// action), so every visible artwork tile re-downloads/re-renders.
-  final ValueNotifier<int> artworkCacheTick = ValueNotifier(0);
+  /// Counts clears of the on-disk artwork cache, so visible artwork tiles
+  /// re-fetch through the artwork tick provider.
+  int _artworkCacheTick = 0;
+
+  /// Test hooks bumping a generation counter the way a real resolution or
+  /// cache clear does.
+  /// Bumps the palette generation and republishes the snapshot.
+  @visibleForTesting
+  void bumpPaletteTick() {
+    _paletteTick++;
+    _safeNotify();
+  }
+
+  /// Bumps the square-cover generation and republishes the snapshot.
+  @visibleForTesting
+  void bumpSquareCoverTick() {
+    _squareCoverTick++;
+    _safeNotify();
+  }
+
+  /// Bumps the artwork-cache generation and republishes the snapshot.
+  @visibleForTesting
+  void bumpArtworkCacheTick() {
+    _artworkCacheTick++;
+    _safeNotify();
+  }
+
+  /// Number of progress-only player updates seen.
+  int get progressTickCount => _progressTick;
+
+  /// Number of volume-only player updates seen.
+  int get volumeTickCount => _volumeTick;
+
+  /// Number of palette resolutions; the backdrop washes select it.
+  int get paletteTickCount => _paletteTick;
+
+  /// Number of square-cover resolutions, so tiles re-check the cache.
+  int get squareCoverTickCount => _squareCoverTick;
+
+  /// Number of artwork-cache clears, so tiles re-fetch.
+  int get artworkCacheTickCount => _artworkCacheTick;
 
   /// One-shot message for the shell's SnackBar: a user action that failed
   /// somewhere without a place of its own to show it.
@@ -525,7 +551,7 @@ class AppState extends ChangeNotifier {
   late final StreamResolver _streamResolver;
   late final Updater _updater;
   late final RatingService _rating;
-  final NavigationState _nav = NavigationState();
+  final NavigationController _nav;
   late final SearchState _searchState;
   StreamSubscription<PlayerState>? _playerSub;
 
@@ -558,16 +584,6 @@ class AppState extends ChangeNotifier {
 
   /// How many album pages [_albumInfoCache] keeps, oldest evicted first.
   static const int _albumInfoCap = 32;
-
-  /// Detail pages already loaded, by browse target. Stepping back into an
-  /// opened artist or album shows it at once instead of refetching, and a
-  /// page popping over another one keeps showing its own item.
-  final Map<String, DetailUiState> _details = {};
-  final Map<String, int> _detailGens = {};
-
-  /// Pages whose fetch is in flight, so a page opened again while its
-  /// first load is still running is not restarted (nor left blank).
-  final Set<String> _detailLoading = {};
 
   List<Shelf>? _rankedShelvesCache;
   String _rankedShelvesKey = '';
@@ -609,12 +625,6 @@ class AppState extends ChangeNotifier {
   List<Track>? _queueKeySource;
   String _queueKeyValue = '';
 
-  /// Bound on remembered detail pages. Each one holds a whole parsed page
-  /// — a 5000-song playlist is thousands of tracks — and nothing else in
-  /// this class is unbounded, so a long browsing session used to keep
-  /// every page it had ever opened.
-  static const _detailsCap = 16;
-
   // ---------- Account / library ----------
 
   String? _account;
@@ -641,6 +651,35 @@ class AppState extends ChangeNotifier {
   static const _playlistCollageCovers = 4;
 
   List<Track> _liked = [];
+
+  /// Bumped whenever the liked list changes, so the liked playlist page
+  /// can repaint from the library instead of holding its own copy.
+  int _likedRevision = 0;
+
+  /// Bumped whenever a playlist's membership changes, so an open playlist
+  /// page refreshes instead of showing its stale rows.
+  int _playlistRevision = 0;
+
+  /// Test hooks bumping the revision counters the way a like or playlist
+  /// edit does.
+  @visibleForTesting
+  void bumpLikedRevision() {
+    _likedRevision++;
+    _safeNotify();
+  }
+
+  /// Bumps the playlist-membership generation and republishes the snapshot.
+  @visibleForTesting
+  void bumpPlaylistRevision() {
+    _playlistRevision++;
+    _safeNotify();
+  }
+
+  /// The liked-list revision; an open liked page watches it.
+  int get likedRevisionCount => _likedRevision;
+
+  /// The playlist-membership revision; an open playlist page watches it.
+  int get playlistRevisionCount => _playlistRevision;
 
   /// The song count YouTube reports for the liked-music playlist.
   ///
@@ -694,37 +733,26 @@ class AppState extends ChangeNotifier {
   /// the background refresh heals whatever the cache misses,
   /// chunk by chunk. Trimmed to the most recently verified entries.
   static const _trackMetaCap = 500;
-  final Map<String, _TrackMeta> _trackMeta = {};
+  final Map<String, TrackMetaEntry> _trackMeta = {};
 
   /// Pages of tracks the enrichment pass asks for at once: each one is a
   /// player read, so a wide burst would queue behind the track playing.
   static const _trackEnrichConcurrency = 6;
 
-  /// The on-disk caches (JSON files next to the settings).
-  late final CacheStore _caches = CacheStore(dir: _config.directory);
+  /// Drift-backed SQLite cache, or null in standalone unit tests without one.
+  LocalCache? _localCache;
 
-  /// The caches that used to be properties in the settings file.
-  static const _legacyCacheKeys = <String, String>{
-    'trackMeta': 'home.trackMeta',
-    'localRecents': 'home.localRecents',
-    'playCounts': 'home.playCounts',
-    'artistAvatars': 'home.artistAvatars',
-  };
+  /// Memoized startup load of persisted local caches from SQLite.
+  Future<void>? _localCachesLoad;
 
-  /// Queued cache writes: cache name → serializer for its current state.
-  ///
-  /// A track change stamps recents, play counts and enrichment at once,
-  /// and each of those used to rewrite its whole JSON file synchronously
-  /// in the middle of that call. Saves are queued instead and flushed in
-  /// one microtask, so a burst costs one write per cache and the latest
-  /// state always wins. A microtask rather than a timer keeps widget
-  /// tests free of a pending timer after playback.
-  final Map<String, String Function()> _pendingCacheSaves = {};
+  /// Serial write chain for queued SQLite cache flushes.
+  Future<void> _dbWrites = Future<void>.value();
 
-  /// The JSON last written per cache, so re-saving identical content
-  /// (a repeated track, a re-resolved avatar) skips the disk entirely.
-  final Map<String, String> _lastCacheJson = {};
-
+  /// Dirty slices queued for the next coalesced microtask flush to SQLite.
+  final Map<String, TrackMetaEntry> _dirtyTrackMeta = {};
+  final Map<String, int> _dirtyPlayCounts = {};
+  final Map<String, String> _dirtyArtistAvatars = {};
+  bool _localRecentsDirty = false;
   bool _cacheSaveScheduled = false;
 
   /// Locally-played tracks (this session plus persisted recents from
@@ -950,7 +978,12 @@ class AppState extends ChangeNotifier {
   // ---------- Subscriptions ----------
 
   final Set<String> _subscribed = {};
+  Set<String> _subscribedSnapshot = const {};
   final Set<String> _subscribeBusy = {};
+
+  void _refreshSubscribedSnapshot() {
+    _subscribedSnapshot = Set.unmodifiable(_subscribed);
+  }
 
   /// The InnerTube client: library reads, search and stream resolution.
   InnerTube get tube => _tube;
@@ -1042,14 +1075,20 @@ class AppState extends ChangeNotifier {
   /// entry; the list only changes when the stack does.
   List<NavEntry> get navPages => _nav.pages;
 
-  /// The detail page the current navigation entry shows.
-  DetailUiState get detail => detailOf(detailItem);
+  /// The controller that owns the stack (injected by bootstrap, or created
+  /// by this state). The navigation provider exposes it reactively; there is
+  /// no second notifier mirroring it.
+  NavigationController get navigationController => _nav;
 
   /// InnerTube-supplied custom mixes lifted out of the home shelves
   /// for the Mixed-for-you section: `VLRD…` mix playlist pages plus
   /// personalized mix seed cards (`RDEM…`/`RDCLAK…` watch cards such
   /// as My Mix or Discover Mix).
   List<HomeMix> get mixes => mixesOfShelves(home.shelves);
+
+  /// The search controller. `searchStateProvider` exposes it reactively, so
+  /// search updates no longer bump this state's revision.
+  SearchState get searchState => _searchState;
 
   /// The current search results.
   SearchUiState get search => _searchState.search;
@@ -1125,6 +1164,9 @@ class AppState extends ChangeNotifier {
 
     return '${_liked.length} of $count songs loaded';
   }
+
+  /// The account library in use, including a test override.
+  AccountLibrary get api => libraryOverride ?? _library;
 
   /// The channels the account follows.
   List<BrowseItem> get artists => _artists;
@@ -1221,6 +1263,9 @@ class AppState extends ChangeNotifier {
   Map<LyricsSource, LyricsOffer> get lyricsOffers =>
       Map.unmodifiable(_lyricsOffers);
 
+  /// The sources the chain is still asking for the current track.
+  Set<LyricsSource> get lyricsAskingSources => Set.unmodifiable(_lyricsAsking);
+
   /// Cover palette bands for the Now Playing backdrop; empty until the
   /// artwork loads.
   List<Color> get coverPalette => _coverPalette;
@@ -1246,13 +1291,19 @@ class AppState extends ChangeNotifier {
   /// The pane the Now Playing view remembers (Up next 0, Lyrics 1, Info 2).
   int get nowPlayingTabIndex => _nowPlayingTabIndex;
 
+  /// The liked list's revision, exposed to Riverpod page providers.
+  int get likedRevision => _likedRevision;
+
+  /// The playlist membership revision, exposed to Riverpod page providers.
+  int get playlistRevision => _playlistRevision;
+
+  /// The channel ids currently known as subscribed, as a read-only view
+  /// for the subscription domain provider.
+  Set<String> get subscribedChannels => _subscribedSnapshot;
+
   /// The account library in use: the test stub when set, the
   /// InnerTube-backed one otherwise.
   AccountLibrary get _api => libraryOverride ?? _library;
-
-  /// Seeds the current page's detail state. Runtime code loads through
-  /// [go] and the loaders below; tests render a detail page on its own.
-  set detail(DetailUiState value) => _details[_detailKey(detailItem)] = value;
 
   /// Remembers [v] as the pane to reopen on, notifying the shell.
   set nowPlayingTabIndex(int v) {
@@ -1260,6 +1311,21 @@ class AppState extends ChangeNotifier {
     _nowPlayingTabIndex = v;
     _safeNotify();
   }
+
+  /// The liked-songs page as the library holds it. When the list is still
+  /// empty and a session exists, asks the library to load it first.
+  Future<PlaylistDetail> likedPlaylistDetail() async {
+    if (_liked.isEmpty && !_libraryLoading && hasCookieSession) {
+      await loadLibrary();
+    }
+
+    return _likedDetail();
+  }
+
+  /// The account library row for [id], when it is one of the account's
+  /// playlists. Used to resolve editability and owner for playlist pages.
+  AccountPlaylist? playlistRow(String id) =>
+      _playlists.where((p) => p.id == id).firstOrNull;
 
   /// Opens [url] in the system's external browser (see the `openUrl`
   /// wiring in `main.dart`).
@@ -1351,28 +1417,27 @@ class AppState extends ChangeNotifier {
     _safeNotify();
   }
 
-  @override
-  void dispose() {
+  /// Tears down the state once, whether the owning provider or a direct
+  /// caller (a test) disposes it. Idempotent, because both paths may run.
+  void dispose() => _disposeInternal();
+
+  void _disposeInternal() {
+    if (_disposed) return;
     _disposed = true;
     // Never lose a queued cache update on a normal teardown.
     _flushCacheSaves();
     _paletteHoldTimer?.cancel();
     _paletteHoldTimer = null;
     unawaited(_playerSub?.cancel());
-    progressTick.dispose();
-    paletteTick.dispose();
-    volumeTick.dispose();
-    squareCoverTick.dispose();
     displayScheme.dispose();
-    super.dispose();
+    _rating.dispose();
+    _searchState.dispose();
   }
 
   /// Navigates forward, pushing [screen] on top of the current page.
-  /// A detail page starts loading its item before its route is built.
   void go(Screen screen, {BrowseItem? detail}) {
     final from = _nav.screen;
     if (!_nav.go(screen, detail: detail)) return;
-    if (screen == Screen.detail) _ensureDetail(detail);
     // A section left behind starts fresh: moving on to another tab must not
     // bring the last query and its results back. A detail page opened from
     // the results keeps them — that is the same search, one page deeper.
@@ -1442,13 +1507,6 @@ class AppState extends ChangeNotifier {
     _feedsStarted = true;
     unawaited(loadLibrary());
     unawaited(loadHome());
-  }
-
-  /// Reloads the current detail page in place (used after edits such as
-  /// removing a track from the playlist it shows).
-  void reloadDetail() {
-    final item = detailItem;
-    if (item != null) _loadDetail(item, force: true);
   }
 
   /// Opens an artist page, resolving unlinked credits first.
@@ -1637,11 +1695,6 @@ class AppState extends ChangeNotifier {
 
     return 'https://music.youtube.com/browse/$id';
   }
-
-  /// The detail page for [item]: what has been loaded for it, or a
-  /// loading state while its fetch runs.
-  DetailUiState detailOf(BrowseItem? item) =>
-      _details[_detailKey(item)] ?? DetailUiState();
 
   /// Whether a load-more fetch for [title] is in flight, so the row's load
   // more button shows a spinner instead of being tapped again.
@@ -2102,6 +2155,31 @@ class AppState extends ChangeNotifier {
     _player.appendRadio(upcoming);
   }
 
+  /// Plays the song [videoId] names and opens Now Playing, for a link the
+  /// app was launched with.
+  ///
+  /// The watch-next response carries the seed and the queue behind it, so
+  /// the track is resolved in one request; a link that cannot be resolved
+  /// (wrong id, signed out, offline) leaves the current playback alone and
+  /// says so.
+  Future<void> playVideoId(String videoId) async {
+    final tracks = await _tube.upNext(videoId);
+    Track? seed;
+    for (final track in tracks) {
+      if (track.videoId == videoId) {
+        seed = track;
+        break;
+      }
+    }
+    if (seed == null) {
+      showTransient('Could not open that link.');
+
+      return;
+    }
+    await playSingle(seed, sourceName: 'YouTube link');
+    openNow();
+  }
+
   /// Plays [songs] in shuffled order.
   void playShuffled(List<Track> songs, {String? sourceName}) {
     if (songs.isEmpty) return;
@@ -2235,7 +2313,17 @@ class AppState extends ChangeNotifier {
 
   /// Writes any queued cache updates out now: quitting runs `exit()`
   /// before a flush would otherwise happen.
-  void flushCaches() => _flushCacheSaves();
+  /// Loads locally persisted recents, track enrichment, play counts and artist
+  /// avatars from SQLite once, merging non-destructively with any live state
+  /// recorded before the read completed.
+  Future<void> loadLocalCaches() => _localCachesLoad ??= _loadLocalCaches();
+
+  /// Flushes any queued SQLite cache writes and waits for them to commit.
+  Future<void> flushCaches() {
+    _flushCacheSaves();
+
+    return _dbWrites;
+  }
 
   /// Heals thin liked/activity credits chunk by chunk, painting each
   /// chunk as it lands instead of parking the lists behind the whole
@@ -2290,24 +2378,25 @@ class AppState extends ChangeNotifier {
           rowsChanged = true;
           // Refresh recency (reinsert at the end) so trimming drops
           // the least-recently-verified entries first.
-          _trackMeta.remove(t.videoId);
-          _trackMeta[t.videoId] = _TrackMeta(
+          final entry = (
             artists: List.of(out.artists),
             album: out.album,
             explicit: out.explicit,
           );
+          _trackMeta.remove(t.videoId);
+          _trackMeta[t.videoId] = entry;
+          _dirtyTrackMeta[t.videoId] = entry;
           cacheChanged = true;
         }
 
         return out;
       }
 
-      _liked = _liked.map(merge).toList();
+      _setLiked(_liked.map(merge).toList());
       _activity = _stampKnownRatings(_activity.map(merge).toList());
       if (!rowsChanged) continue;
       _refreshRecentArtists();
       _updateLikedPlaylistEntry();
-      _refreshLikedPageTracks();
       if (cacheChanged) _saveTrackMeta();
       _safeNotify();
     }
@@ -2329,6 +2418,7 @@ class AppState extends ChangeNotifier {
       if (id.isEmpty || n <= 0) return;
       if (n > (merged[id] ?? 0)) {
         merged[id] = n;
+        _dirtyPlayCounts[id] = n;
         changed = true;
       }
     });
@@ -2382,6 +2472,7 @@ class AppState extends ChangeNotifier {
   /// (even an empty one) replaces a list, so a transient blip can never
   /// wipe the library — liked songs included.
   Future<void> loadLibrary() async {
+    await loadLocalCaches();
     final api = _api;
     final gen = ++_libraryGen;
     _libraryLoading = true;
@@ -2456,6 +2547,7 @@ class AppState extends ChangeNotifier {
         _subscribed
           ..clear()
           ..addAll(rows.map((a) => a.browseId));
+        _refreshSubscribedSnapshot();
       } on Object catch (_) {}
       _safeNotify();
     }
@@ -2476,15 +2568,12 @@ class AppState extends ChangeNotifier {
             fetched == null ||
             (fetched.isEmpty && _liked.isNotEmpty && api.likedCount != 0);
         if (!lost) {
-          _liked = _stampKnownRatings(_stampTrackMeta(fetched));
+          _setLiked(_stampKnownRatings(_stampTrackMeta(fetched)));
           // The playlist's own count, which can exceed the rows the shelf
           // renders.
           _likedCount = api.likedCount;
         }
         _updateLikedPlaylistEntry();
-        // An open liked page holds a copy of this list, and it may have
-        // been opened before this load landed.
-        _refreshLikedPageTracks();
       } on Object catch (_) {}
       gridSlotLanded();
       _safeNotify();
@@ -2516,10 +2605,9 @@ class AppState extends ChangeNotifier {
           // the first request already served: repaint only when it moved,
           // so a longer tail cannot rewrite rows already on screen.
           final head = _liked.take(_likedHead).map((t) => t.videoId).join();
-          _liked = _stampKnownRatings(_stampTrackMeta(full));
+          _setLiked(_stampKnownRatings(_stampTrackMeta(full)));
           _likedCount = api.likedCount;
           _updateLikedPlaylistEntry();
-          _refreshLikedPageTracks();
           if (_liked.take(_likedHead).map((t) => t.videoId).join() != head) {
             _safeNotify();
           }
@@ -2552,15 +2640,6 @@ class AppState extends ChangeNotifier {
     } on Object catch (_) {
       return tracks;
     }
-  }
-
-  /// The raw `PL…` id behind a playlist browse id (`VLPL…`), so the
-  /// same playlist resolves identically from every surface.
-  static String playlistIdFrom(String browseId) {
-    final id = browseId.trim();
-    if (id.length > 2 && id.startsWith('VL')) return id.substring(2);
-
-    return id;
   }
 
   /// Opens a playlist as its own page, wherever it was tapped (a card, the
@@ -2627,13 +2706,17 @@ class AppState extends ChangeNotifier {
     return ok;
   }
 
-  /// Removes [track] from [playlistId], reloading a page that lists it.
+  /// Removes [track] from [playlistId], bumping the playlist revision so an
+  /// open page refreshes.
   Future<bool> removeTrackFromPlaylist(String playlistId, Track track) async {
     final api = _api;
     final itemId = await api.playlistItemId(playlistId, track.videoId);
     if (itemId == null) return false;
     final ok = await api.removeFromPlaylist(playlistId, track.videoId, itemId);
-    if (ok && detailOf(detailItem).playlist?.id == playlistId) reloadDetail();
+    if (ok) {
+      _playlistRevision++;
+      _safeNotify();
+    }
 
     return ok;
   }
@@ -2757,9 +2840,8 @@ class AppState extends ChangeNotifier {
           ownerId: pl.ownerId,
         );
       }).toList();
-      // A page showing this playlist was loaded with the old membership;
-      // reload it so the count the user just changed is visible.
-      if (detailOf(detailItem).playlist?.id == playlistId) reloadDetail();
+      // A playlist page open behind the dialog needs the new membership.
+      _playlistRevision++;
     } finally {
       _safeNotify();
     }
@@ -2778,6 +2860,7 @@ class AppState extends ChangeNotifier {
       reportAppMessage(
         context,
         "Couldn't save rating — check connection and sign-in.",
+        kind: AppMessageKind.failure,
       );
     }
   }
@@ -2846,20 +2929,6 @@ class AppState extends ChangeNotifier {
     return true;
   }
 
-  /// Pushes a new rating into every loaded detail page, so like buttons
-  /// update where the user tapped them — including a page that is one step
-  /// back.
-  void applyRatingToViews(String videoId, RatingStatus rating) {
-    Track update(Track t) =>
-        t.videoId == videoId ? t.copyWith(rating: rating) : t;
-    for (final entry in _details.entries.toList()) {
-      final stamped = _detailWithRatings(entry.value, update);
-      if (stamped != null) _details[entry.key] = stamped;
-    }
-
-    _safeNotify();
-  }
-
   /// Public like-state check used by row buttons so they reflect
   /// locally known likes even when the track object's rating is stale.
   bool isLiked(String videoId) => _rating.isLiked(videoId);
@@ -2914,7 +2983,10 @@ class AppState extends ChangeNotifier {
         : _api.videoLikeCount(track.videoId).catchError((_) => null);
     final enriched = await enrichedF;
     final likes = await likesF;
-    if (likes != null && likes >= 0) _songInfoLikes[track.videoId] = likes;
+    if (likes != null && likes >= 0) {
+      _songInfoLikes[track.videoId] = likes;
+      _saveRemoteCounts(track.videoId, remoteLikeCount: likes);
+    }
 
     return (track: enriched, likeCount: likes);
   }
@@ -3016,8 +3088,8 @@ class AppState extends ChangeNotifier {
 
   /// Clears the on-disk artwork cache (raw bytes + rendered crops),
   /// the failure skip-lists and banner memo, the in-memory cover
-  /// palettes, and Flutter's decoded-image cache, then bumps
-  /// [artworkCacheTick] so visible tiles re-fetch, and re-computes the
+  /// palettes, and Flutter's decoded-image cache, then bumps the
+  /// artwork-cache counter so visible tiles re-fetch, and re-computes the
   /// Now Playing backdrop palette.
   /// Debug-only: Settings → Debug → "Clear artwork cache".
   void clearArtworkCache() {
@@ -3025,11 +3097,11 @@ class AppState extends ChangeNotifier {
     _tube.clearSquareCovers();
     _paletteCache.clear();
     _coverPalette = [];
-    paletteTick.value++;
-    squareCoverTick.value++;
+    _paletteTick++;
+    _squareCoverTick++;
     // Same-path re-renders must not decode stale pixels from memory.
     PaintingBinding.instance.imageCache.clear();
-    artworkCacheTick.value++;
+    _artworkCacheTick++;
     _safeNotify();
     unawaited(_refreshPalette(_player.state.current?.displayArtwork));
   }
@@ -3038,8 +3110,8 @@ class AppState extends ChangeNotifier {
   String? cachedSquareCover(String videoId) => _tube.cachedSquareCover(videoId);
 
   /// Resolves the square cover for [videoId] in the background (coalesced
-  /// and disk-cached in `InnerTube`), bumping [squareCoverTick] when it
-  /// lands so the artwork can swap the frame for the square cover.
+  /// and disk-cached in `InnerTube`), bumping the square-cover counter when
+  /// it lands so the artwork can swap the frame for the square cover.
   /// The album id rides along so video-only panels (16:9 frames, no
   /// square art) still resolve through the fetched album page; it is
   /// looked up across the player and the whole library, not just the
@@ -3053,7 +3125,8 @@ class AppState extends ChangeNotifier {
     try {
       final url = await _tube.squareCoverOf(videoId, albumId: albumId);
       if (url == null || url.isEmpty) return;
-      squareCoverTick.value++;
+      _squareCoverTick++;
+      _safeNotify();
       // The current track's cover just resolved: repaint the backdrop
       // from the same bytes the tile now shows, so the wash matches
       // the displayed cover without a re-download.
@@ -3093,7 +3166,7 @@ class AppState extends ChangeNotifier {
           .map((b) => Color.fromRGBO(b.$1, b.$2, b.$3, 1))
           .toList();
       _paletteCache[url] = colors;
-      paletteTick.value++;
+      _paletteTick++;
       _safeNotify();
 
       return colors;
@@ -3292,7 +3365,12 @@ class AppState extends ChangeNotifier {
   }
 
   /// Re-emits state after external config edits (e.g. settings toggles).
-  void refreshConfig() => notifyListeners();
+  void refreshConfig() {
+    // Keep the haptics gate on the stored switch before widgets rebuild
+    // with the new value.
+    Haptics.enabled = _config.haptics;
+    _safeNotify();
+  }
 
   /// Opens the Now Playing overlay. Tabs stay out until the slide
   /// completes ([nowReady]) to keep the transition cheap.
@@ -3356,9 +3434,11 @@ class AppState extends ChangeNotifier {
       if (_subscribed.contains(channelId)) {
         if (await api.unsubscribe(channelId)) {
           _subscribed.remove(channelId);
+          _refreshSubscribedSnapshot();
         }
       } else if (await api.subscribe(channelId)) {
         _subscribed.add(channelId);
+        _refreshSubscribedSnapshot();
       }
     } finally {
       _subscribeBusy.remove(channelId);
@@ -3393,6 +3473,10 @@ class AppState extends ChangeNotifier {
       } on Object catch (_) {}
     }
     _artistAvatarCache[channelId] = url ?? '';
+    if (url != null && url.isNotEmpty) {
+      _dirtyArtistAvatars[channelId] = url;
+      _saveArtistAvatars();
+    }
 
     return url;
   }
@@ -3436,38 +3520,34 @@ class AppState extends ChangeNotifier {
     return isArtistPage(browseId);
   }
 
-  /// Notifies only while the state is alive. Every call site that
-  /// can run after an `await` or on a timer goes through this: the
-  /// framework still lets a stray `notifyListeners()` on a disposed
-  /// `ChangeNotifier` through in debug, so the guard matters.
-  void _safeNotify() {
-    if (_disposed) return;
-    notifyListeners();
+  /// Replaces the liked list and publishes the revision the liked page
+  /// watches. The rating snapshot is seeded from the same list so an already
+  /// liked track reads as liked on a page that did not like it.
+  void _setLiked(List<Track> tracks) {
+    _liked = tracks;
+    _rating.setLikedIds(tracks.map((t) => t.videoId).toSet());
+    _likedRevision++;
+    _safeNotify();
   }
+
+  /// Publishes a new snapshot while the state is attached and alive. Every
+  /// call site that can run after an `await` or on a timer goes through
+  /// this, so a late answer never touches a disposed notifier.
+  void _safeNotify() {
+    if (_disposed || !_attached) return;
+    state = _snapshot();
+  }
+
+  /// Test hook re-publishing the current fields, for a test that edits a
+  /// value the provider path would have published itself.
+  @visibleForTesting
+  void refreshSnapshot() => _safeNotify();
 
   void _setPlaybackSource([String? explicitName]) {
     final explicit = explicitName?.trim();
     if (explicit != null && explicit.isNotEmpty) {
       _playbackSourceName = explicit;
       _safeNotify();
-
-      return;
-    }
-    final pageName = detailOf(detailItem).playlist?.title.trim();
-    if (pageName != null && pageName.isNotEmpty) {
-      _playbackSourceName = pageName;
-
-      return;
-    }
-    final albumName = detail.album?.title.trim();
-    if (albumName != null && albumName.isNotEmpty) {
-      _playbackSourceName = albumName;
-
-      return;
-    }
-    final playlistName = detail.playlist?.title.trim();
-    if (playlistName != null && playlistName.isNotEmpty) {
-      _playbackSourceName = playlistName;
 
       return;
     }
@@ -3509,9 +3589,6 @@ class AppState extends ChangeNotifier {
 
     return null;
   }
-
-  static String _detailKey(BrowseItem? item) =>
-      '${item?.browseId ?? ''}|${item?.browseParams ?? ''}';
 
   /// The queue's video ids, memoised against the queue instance.
   String _queueKey(List<Track> queue) {
@@ -3591,242 +3668,24 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  /// Loads [item]'s detail page unless it is already loaded, so a page
-  /// reached again through back navigation appears without a refetch.
-  void _ensureDetail(BrowseItem? item) {
-    if (item == null) return;
-    final key = _detailKey(item);
-    if (_details.containsKey(key) && !_detailLoading.contains(key)) return;
-    _loadDetail(item);
-  }
-
-  void _loadDetail(BrowseItem item, {bool force = false}) {
-    final key = _detailKey(item);
-    if (!force) {
-      final loaded = _details[key];
-      if (loaded != null && loaded.error == null) return;
-    }
-    final gen = (_detailGens[key] ?? 0) + 1;
-    _detailGens[key] = gen;
-    _detailLoading.add(key);
-    _publishDetail(key, DetailUiState());
-    _safeNotify();
-    unawaited(() async {
-      try {
-        if (item.browseId.startsWith('UC')) {
-          await _loadArtistDetail(item, key, gen);
-        } else if (item.browseId.startsWith('MPRE')) {
-          await _loadAlbumDetail(item, key, gen);
-        } else {
-          await _loadPlaylistDetail(item, key, gen);
-        }
-      } on Object catch (e) {
-        if (_detailStale(key, gen)) return;
-        _publishDetail(
-          key,
-          DetailUiState(loading: false, error: friendlyError(e)),
-        );
-      }
-      if (_detailGens[key] == gen) _detailLoading.remove(key);
-      _safeNotify();
-    }());
-  }
-
-  /// True when a newer load for the same page started, so this one must
-  /// not publish into it.
-  bool _detailStale(String key, int gen) => _detailGens[key] != gen;
-
-  void _publishDetail(String key, DetailUiState detail) {
-    _details[key] = detail;
-    final pinned = {key, _detailKey(detailItem)};
-    while (_details.length > _detailsCap) {
-      final oldest = _details.keys.firstWhere(
-        (k) => !pinned.contains(k) && !_detailLoading.contains(k),
-        orElse: () => '',
-      );
-      if (oldest.isEmpty) break;
-      _details.remove(oldest);
-      _detailGens.remove(oldest);
-    }
-  }
-
-  /// Loads an artist detail, enriching its top songs with durations and
-  /// views from the songs playlist BEFORE publishing, so the first paint
-  /// already shows durations instead of filling them in later. Falls back
-  /// to the preview alone on failure.
-  Future<void> _loadArtistDetail(BrowseItem item, String key, int gen) async {
-    final artist = await _tube.artist(item.browseId);
-    if (_detailStale(key, gen)) return;
-    ArtistDetail? published = artist;
-    final songsPlaylistId = artist?.songsPlaylistId;
-    if (artist != null && songsPlaylistId != null) {
-      try {
-        final full = await _tube.playlist(
-          songsPlaylistId,
-          params: artist.songsPlaylistParams,
-        );
-        if (full != null && !_detailStale(key, gen)) {
-          final merged = _mergePlaylistTracksIntoTopSongs(
-            artist.topSongs,
-            full.tracks,
-          );
-          if (merged != artist.topSongs) {
-            published = artist.copyWith(topSongs: merged);
-          }
-        }
-      } on Object catch (_) {}
-    }
-    if (_detailStale(key, gen)) return;
-    _publishDetail(key, DetailUiState(loading: false, artist: published));
-  }
-
-  /// Merges a songs-playlist track list into the artist's top songs,
-  /// backfilling durations/views and appending missing tracks up to the
-  /// cap. Returns the merged list, or the original when unchanged.
-  List<Track> _mergePlaylistTracksIntoTopSongs(
-    List<Track> topSongs,
-    List<Track> full,
-  ) {
-    final merged = List<Track>.of(topSongs);
-    var changed = false;
-    for (final t in full) {
-      final idx = merged.indexWhere((e) => e.videoId == t.videoId);
-      if (idx >= 0 && idx < merged.length) {
-        final existing = merged[idx];
-        if (existing.videoId == t.videoId || existing.title == t.title) {
-          final enriched = existing.copyWith(
-            durationSec: existing.durationSec > 0
-                ? existing.durationSec
-                : t.durationSec,
-            views: existing.views.trim().isNotEmpty ? existing.views : t.views,
-          );
-          if (enriched != existing) {
-            merged[idx] = enriched;
-            changed = true;
-          }
-        }
-      } else if (merged.length < artistTopSongsCap) {
-        merged.add(t);
-        changed = true;
-      }
-      if (merged.length >= artistTopSongsCap) break;
-    }
-
-    return changed ? merged : topSongs;
-  }
-
-  Future<void> _loadAlbumDetail(BrowseItem item, String key, int gen) async {
-    final album = await _tube.album(item.browseId);
-    if (_detailStale(key, gen)) return;
-    _publishDetail(key, DetailUiState(loading: false, album: album));
-    if (album != null) _stampDetailRatings(key, gen, album.tracks);
-  }
-
-  Future<void> _loadPlaylistDetail(BrowseItem item, String key, int gen) async {
-    final id = playlistIdFrom(item.browseId);
-    if (id == likedPlaylistId) {
-      // The page is built from the library's copy. When that copy is empty
-      // (a load that failed, or a session that just came back) ask again;
-      // the load republishes this page when it lands.
-      if (_liked.isEmpty && !_libraryLoading && hasCookieSession) {
-        unawaited(loadLibrary());
-      }
-      _publishDetail(
-        key,
-        DetailUiState(loading: false, playlist: _likedDetail()),
-      );
-
-      return;
-    }
-    final page = await _fetchPlaylistDetail(item.browseId, item.browseParams);
-    if (_detailStale(key, gen)) return;
-    final tracks = await _playlistTracks(page.detail, id);
-    if (_detailStale(key, gen)) return;
-    final failure = page.failure;
-    if (page.detail == null && tracks.isEmpty && failure != null) {
-      _publishDetail(
-        key,
-        DetailUiState(loading: false, error: friendlyError(failure)),
-      );
-
-      return;
-    }
-    final row = _playlists.where((p) => p.id == id).firstOrNull;
-    final pageDetail = page.detail;
-    final title = pageDetail?.title.trim() ?? '';
-    final subtitle = pageDetail?.subtitle.trim() ?? '';
-    final detail = PlaylistDetail(
-      title: title.isNotEmpty ? title : item.title,
-      subtitle: subtitle.isNotEmpty ? subtitle : item.subtitle,
-      thumbnails: pageDetail?.thumbnails ?? item.thumbnails,
-      id: id,
-      // The account's own lists can be edited; a page that says so itself
-      // wins either way.
-      editable: pageDetail?.editable ?? row != null,
-      tracks: tracks,
-      author: pageDetail?.author ?? (row == null ? null : _libraryOwner(row)),
-    );
-    _publishDetail(key, DetailUiState(loading: false, playlist: detail));
-    _stampDetailRatings(key, gen, tracks);
-  }
-
-  /// Reads a cache from its own file.
-  ///
-  /// The first read after the upgrade still finds the cache in the
-  /// settings file (it held escaped JSON); it is moved to its file
-  /// once and the property is dropped.
-  String? _readCache(String name) {
-    final raw = _caches.read(name);
-    if (raw != null) return raw;
-    final key = _legacyCacheKeys[name];
-    if (key == null) return null;
-    final legacy = _config.get(key);
-    if (legacy.isEmpty) return null;
-    _caches.write(name, legacy);
-    _config.remove(key);
-
-    return legacy;
-  }
-
-  /// Writes a cache to its own file.
-  void _writeCache(String name, String json) => _caches.write(name, json);
-
-  void _scheduleCacheSave(String name, String Function() encode) {
-    _pendingCacheSaves[name] = encode;
-    if (_cacheSaveScheduled) return;
-    _cacheSaveScheduled = true;
-    scheduleMicrotask(_flushCacheSaves);
-  }
-
-  void _flushCacheSaves() {
-    _cacheSaveScheduled = false;
-    if (_pendingCacheSaves.isEmpty) return;
-    final pending = Map.of(_pendingCacheSaves);
-    _pendingCacheSaves.clear();
-    pending.forEach((name, encode) {
-      try {
-        final json = encode();
-        if (_lastCacheJson[name] == json) return;
-        _lastCacheJson[name] = json;
-        _writeCache(name, json);
-      } on Object catch (_) {}
-    });
-  }
-
-  /// Bounds on the enrichment cache: newest entries win, so the cap is
-  /// applied after loading too (a hand-edited or older file can exceed
-  /// it) instead of only on save.
-  void _loadTrackMeta() {
+  Future<void> _loadLocalCaches() async {
+    final db = _localCache;
+    if (db == null) return;
     try {
-      final raw = _readCache('trackMeta');
-      if (raw == null) return;
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map) return;
-      decoded.forEach((k, v) {
-        if (k is String && k.isNotEmpty) {
-          final m = _TrackMeta.fromJson(v);
-          if (m != null) _trackMeta[k] = m;
-        }
+      final storedRecents = await db.loadLocalRecents();
+      final storedMeta = await db.loadTrackMeta();
+      final storedCounts = await db.loadPlayCounts();
+      final storedAvatars = await db.loadArtistAvatars();
+
+      // Preserve anything recorded live while the async startup read ran.
+      final seenRecents = <String>{};
+      _localRecents = [
+        for (final t in [..._localRecents, ...storedRecents])
+          if (t.videoId.isNotEmpty && seenRecents.add(t.videoId)) t,
+      ].take(_localRecentCap).toList();
+
+      storedMeta.forEach((videoId, entry) {
+        _trackMeta.putIfAbsent(videoId, () => entry);
       });
       if (_trackMeta.length > _trackMetaCap) {
         final entries = _trackMeta.entries.toList();
@@ -3834,23 +3693,119 @@ class AppState extends ChangeNotifier {
           ..clear()
           ..addEntries(entries.sublist(entries.length - _trackMetaCap));
       }
-    } on Object catch (_) {}
+
+      final mergedCounts = Map<String, int>.of(storedCounts);
+      _playCounts.forEach((videoId, count) {
+        if (count > (mergedCounts[videoId] ?? 0)) mergedCounts[videoId] = count;
+      });
+      if (mergedCounts.length > _playCountCap) {
+        final entries = mergedCounts.entries.toList()
+          ..sort((a, b) => b.value.compareTo(a.value));
+        _playCounts = Map.fromEntries(entries.take(_playCountCap));
+      } else {
+        _playCounts = mergedCounts;
+      }
+
+      storedAvatars.forEach((channelId, url) {
+        _artistAvatarCache.putIfAbsent(channelId, () => url);
+      });
+      if (_artistAvatarCache.length > _artistAvatarCap) {
+        final entries = _artistAvatarCache.entries.toList();
+        _artistAvatarCache
+          ..clear()
+          ..addEntries(entries.sublist(entries.length - _artistAvatarCap));
+      }
+
+      _safeNotify();
+    } on Object catch (error) {
+      _log.w('Failed loading local SQLite caches: $error');
+    }
+  }
+
+  void _scheduleCacheSave() {
+    if (_localCache == null) return;
+    if (_cacheSaveScheduled) return;
+    _cacheSaveScheduled = true;
+    scheduleMicrotask(_flushCacheSaves);
+  }
+
+  void _flushCacheSaves() {
+    _cacheSaveScheduled = false;
+    final db = _localCache;
+    if (db == null) {
+      _dirtyTrackMeta.clear();
+      _dirtyPlayCounts.clear();
+      _dirtyArtistAvatars.clear();
+      _localRecentsDirty = false;
+
+      return;
+    }
+
+    final metaBatch = Map<String, TrackMetaEntry>.of(_dirtyTrackMeta);
+    final countsBatch = Map<String, int>.of(_dirtyPlayCounts);
+    final avatarsBatch = Map<String, String>.of(_dirtyArtistAvatars);
+    final recentsBatch = _localRecentsDirty
+        ? List<Track>.of(_localRecents)
+        : null;
+
+    _dirtyTrackMeta.clear();
+    _dirtyPlayCounts.clear();
+    _dirtyArtistAvatars.clear();
+    _localRecentsDirty = false;
+
+    if (metaBatch.isEmpty &&
+        countsBatch.isEmpty &&
+        avatarsBatch.isEmpty &&
+        recentsBatch == null) {
+      return;
+    }
+
+    _dbWrites = _dbWrites.then((_) async {
+      try {
+        if (recentsBatch != null) {
+          await db.saveLocalRecents(recentsBatch);
+        }
+        if (metaBatch.isNotEmpty) {
+          await db.saveTrackMeta(metaBatch);
+        }
+        if (countsBatch.isNotEmpty) {
+          await db.savePlayCounts(countsBatch);
+        }
+        if (avatarsBatch.isNotEmpty) {
+          await db.saveArtistAvatars(avatarsBatch);
+        }
+      } on Object catch (error) {
+        _log.w('Failed flushing local SQLite caches: $error');
+      }
+    });
+  }
+
+  void _saveRemoteCounts(
+    String videoId, {
+    int? remotePlayCount,
+    int? remoteLikeCount,
+  }) {
+    final db = _localCache;
+    if (db == null || videoId.isEmpty) return;
+    _dbWrites = _dbWrites.then((_) async {
+      try {
+        await db.saveRemoteCounts(
+          videoId,
+          remotePlayCount: remotePlayCount,
+          remoteLikeCount: remoteLikeCount,
+        );
+      } on Object catch (_) {}
+    });
   }
 
   void _saveTrackMeta() {
-    try {
-      var entries = _trackMeta.entries.toList();
-      if (entries.length > _trackMetaCap) {
-        entries = entries.sublist(entries.length - _trackMetaCap);
-        _trackMeta
-          ..clear()
-          ..addEntries(entries);
-      }
-      _scheduleCacheSave(
-        'trackMeta',
-        () => jsonEncode({for (final e in entries) e.key: e.value.toJson()}),
-      );
-    } on Object catch (_) {}
+    if (_trackMeta.length > _trackMetaCap) {
+      final entries = _trackMeta.entries.toList();
+      _trackMeta
+        ..clear()
+        ..addEntries(entries.sublist(entries.length - _trackMetaCap));
+    }
+    _scheduleCacheSave();
   }
 
   /// Paints cached enrichment onto `t` without network: fuller
@@ -3897,122 +3852,28 @@ class AppState extends ChangeNotifier {
         (t.artists.isEmpty || (t.artists.single.browseId ?? '').isEmpty);
   }
 
-  void _loadLocalRecents() {
-    try {
-      final raw = _readCache('localRecents');
-      if (raw == null) return;
-      final decoded = jsonDecode(raw);
-      if (decoded is! List) return;
-      // Dedupe by track: an older build could append the same song twice
-      // when a queue repeated it, and quick picks would show it twice.
-      final seen = <String>{};
-      _localRecents = decoded
-          .map(_decodeRecentTrack)
-          .whereType<Track>()
-          .where((t) => t.videoId.isNotEmpty && seen.add(t.videoId))
-          .take(_localRecentCap)
-          .toList();
-    } on Object catch (_) {}
-  }
-
-  /// Best-effort decode of one persisted recent; null when the stored
-  /// JSON no longer parses (schema drift must never break startup).
-  static Track? _decodeRecentTrack(dynamic e) {
-    if (e is! Map) return null;
-    try {
-      return Track.fromJson(e.map((k, v) => MapEntry(k.toString(), v)));
-    } on Object catch (_) {
-      return null;
-    }
-  }
-
   void _saveLocalRecents() {
-    try {
-      final recents = _localRecents;
-      _scheduleCacheSave(
-        'localRecents',
-        () => jsonEncode([for (final t in recents) t.toJson()]),
-      );
-    } on Object catch (_) {}
-  }
-
-  void _loadPlayCounts() {
-    try {
-      final raw = _readCache('playCounts');
-      if (raw == null) return;
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map) return;
-      decoded.forEach((k, v) {
-        if (k is String && k.isNotEmpty && v is int && v > 0) {
-          _playCounts[k] = v;
-        }
-      });
-      // The file may predate the cap (or have been edited by hand):
-      // keep the most played and drop the tail, as the save does.
-      if (_playCounts.length > _playCountCap) {
-        final entries = _playCounts.entries.toList()
-          ..sort((a, b) => b.value.compareTo(a.value));
-        _playCounts
-          ..clear()
-          ..addEntries(entries.take(_playCountCap));
-      }
-    } on Object catch (_) {}
+    _localRecentsDirty = true;
+    _scheduleCacheSave();
   }
 
   void _savePlayCounts() {
-    try {
-      var entries = _playCounts.entries.toList();
-      if (entries.length > _playCountCap) {
-        entries.sort((a, b) => b.value.compareTo(a.value));
-        entries = entries.take(_playCountCap).toList();
-        _playCounts
-          ..clear()
-          ..addEntries(entries);
-      }
-      _scheduleCacheSave(
-        'playCounts',
-        () => jsonEncode({for (final e in entries) e.key: e.value}),
-      );
-    } on Object catch (_) {}
-  }
-
-  /// Loads remembered channel avatars so recent artists paint profile
-  /// pictures (not song covers) from the first frame. Empty values
-  /// are negative cache (looked, none found).
-  void _loadArtistAvatars() {
-    try {
-      final raw = _readCache('artistAvatars');
-      if (raw == null) return;
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map) return;
-      decoded.forEach((k, v) {
-        if (k is String && k.isNotEmpty && v is String) {
-          _artistAvatarCache[k] = v;
-        }
-      });
-      if (_artistAvatarCache.length > _artistAvatarCap) {
-        final entries = _artistAvatarCache.entries.toList();
-        _artistAvatarCache
-          ..clear()
-          ..addEntries(entries.sublist(entries.length - _artistAvatarCap));
-      }
-    } on Object catch (_) {}
+    if (_playCounts.length > _playCountCap) {
+      final entries = _playCounts.entries.toList()
+        ..sort((a, b) => b.value.compareTo(a.value));
+      _playCounts = Map.fromEntries(entries.take(_playCountCap));
+    }
+    _scheduleCacheSave();
   }
 
   void _saveArtistAvatars() {
-    try {
-      var entries = _artistAvatarCache.entries.toList();
-      if (entries.length > _artistAvatarCap) {
-        entries = entries.sublist(entries.length - _artistAvatarCap);
-        _artistAvatarCache
-          ..clear()
-          ..addEntries(entries);
-      }
-      _scheduleCacheSave(
-        'artistAvatars',
-        () => jsonEncode({for (final e in entries) e.key: e.value}),
-      );
-    } on Object catch (_) {}
+    if (_artistAvatarCache.length > _artistAvatarCap) {
+      final entries = _artistAvatarCache.entries.toList();
+      _artistAvatarCache
+        ..clear()
+        ..addEntries(entries.sublist(entries.length - _artistAvatarCap));
+    }
+    _scheduleCacheSave();
   }
 
   Future<void> _buildDiscover(int gen) async {
@@ -4139,6 +4000,7 @@ class AppState extends ChangeNotifier {
           // Known profile pictures are never overwritten with a miss.
           if (url.isNotEmpty || !_artistAvatarCache.containsKey(id)) {
             _artistAvatarCache[id] = url;
+            if (url.isNotEmpty) _dirtyArtistAvatars[id] = url;
           }
         }
         _saveArtistAvatars();
@@ -4268,38 +4130,6 @@ class AppState extends ChangeNotifier {
     ];
   }
 
-  /// Keeps an open liked-songs page in step with a like/unlike: the page
-  /// holds a copy of the list, so without this it would only change after
-  /// reopening it.
-  void _refreshLikedPage(String videoId, {Track? likedTrack}) {
-    for (final entry in _details.entries.toList()) {
-      final page = entry.value.playlist;
-      if (page == null || page.id != likedPlaylistId) continue;
-      final rest = page.tracks
-          .where((t) => t.videoId != videoId)
-          .toList(growable: false);
-      _details[entry.key] = DetailUiState(
-        loading: entry.value.loading,
-        playlist: page.copyWith(
-          tracks: likedTrack == null ? rest : [likedTrack, ...rest],
-        ),
-      );
-    }
-  }
-
-  /// Republishes every open liked-songs page from the current list.
-  void _refreshLikedPageTracks() {
-    final tracks = _stampLikedIds(List.of(_liked));
-    for (final entry in _details.entries.toList()) {
-      final page = entry.value.playlist;
-      if (page == null || page.id != likedPlaylistId) continue;
-      _details[entry.key] = DetailUiState(
-        loading: entry.value.loading,
-        playlist: page.copyWith(tracks: tracks),
-      );
-    }
-  }
-
   /// Fetches YouTube's cover for the liked-music playlist.
   ///
   /// The library's "Liked songs" card shows the playlist's own art
@@ -4322,71 +4152,6 @@ class AppState extends ChangeNotifier {
       _updateLikedPlaylistEntry();
       _safeNotify();
     } on Object catch (_) {}
-  }
-
-  /// The canonical playlist page for [browseId], or why it could not be
-  /// read. A raw `PL…` id is asked for as its `VL…` browse id.
-  Future<({PlaylistDetail? detail, Object? failure})> _fetchPlaylistDetail(
-    String browseId,
-    String? params,
-  ) async {
-    try {
-      final pageId = browseId.startsWith('PL') ? 'VL$browseId' : browseId;
-
-      return (
-        detail: await _tube.playlist(pageId, params: params),
-        failure: null,
-      );
-    } on Object catch (error) {
-      return (detail: null, failure: error);
-    }
-  }
-
-  /// The rows a playlist page lists, enriched and stamped.
-  ///
-  /// The page carries them when it has them; some mixes and read-only lists
-  /// only answer through the library row list.
-  Future<List<Track>> _playlistTracks(PlaylistDetail? detail, String id) async {
-    var tracks = detail?.tracks ?? const <Track>[];
-    if (tracks.isEmpty) {
-      try {
-        tracks = await _api.playlistTracks(id);
-      } on Object catch (_) {}
-    }
-    tracks = await _enrichPlaylistTracks(tracks);
-
-    return _stampLikedIds(tracks);
-  }
-
-  /// Resolves the missing credits of [tracks].
-  ///
-  /// Empty credits and distributor placeholders alike resolve through
-  /// InnerTube's watch-next panel.
-  Future<List<Track>> _enrichPlaylistTracks(List<Track> tracks) async {
-    final sparse = tracks
-        .where((t) => t.artists.isEmpty || hasGenericReleaseArtist(t))
-        .toList();
-    if (sparse.isEmpty) return tracks;
-    try {
-      final enriched = await _tube.enrichTracks(sparse);
-      final byId = {for (final t in enriched) t.videoId: t};
-
-      return _stampKnownRatings(
-        tracks.map((t) => byId[t.videoId] ?? t).toList(),
-      );
-    } on Object catch (_) {
-      return tracks;
-    }
-  }
-
-  /// The owner of a library list, when it names one.
-  ArtistRef? _libraryOwner(AccountPlaylist current) {
-    if (current.owner.isEmpty) return null;
-
-    return ArtistRef(
-      current.owner,
-      browseId: current.ownerId.isEmpty ? null : current.ownerId,
-    );
   }
 
   /// The liked songs as a page: the library's own list, shown like any other
@@ -4415,114 +4180,44 @@ class AppState extends ChangeNotifier {
       : _player.state.queue.where((t) => t.videoId == videoId).firstOrNull;
 
   /// Adds [track] to the liked list, or refreshes it when it is already
-  // there, and mirrors the change in an open liked-songs view.
+  /// there. The liked revision refreshes an open liked-songs page.
   void _likeTrack(Track track) {
     final stamped = _withCachedMeta(track).copyWith(rating: RatingStatus.like);
     final videoId = stamped.videoId;
     if (_liked.any((t) => t.videoId == videoId)) {
-      _liked = _liked.map((t) => t.videoId == videoId ? stamped : t).toList();
+      _setLiked(
+        _liked.map((t) => t.videoId == videoId ? stamped : t).toList(),
+      );
     } else {
-      _liked = [stamped, ..._liked];
+      _setLiked([stamped, ..._liked]);
       final count = _likedCount;
       _likedCount = count == null ? null : count + 1;
     }
-    _refreshLikedPage(videoId, likedTrack: stamped);
   }
 
-  /// Removes [videoId] from the liked list and an open liked-songs view.
+  /// Removes [videoId] from the liked list; the liked revision refreshes an
+  /// open liked-songs page.
   void _unlikeTrack(String videoId) {
     final before = _liked.length;
-    _liked = _liked.where((t) => t.videoId != videoId).toList();
+    _setLiked(_liked.where((t) => t.videoId != videoId).toList());
     // Only a like that was actually in the list comes off the count:
     // disliking a song that was never liked must not shrink it.
     if (_liked.length != before) {
       final count = _likedCount;
       _likedCount = count == null ? null : (count - 1).clamp(0, _intCeiling);
     }
-    _refreshLikedPage(videoId);
   }
 
   /// Applies [rating] to the player's track, the rating cache, and every
-  /// view (home rows, detail, playlist pages), notifying listeners.
+  /// view (home rows, detail pages, playlist pages), notifying listeners.
   void _applyRating(String videoId, RatingStatus rating) {
     _player.updateTrackRating(videoId, rating);
     _rating.setCachedRating(videoId, rating);
-    applyRatingToViews(videoId, rating);
     // Home rows keep their own track copies: restamp them from the cache
     // so the tapped like repaints everywhere, not just detail views.
     _activity = _stampKnownRatings(_activity);
     _discover = _stampKnownRatings(_discover);
     home = home.copyWith(shelves: _stampShelves(home.shelves));
-  }
-
-  /// Returns [d] with [update] applied to its album/playlist tracks, or
-  /// null when it shows neither (artist page).
-  DetailUiState? _detailWithRatings(
-    DetailUiState d,
-    Track Function(Track) update,
-  ) {
-    if (d.album case final album?) {
-      return DetailUiState(
-        loading: d.loading,
-        album: AlbumDetail(
-          title: album.title,
-          subtitle: album.subtitle,
-          description: album.description,
-          thumbnails: album.thumbnails,
-          tracks: album.tracks.map(update).toList(),
-          kind: album.kind,
-          year: album.year,
-          artist: album.artist,
-        ),
-        artist: d.artist,
-        error: d.error,
-      );
-    }
-    if (d.playlist case final pl?) {
-      return DetailUiState(
-        loading: d.loading,
-        artist: d.artist,
-        playlist: PlaylistDetail(
-          title: pl.title,
-          subtitle: pl.subtitle,
-          thumbnails: pl.thumbnails,
-          tracks: pl.tracks.map(update).toList(),
-          author: pl.author,
-          id: pl.id,
-          editable: pl.editable,
-        ),
-        error: d.error,
-      );
-    }
-
-    return null;
-  }
-
-  /// Fetches like-state for a detail page's album/playlist tracks and
-  /// stamps it into that page alone (guarded by its own generation), so a
-  /// load finishing behind another page cannot stamp the wrong one.
-  /// Without this pass liked songs never highlight on detail pages.
-  void _stampDetailRatings(String key, int gen, List<Track> tracks) {
-    if (tracks.isEmpty) return;
-    unawaited(
-      _requestTrackRatings(tracks, (statuses) {
-        _log.d(
-          '[rating] detail stamp: ${tracks.length} tracks -> ${statuses.length} known',
-        );
-        if (statuses.isEmpty || _detailStale(key, gen)) return;
-        final current = _details[key];
-        if (current == null) return;
-        final stamped = _detailWithRatings(
-          current,
-          (t) => statuses[t.videoId] == null
-              ? t
-              : t.copyWith(rating: statuses[t.videoId]),
-        );
-        if (stamped == null) return;
-        _details[key] = stamped;
-        _safeNotify();
-      }),
-    );
   }
 
   /// Batch-resolves like states and track lengths for the Up Next queue
@@ -4607,42 +4302,6 @@ class AppState extends ChangeNotifier {
     if (ratings.isNotEmpty) _player.updateTrackRatings(ratings);
   }
 
-  /// Batch-resolves ratings for [tracks], using the cache first.
-  Future<void> _requestTrackRatings(
-    List<Track> tracks,
-    void Function(Map<String, RatingStatus>) onComplete,
-  ) async {
-    if (!ratingsAvailable) return;
-    final pending = tracks
-        .map((t) => t.videoId)
-        .where((id) => id.isNotEmpty)
-        .toSet();
-    final cached = <String, RatingStatus>{};
-    final missing = <String>[];
-    for (final id in pending) {
-      final known = _rating.knownRating(id);
-      if (known != null) {
-        cached[id] = known;
-      } else {
-        missing.add(id);
-      }
-    }
-    if (missing.isNotEmpty) {
-      try {
-        final fetched = await _tube.ratings(missing);
-        // Drop logged-out INDIFFERENTs contradicting local LIKE knowledge
-        // (also covers likes tapped mid-fetch).
-        final trusted = {
-          for (final e in fetched.entries)
-            if (_trustNetworkRating(e.key, e.value)) e.key: e.value,
-        };
-        _rating.setCachedRatings(trusted);
-        cached.addAll(trusted);
-      } on Object catch (_) {}
-    }
-    onComplete(cached);
-  }
-
   /// Whether [videoId] belongs to the signed-in liked tracks.
   bool _isLikedTrack(String videoId) => _liked.any((t) => t.videoId == videoId);
 
@@ -4686,6 +4345,7 @@ class AppState extends ChangeNotifier {
       final n = await _tube.viewCount(videoId);
       if (n > 0) {
         _ytmPlays[videoId] = n;
+        _saveRemoteCounts(videoId, remotePlayCount: n);
         _safeNotify();
       }
 
@@ -4952,7 +4612,9 @@ class AppState extends ChangeNotifier {
       return;
     }
     // Every new entry is a listen: quick picks ranks by this.
-    _playCounts[track.videoId] = (_playCounts[track.videoId] ?? 0) + 1;
+    final nextCount = (_playCounts[track.videoId] ?? 0) + 1;
+    _playCounts = {..._playCounts, track.videoId: nextCount};
+    _dirtyPlayCounts[track.videoId] = nextCount;
     _savePlayCounts();
     _activity = [
       _stampKnownRating(track),
@@ -5010,14 +4672,16 @@ class AppState extends ChangeNotifier {
     // that only sliders and time labels listen to, instead of rebuilding
     // the whole tree twice a second.
     if (prev != null && isProgressOnlyUpdate(prev, s)) {
-      progressTick.value++;
+      _progressTick++;
+      _safeNotify();
 
       return;
     }
     // Volume-only changes (slider drags) get their own tick for the
     // same reason: the volume slider listens to it, nobody else pays.
     if (prev != null && isVolumeOnlyUpdate(prev, s)) {
-      volumeTick.value++;
+      _volumeTick++;
+      _safeNotify();
 
       return;
     }
@@ -5038,7 +4702,7 @@ class AppState extends ChangeNotifier {
     final cached = _paletteCache[url];
     if (cached != null) {
       _coverPalette = cached;
-      paletteTick.value++;
+      _paletteTick++;
       _safeNotify();
 
       return;
@@ -5050,12 +4714,14 @@ class AppState extends ChangeNotifier {
           .map((b) => Color.fromRGBO(b.$1, b.$2, b.$3, 1))
           .toList();
       _paletteCache[url] = colors;
-      paletteTick.value++;
+      _paletteTick++;
       final hold = _paletteHoldUntil;
       if (hold != null && DateTime.now().isBefore(hold)) {
         // Transition running: hold the result instead of rebuilding
-        // (and starting the wash animation) mid-slide.
+        // (and starting the wash animation) mid-slide; the palette tick
+        // still publishes so washes that read the cache repaint.
         _pendingPalette = colors;
+        _safeNotify();
 
         return;
       }
@@ -5237,7 +4903,7 @@ class AppState extends ChangeNotifier {
   /// session's leftovers as its own.
   void _clearLibraryLists() {
     ++_libraryGen;
-    _liked = [];
+    _setLiked([]);
     _rating.setLikedIds({});
     _rating.clearCachedRatings();
     _playlists = [];
@@ -5245,19 +4911,12 @@ class AppState extends ChangeNotifier {
     _discover = [];
     _recentArtists = [];
     _subscribed.clear();
+    _refreshSubscribedSnapshot();
     _artists = [];
     // The liked list's own cover and count are account-shaped too: kept,
     // they would label the next account's card with this one's numbers.
     _likedCount = null;
     _likedCover = null;
-    // Pages cached from the old account must not answer for the new one:
-    // `_ensureDetail` would serve a browse id it already holds without
-    // refetching. The page the nav stack is showing is kept, so signing
-    // out does not leave it blank; every page under it is dropped.
-    final open = _detailKey(detailItem);
-    _details.removeWhere((key, _) => key != open);
-    _detailGens.clear();
-    _detailLoading.clear();
     _albumInfoCache.clear();
     _artistPageCache.clear();
     _ownChannelIdLoaded = false;
@@ -5292,14 +4951,14 @@ class AppState extends ChangeNotifier {
     if (_pendingPalette case final pending?) {
       _coverPalette = pending;
       _pendingPalette = null;
-      paletteTick.value++;
+      _paletteTick++;
       changed = true;
     }
     if (!_nowReady) {
       _nowReady = true;
       changed = true;
     }
-    if (changed) notifyListeners();
+    if (changed) _safeNotify();
   }
 }
 

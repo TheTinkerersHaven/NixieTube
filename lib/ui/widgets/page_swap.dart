@@ -87,7 +87,7 @@ class NixiePageTransitionsBuilder extends PageTransitionsBuilder {
     Animation<double> secondaryAnimation,
     Widget child,
   ) {
-    if (reducedMotionOf(context)) {
+    if (readReducedMotion(context)) {
       // Reduced motion: the page fades in on its own, with no travel and no
       // scale, and the page below stays where it is.
       return FadeTransition(

@@ -4,6 +4,7 @@
 
 import 'dart:io';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/artwork/artwork_store.dart';
@@ -15,6 +16,7 @@ import 'package:nixietube/sys/lastfm.dart';
 import 'package:nixietube/sys/mpris.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/state/app_messages.dart';
 import 'package:nixietube/ui/widgets/app_message_host.dart';
 import 'package:nixietube/ui/widgets/player_dock.dart';
 
@@ -60,8 +62,19 @@ Future<AppState> _bootShell(WidgetTester tester) async {
   addTearDown(discord.dispose);
   final lastfm = LastFmService(config: config);
 
+  final messages = AppMessages();
   await tester.pumpWidget(
-    NixieTubeApp(state: state, mpris: mpris, discord: discord, lastfm: lastfm),
+    playerScope(
+      state,
+      ProviderScope(
+        overrides: [appMessagesProvider.overrideWith(() => messages)],
+        child: NixieTubeApp(
+          mpris: mpris,
+          discord: discord,
+          lastfm: lastfm,
+        ),
+      ),
+    ),
   );
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 100));

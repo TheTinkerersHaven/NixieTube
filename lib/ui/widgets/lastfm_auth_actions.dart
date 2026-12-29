@@ -5,23 +5,26 @@
 // (the pending token, the in-flight flag and the failure notice), so
 // both screens stay free of duplicated bookkeeping.
 
+import 'dart:async' show unawaited;
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:nixietube/sys/lastfm.dart';
-import 'package:nixietube/ui/app_state.dart';
-import 'package:provider/provider.dart';
+import 'package:nixietube/sys/haptics.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
+import 'package:nixietube/ui/state/service_providers.dart';
 
 /// The Last.fm sign-in actions, including the failure notice.
-class LastFmAuthActions extends StatefulWidget {
+class LastFmAuthActions extends ConsumerStatefulWidget {
   /// Creates the sign-in actions, which read the service and the app state
   /// from the widgets above them.
   const LastFmAuthActions({super.key});
 
   @override
-  State<LastFmAuthActions> createState() => _LastFmAuthActionsState();
+  ConsumerState<LastFmAuthActions> createState() => _LastFmAuthActionsState();
 }
 
-class _LastFmAuthActionsState extends State<LastFmAuthActions> {
+class _LastFmAuthActionsState extends ConsumerState<LastFmAuthActions> {
   bool _busy = false;
   bool _failed = false;
   String? _token;
@@ -32,8 +35,8 @@ class _LastFmAuthActionsState extends State<LastFmAuthActions> {
       _failed = false;
       _busy = true;
     });
-    final lastfm = context.read<LastFmService>();
-    final app = context.read<AppState>();
+    final lastfm = ref.read(lastfmServiceProvider);
+    final app = ref.read(appStateProvider.notifier);
     final fresh = await lastfm.requestToken();
     if (!mounted) return;
     if (fresh == null) {
@@ -45,13 +48,20 @@ class _LastFmAuthActionsState extends State<LastFmAuthActions> {
     if (mounted) setState(() => _busy = false);
   }
 
+  /// Reopens the browser at the token's approval page.
+  void _reopenBrowser(String token) {
+    final lastfm = ref.read(lastfmServiceProvider);
+    final app = ref.read(appStateProvider.notifier);
+    unawaited(app.openUrl(lastfm.authorizeUrl(token)));
+  }
+
   /// Confirms the token the user approved in the browser.
   Future<void> _complete(String token) async {
     setState(() {
       _failed = false;
       _busy = true;
     });
-    final lastfm = context.read<LastFmService>();
+    final lastfm = ref.read(lastfmServiceProvider);
     final ok = await lastfm.completeAuth(token);
     if (!mounted) return;
     if (ok) {
@@ -79,20 +89,18 @@ class _LastFmAuthActionsState extends State<LastFmAuthActions> {
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             M3EFilledButton(
-              onPressed: _busy ? null : () => _complete(token),
+              onPressed: _busy ? null : Haptics.tapThen(() => _complete(token)),
               child: Text(_busy ? 'Verifying…' : "I've authorized it"),
             ),
             // The token is short-lived: if it expired before the
             // approval, a fresh one is the way forward — without
             // leaving the settings.
             M3ETextButton(
-              onPressed: _busy ? null : _requestToken,
+              onPressed: _busy ? null : Haptics.tapThen(_requestToken),
               child: const Text('Get a new token'),
             ),
             M3ETextButton(
-              onPressed: () => context.read<AppState>().openUrl(
-                context.read<LastFmService>().authorizeUrl(token),
-              ),
+              onPressed: Haptics.tapThen(() => _reopenBrowser(token)),
               child: const Text('Reopen browser'),
             ),
           ],
@@ -121,7 +129,7 @@ class _LastFmAuthActionsState extends State<LastFmAuthActions> {
         ],
         if (token == null)
           M3EFilledButton(
-            onPressed: _busy ? null : _requestToken,
+            onPressed: _busy ? null : Haptics.tapThen(_requestToken),
             child: Text(_busy ? 'Requesting…' : 'Connect with last.fm'),
           )
         else

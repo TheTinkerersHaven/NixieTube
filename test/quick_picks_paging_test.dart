@@ -4,6 +4,7 @@
 
 import 'dart:io';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/artwork/artwork_store.dart';
@@ -14,9 +15,11 @@ import 'package:nixietube/core/player/player_controller.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/screens/home_screen.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
+import 'package:nixietube/ui/state/player_providers.dart'
+    show playerControllerProvider;
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/cards.dart';
-import 'package:provider/provider.dart';
 
 import 'fakes.dart';
 
@@ -122,12 +125,15 @@ Future<AppState> _boot(WidgetTester tester, {int songs = 20}) async {
 
 Future<void> _pumpHome(WidgetTester tester, AppState state) async {
   await tester.pumpWidget(
-    MaterialApp(
-      theme: buildTheme(),
-      home: Scaffold(
-        body: ChangeNotifierProvider.value(
-          value: state,
-          child: const HomeScreen(),
+    ProviderScope(
+      overrides: [
+        appStateProvider.overrideWith(() => state),
+        playerControllerProvider.overrideWithValue(state.player),
+      ],
+      child: MaterialApp(
+        theme: buildTheme(),
+        home: const Scaffold(
+          body: HomeScreen(),
         ),
       ),
     ),

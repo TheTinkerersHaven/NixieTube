@@ -2,6 +2,7 @@
 
 import 'dart:io';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
@@ -11,8 +12,10 @@ import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/core/player/player_controller.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
+import 'package:nixietube/ui/state/player_providers.dart'
+    show playerControllerProvider;
 import 'package:nixietube/ui/widgets/album_panel.dart';
-import 'package:provider/provider.dart';
 
 import 'fakes.dart';
 import 'mock_dio.dart';
@@ -23,6 +26,16 @@ const _collageCells = 4;
 const _trackDurationSec = 200;
 const _thumbWidthPx = 640;
 const _thumbHeightPx = 360;
+
+/// Pumps [child] under the scope the panel's action row reads the app
+/// state from.
+Widget _scopedPanel(AppState state, Widget child) => ProviderScope(
+  overrides: [
+    appStateProvider.overrideWith(() => state),
+    playerControllerProvider.overrideWithValue(state.player),
+  ],
+  child: child,
+);
 
 void main() {
   group('AlbumPlaylistView sort logic', () {
@@ -83,11 +96,11 @@ void main() {
       );
       addTearDown(state.dispose);
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: ChangeNotifierProvider.value(
-              value: state,
-              child: const AlbumPlaylistView(
+        _scopedPanel(
+          state,
+          const MaterialApp(
+            home: Scaffold(
+              body: AlbumPlaylistView(
                 title: 'Album',
                 subtitle: '',
                 description: '',
@@ -188,11 +201,11 @@ void main() {
       bool showViews,
     ) {
       return tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: ChangeNotifierProvider.value(
-              value: state,
-              child: AlbumPlaylistView(
+        _scopedPanel(
+          state,
+          MaterialApp(
+            home: Scaffold(
+              body: AlbumPlaylistView(
                 title: 'Album',
                 subtitle: '',
                 description: '',
@@ -226,11 +239,11 @@ void main() {
     testWidgets('hides play counts when disabled', (tester) async {
       final state = await bootState();
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: ChangeNotifierProvider.value(
-              value: state,
-              child: const AlbumPlaylistView(
+        _scopedPanel(
+          state,
+          const MaterialApp(
+            home: Scaffold(
+              body: AlbumPlaylistView(
                 title: 'Album',
                 subtitle: '',
                 description: '',
@@ -302,11 +315,11 @@ void main() {
       ];
       final state = await bootCollage();
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: ChangeNotifierProvider.value(
-              value: state,
-              child: AlbumPlaylistView(
+        _scopedPanel(
+          state,
+          MaterialApp(
+            home: Scaffold(
+              body: AlbumPlaylistView(
                 title: 'Playlist',
                 subtitle: '',
                 description: '',
@@ -355,11 +368,11 @@ void main() {
 
     Future<void> pumpPanel(WidgetTester tester, AppState state) async {
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: ChangeNotifierProvider.value(
-              value: state,
-              child: const AlbumPlaylistView(
+        _scopedPanel(
+          state,
+          const MaterialApp(
+            home: Scaffold(
+              body: AlbumPlaylistView(
                 title: 'Record',
                 subtitle: '',
                 description: '',

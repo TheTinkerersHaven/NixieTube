@@ -9,25 +9,25 @@
 // the source lockup instead, because a static badge between the lyrics tools
 // and the overflow read as a third kind of button.
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:nixietube/core/models/stream_quality.dart';
-import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/state/player_providers.dart'
+    show playerStateProvider;
 import 'package:nixietube/ui/theme.dart';
-import 'package:provider/provider.dart';
 
 /// Codec and bitrate of the playing stream, as one small pill.
 ///
 /// Draws nothing until a stream has been resolved, and on a phone drops
 /// the "kbps" suffix: the header there shares its width with the source
 /// label, and the number alone already reads as a bitrate next to a codec.
-class QualityPill extends StatelessWidget {
+class QualityPill extends ConsumerWidget {
   /// Creates the pill from whichever stream the player reports.
   const QualityPill({super.key});
 
   @override
-  Widget build(BuildContext context) {
-    final quality = context.select<AppState, StreamQuality?>(
-      (s) => s.playerState.quality,
+  Widget build(BuildContext context, WidgetRef ref) {
+    final quality = ref.watch(
+      playerStateProvider.select((s) => s.quality),
     );
     if (quality == null || quality.isEmpty) return const SizedBox.shrink();
     final scheme = Theme.of(context).colorScheme;

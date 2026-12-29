@@ -2,12 +2,11 @@
 // what is remembered, and how an artist name becomes a cache key.
 
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:nixietube/database/local_cache.dart';
 import 'package:nixietube/sys/artist_logo.dart';
-import 'package:nixietube/sys/cache_store.dart';
 import 'package:nixietube/sys/musicbrainz.dart';
 import 'package:nixietube/sys/theaudiodb.dart';
 import 'package:nixietube/sys/wikipedia.dart';
@@ -25,12 +24,12 @@ const _audioDbLogo = 'https://r2.theaudiodb.com/images/media/artist/logo/x.png';
 /// Sources one full lookup touches: the artist search and its relations.
 const _musicbrainzCallsPerLookup = 2;
 
-/// A fresh cache dir for one test.
-String _tempDir() {
-  final dir = Directory.systemTemp.createTempSync('nixie_logos');
-  addTearDown(() => dir.deleteSync(recursive: true));
+/// A fresh in-memory SQLite cache for one test.
+LocalCache _newCache() {
+  final cache = LocalCache.inMemory();
+  addTearDown(cache.close);
 
-  return dir.path;
+  return cache;
 }
 
 /// MusicBrainz: the artist search, then the relations that name the
@@ -104,7 +103,7 @@ Dio _audioDb({String logo = _audioDbLogo, void Function()? onRequest}) =>
 
 /// A resolver over the scripted sources.
 ArtistLogoService _service({
-  required String dir,
+  required LocalCache cache,
   Dio? musicbrainz,
   Dio? wikipedia,
   Dio? audioDb,
@@ -116,14 +115,14 @@ ArtistLogoService _service({
   ),
   wikipedia: WikipediaService(dio: wikipedia ?? _wikidata()),
   audioDb: TheAudioDbService(dio: audioDb ?? _audioDb()),
-  cache: CacheStore(dir: dir),
+  localCache: cache,
   now: now,
 );
 
 void main() {
   test('the press-kit logo comes before the database one', () async {
     final candidates = await _service(
-      dir: _tempDir(),
+      cache: _newCache(),
     ).candidates(_artist);
 
     expect(candidates, hasLength(2));
@@ -139,7 +138,7 @@ void main() {
   test('without a Wikidata entity only the database is asked', () async {
     // No relations at all: no Q-ID to follow.
     final candidates = await _service(
-      dir: _tempDir(),
+      cache: _newCache(),
       musicbrainz: mockDio(
         (options) async => options.uri.path == '/ws/2/artist/'
             ? (
@@ -160,7 +159,7 @@ void main() {
 
   test('the same address from two sources is offered once', () async {
     final candidates = await _service(
-      dir: _tempDir(),
+      cache: _newCache(),
       wikipedia: mockDio(
         (_) async => (
           200,
@@ -185,9 +184,9 @@ void main() {
   });
 
   test('a miss is remembered, so the next session asks nothing', () async {
-    final dir = _tempDir();
+    final cache = _newCache();
     final first = await _service(
-      dir: dir,
+      cache: cache,
       wikipedia: _wikidata(file: ''),
       audioDb: _audioDb(logo: ''),
     ).candidates(_artist);
@@ -195,7 +194,7 @@ void main() {
 
     var calls = 0;
     final second = await _service(
-      dir: dir,
+      cache: cache,
       musicbrainz: _musicbrainz(onRequest: () => calls++),
       wikipedia: _wikidata(file: '', onRequest: () => calls++),
       audioDb: _audioDb(logo: '', onRequest: () => calls++),
@@ -205,10 +204,10 @@ void main() {
   });
 
   test('a miss is asked again once its budget is spent', () async {
-    final dir = _tempDir();
+    final cache = _newCache();
     final now = DateTime.utc(2026, 6);
     await _service(
-      dir: dir,
+      cache: cache,
       wikipedia: _wikidata(file: ''),
       audioDb: _audioDb(logo: ''),
       now: () => now,
@@ -216,7 +215,7 @@ void main() {
 
     var calls = 0;
     final later = await _service(
-      dir: dir,
+      cache: cache,
       musicbrainz: _musicbrainz(onRequest: () => calls++),
       wikipedia: _wikidata(file: '', onRequest: () => calls++),
       audioDb: _audioDb(logo: '', onRequest: () => calls++),
@@ -227,13 +226,13 @@ void main() {
   });
 
   test('a found logo outlives a miss', () async {
-    final dir = _tempDir();
+    final cache = _newCache();
     final now = DateTime.utc(2026, 6);
-    await _service(dir: dir, now: () => now).candidates(_artist);
+    await _service(cache: cache, now: () => now).candidates(_artist);
 
     var calls = 0;
     final later = await _service(
-      dir: dir,
+      cache: cache,
       musicbrainz: _musicbrainz(onRequest: () => calls++),
       now: () => now.add(const Duration(days: 40)),
     ).candidates(_artist);
@@ -244,7 +243,7 @@ void main() {
   test('two pages asking at once pay for one lookup', () async {
     var calls = 0;
     final service = _service(
-      dir: _tempDir(),
+      cache: _newCache(),
       musicbrainz: _musicbrainz(onRequest: () => calls++),
     );
     final answers = await Future.wait([

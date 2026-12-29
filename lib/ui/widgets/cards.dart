@@ -3,6 +3,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/sys/haptics.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/artwork_image.dart';
 import 'package:nixietube/ui/widgets/browse_menu.dart';
@@ -65,7 +66,7 @@ class BrowseCard extends StatelessWidget {
         ? (cardW - cardPadding * 2).clamp(_minArtSize, _desktopArtSize)
         : _desktopArtSize;
     final card = InkWell(
-      onTap: onTap,
+      onTap: Haptics.tapThen(onTap),
       child: Container(
         width: cardW,
         padding: EdgeInsets.all(cardPadding),
@@ -166,7 +167,7 @@ class TrackRailCard extends StatelessWidget {
         ? (cardW - cardPadding * 2).clamp(_minArtSize, _desktopArtSize)
         : _desktopArtSize;
     final card = InkWell(
-      onTap: onTap,
+      onTap: Haptics.tapThen(onTap),
       child: Container(
         width: cardW,
         padding: EdgeInsets.all(cardPadding),
@@ -299,7 +300,7 @@ class QuickPickCard extends StatelessWidget {
       child: ClipRRect(
         borderRadius: borderRadius,
         child: InkWell(
-          onTap: onTap,
+          onTap: Haptics.tapThen(onTap),
           child: AspectRatio(
             aspectRatio: 1,
             child: Stack(
@@ -404,7 +405,7 @@ class SimilarArtistCard extends StatelessWidget {
     const artGap = 8.0;
 
     return InkWell(
-      onTap: onTap,
+      onTap: Haptics.tapThen(onTap),
       child: Container(
         width: 160,
         padding: EdgeInsets.all(padding),

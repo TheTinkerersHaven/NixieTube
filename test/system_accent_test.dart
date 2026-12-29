@@ -266,13 +266,15 @@ void main() {
 
     const accent = Color(0xFF00FF7F);
     await tester.pumpWidget(
-      NixieTubeApp(
-        state: state,
-        mpris: mpris,
-        discord: discord,
-        lastfm: lastfm,
-        // No session bus in a test: the reader is handed the colour.
-        systemAccent: () async => accent,
+      playerScope(
+        state,
+        NixieTubeApp(
+          mpris: mpris,
+          discord: discord,
+          lastfm: lastfm,
+          // No session bus in a test: the reader is handed the colour.
+          systemAccent: () async => accent,
+        ),
       ),
     );
     await tester.pump();

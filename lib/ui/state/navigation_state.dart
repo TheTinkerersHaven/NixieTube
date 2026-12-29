@@ -146,3 +146,50 @@ class NavigationState {
 
   void _publish() => _pages = List<NavEntry>.unmodifiable(_stack);
 }
+
+/// The owner of the navigation stack, kept apart from the app state so
+/// the stack logic stays independent and testable. The app state publishes
+/// its snapshot through the app state provider on every change.
+class NavigationController {
+  /// Creates a controller with the initial stack (just the home page).
+  NavigationController() : _state = NavigationState();
+
+  final NavigationState _state;
+
+  /// The page showing now.
+  NavEntry get top => _state.top;
+
+  /// The current screen.
+  Screen get screen => _state.screen;
+
+  /// The detail item being displayed, null outside detail screens.
+  BrowseItem? get detailItem => _state.detailItem;
+
+  /// Whether the user can navigate back.
+  bool get canGoBack => _state.canGoBack;
+
+  /// The stack, oldest first, as an immutable snapshot.
+  List<NavEntry> get pages => _state.pages;
+
+  /// The most recent top-level destination below the current pushed screen,
+  /// null at a root destination.
+  Screen? get parentScreen {
+    for (var i = _state.pages.length - 2; i >= 0; i--) {
+      final screen = _state.pages[i].screen;
+      if (screen != Screen.detail && screen != Screen.settings) return screen;
+    }
+
+    return null;
+  }
+
+  /// Pushes [screen], returning whether the stack changed.
+  bool go(Screen screen, {BrowseItem? detail}) =>
+      _state.go(screen, detail: detail);
+
+  /// Pops one page, returning whether the stack changed.
+  bool goBack() => _state.goBack();
+
+  /// Drops the page the Navigator popped for us, returning whether the
+  /// stack changed.
+  bool popped(int id) => _state.popped(id);
+}

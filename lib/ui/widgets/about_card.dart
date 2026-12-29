@@ -1,9 +1,12 @@
 // About card for artist bios: clipped text with a "Show more" dialog
 // that only appears when the text is actually clipped.
 
+import 'dart:async' show unawaited;
+
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/ui/theme.dart';
+import 'package:nixietube/ui/widgets/haptic_dialog.dart';
 
 /// About card used beside (or under) the top songs. Takes its natural
 /// height; "Show more" only appears when the text is actually clipped.
@@ -22,39 +25,41 @@ class AboutCard extends StatelessWidget {
   final bool fillHeight;
 
   void _showMore(BuildContext context) {
-    showDialog(
-      context: context,
-      builder: (dialogContext) => Dialog(
-        child: SizedBox(
-          width: 480,
-          child: Padding(
-            padding: const EdgeInsets.all(spaceLg),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'About',
-                  style: Theme.of(dialogContext).textTheme.titleLarge,
-                ),
-                const SizedBox(height: spaceMd),
-                Flexible(
-                  child: SingleChildScrollView(
-                    child: Text(
-                      text,
-                      style: Theme.of(dialogContext).textTheme.bodyMedium,
+    unawaited(
+      showHapticDialog<void>(
+        context: context,
+        builder: (dialogContext) => Dialog(
+          child: SizedBox(
+            width: 480,
+            child: Padding(
+              padding: const EdgeInsets.all(spaceLg),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'About',
+                    style: Theme.of(dialogContext).textTheme.titleLarge,
+                  ),
+                  const SizedBox(height: spaceMd),
+                  Flexible(
+                    child: SingleChildScrollView(
+                      child: Text(
+                        text,
+                        style: Theme.of(dialogContext).textTheme.bodyMedium,
+                      ),
                     ),
                   ),
-                ),
-                const SizedBox(height: spaceMd),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: M3ETextButton(
-                    onPressed: () => Navigator.of(dialogContext).pop(),
-                    child: const Text('Close'),
+                  const SizedBox(height: spaceMd),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: M3ETextButton(
+                      onPressed: () => Navigator.of(dialogContext).pop(),
+                      child: const Text('Close'),
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),

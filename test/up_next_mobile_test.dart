@@ -17,7 +17,6 @@ import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/screens/now_playing_screen.dart';
 import 'package:nixietube/ui/widgets/track_row.dart';
-import 'package:provider/provider.dart';
 
 import 'fakes.dart';
 
@@ -90,9 +89,11 @@ Future<AppState> _bootUpNext(
   addTearDown(state.dispose);
   player.playTracks(_queue);
   await tester.pumpWidget(
-    ChangeNotifierProvider.value(
-      value: state,
-      child: const MaterialApp(home: Scaffold(body: TabsColumn(initialTab: 0))),
+    playerScope(
+      state,
+      const MaterialApp(
+        home: Scaffold(body: TabsColumn(initialTab: 0)),
+      ),
     ),
   );
   state.openNow();

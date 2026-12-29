@@ -3,11 +3,16 @@
 
 import 'dart:async' show unawaited;
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/sys/haptics.dart';
 import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
 import 'package:nixietube/ui/state/pinned_picks_state.dart';
+import 'package:nixietube/ui/state/player_providers.dart'
+    show playerStateProvider;
 import 'package:nixietube/ui/state/quick_picks.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/artwork_image.dart';
@@ -16,7 +21,6 @@ import 'package:nixietube/ui/widgets/loading_placeholders.dart';
 import 'package:nixietube/ui/widgets/rails.dart';
 import 'package:nixietube/ui/widgets/screen_list.dart';
 import 'package:nixietube/ui/widgets/track_row.dart';
-import 'package:provider/provider.dart';
 import 'package:silky_scroll/silky_scroll.dart';
 import 'package:skeletonizer/skeletonizer.dart';
 
@@ -58,7 +62,7 @@ const int _maxQuickPickCols = 6;
 /// sections: Discover, Listen Again, Forgotten favorites, New releases,
 /// Albums made for you and the remaining personalized feed rows, with the
 /// trending rows (the user's country, then worldwide) last.
-class HomeScreen extends StatelessWidget {
+class HomeScreen extends ConsumerWidget {
   /// Creates the home screen; it reads its state from the context.
   const HomeScreen({super.key});
 
@@ -197,7 +201,7 @@ class HomeScreen extends StatelessWidget {
   /// (feed order, locale-aware). Hidden while the feed loads or when
   /// it carries no chips — never hardcoded.
   Widget _moods(BuildContext context, AppState state) {
-    final moods = context.select<AppState, List<String>>((s) => s.home.moods);
+    final moods = state.home.moods;
     if (moods.isEmpty) return const SizedBox.shrink();
 
     return Column(
@@ -213,7 +217,7 @@ class HomeScreen extends StatelessWidget {
 
               return ActionChip(
                 label: Text(mood),
-                onPressed: () => state.searchAndGo(mood),
+                onPressed: Haptics.selectThen(() => state.searchAndGo(mood)),
               );
             },
           ),
@@ -403,8 +407,10 @@ class HomeScreen extends StatelessWidget {
           tapTargetSize: MaterialTapTargetSize.shrinkWrap,
         ),
         onPressed: loading
-            ? () {}
-            : () => state.playSongs(tracks, 0, sourceName: 'Discover'),
+            ? null
+            : Haptics.tapThen(
+                () => state.playSongs(tracks, 0, sourceName: 'Discover'),
+              ),
         child: const Text('Play all'),
       ),
       itemCount: tracks.length,
@@ -424,40 +430,48 @@ class HomeScreen extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     // HomeUiState is immutable (copyWith reassigns), so select detects
     // changes by identity; the other fields it reads are all reassigned
     // values too. The screen therefore rebuilds only when the home feed
     // or one of its personalization inputs actually changes.
-    final home = context.select<AppState, HomeUiState>((s) => s.home);
-    final account = context.select<AppState, String?>((s) => s.account);
-    final activity = context.select<AppState, List<Track>>((s) => s.activity);
+    final home = ref.watch(homeStateProvider.select((s) => s.home));
+    final account = ref.watch(
+      accountStateProvider.select((s) => s.account),
+    );
+    final activity = ref.watch(
+      homeStateProvider.select((s) => s.activity),
+    );
     // Reassigned (not mutated) on history import, so these selects
     // fire and quick picks re-rank. Local bumps mutate in place but
     // always ride with an activity reassignment, which rebuilds anyway.
-    final playCounts = context.select<AppState, Map<String, int>>(
-      (s) => s.playCounts,
+    final playCounts = ref.watch(
+      homeStateProvider.select((s) => s.playCounts),
     );
-    final historyTracks = context.select<AppState, List<Track>>(
-      (s) => s.historyTracks,
+    final historyTracks = ref.watch(
+      homeStateProvider.select((s) => s.historyTracks),
     );
-    final discover = context.select<AppState, List<Track>>((s) => s.discover);
-    final discoverLoading = context.select<AppState, bool>(
-      (s) => s.discoverLoading,
+    final discover = ref.watch(
+      homeStateProvider.select((s) => s.discover),
     );
-    final liked = context.select<AppState, List<Track>>((s) => s.liked);
-    final pins = context.select<AppState, List<ShelfItem>>(
-      (s) => s.pinnedPicks,
+    final discoverLoading = ref.watch(
+      homeStateProvider.select((s) => s.discoverLoading),
     );
-    final accountAvatar = context.select<AppState, String?>(
-      (s) => s.accountAvatar,
+    final liked = ref.watch(
+      libraryStateProvider.select((s) => s.liked),
+    );
+    final pins = ref.watch(
+      homeStateProvider.select((s) => s.pinnedPicks),
+    );
+    final accountAvatar = ref.watch(
+      accountStateProvider.select((s) => s.accountAvatar),
     );
     // The grid's own readiness: liked songs and recent activity, not the
     // whole library (playlists and artists take longer).
-    final quickPicksLoading = context.select<AppState, bool>(
-      (s) => s.quickPicksLoading,
+    final quickPicksLoading = ref.watch(
+      homeStateProvider.select((s) => s.quickPicksLoading),
     );
-    final state = context.read<AppState>();
+    final state = ref.read(appStateProvider.notifier);
     // Phones stack the sections a little tighter than the desktop does.
     final sectionGap = homeSectionSpacingOf(context);
     // Each feed owns its own sections and its own skeleton: the
@@ -832,7 +846,7 @@ List<ShelfItem> orderQuickPicks({
 ///
 /// Art-diverse, so the same cover never shows twice, with user pins
 /// first. Play/shuffle follow the displayed order.
-class _QuickPicksGrid extends StatefulWidget {
+class _QuickPicksGrid extends ConsumerStatefulWidget {
   const _QuickPicksGrid({required this.songs, this.pins = const []});
 
   /// Recent songs, most recent first (duplicates already removed).
@@ -843,10 +857,10 @@ class _QuickPicksGrid extends StatefulWidget {
   final List<ShelfItem> pins;
 
   @override
-  State<_QuickPicksGrid> createState() => _QuickPicksGridState();
+  ConsumerState<_QuickPicksGrid> createState() => _QuickPicksGridState();
 }
 
-class _QuickPicksGridState extends State<_QuickPicksGrid> {
+class _QuickPicksGridState extends ConsumerState<_QuickPicksGrid> {
   /// Pages the phone grid sideways; unused (and untouched) on wide
   /// windows, where the grid renders in one block.
   final PageController _controller = PageController();
@@ -863,9 +877,9 @@ class _QuickPicksGridState extends State<_QuickPicksGrid> {
 
   @override
   Widget build(BuildContext context) {
-    final state = context.read<AppState>();
-    final playingId = context.select<AppState, String?>(
-      (s) => s.playerState.current?.videoId,
+    final state = ref.read(appStateProvider.notifier);
+    final playingId = ref.watch(
+      playerStateProvider.select((s) => s.current?.videoId),
     );
 
     return LayoutBuilder(
@@ -1003,7 +1017,9 @@ class _QuickPicksGridState extends State<_QuickPicksGrid> {
           return Semantics(
             onLongPressHint: 'Pin or unpin to quick picks',
             child: GestureDetector(
-              onLongPress: () => state.togglePin(item),
+              onLongPress: Haptics.longPressThen(
+                () => state.togglePin(item),
+              ),
               child: t,
             ),
           );
@@ -1032,10 +1048,12 @@ class _QuickPicksGridState extends State<_QuickPicksGrid> {
                 ),
                 onPressed: playList.isEmpty
                     ? null
-                    : () => state.playSongs(
-                        playList,
-                        0,
-                        sourceName: 'Quick picks',
+                    : Haptics.tapThen(
+                        () => state.playSongs(
+                          playList,
+                          0,
+                          sourceName: 'Quick picks',
+                        ),
                       ),
               ),
               IconButton(
@@ -1055,9 +1073,11 @@ class _QuickPicksGridState extends State<_QuickPicksGrid> {
                 ),
                 onPressed: playList.isEmpty
                     ? null
-                    : () => state.playShuffled(
-                        playList,
-                        sourceName: 'Quick picks',
+                    : Haptics.tapThen(
+                        () => state.playShuffled(
+                          playList,
+                          sourceName: 'Quick picks',
+                        ),
                       ),
               ),
             ],
@@ -1185,7 +1205,7 @@ class _PageDots extends StatelessWidget {
               label: 'Page ${i + 1} of $count',
               child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
-                onTap: () => onSelect(i),
+                onTap: Haptics.selectThen(() => onSelect(i)),
                 // A fixed slot per dot, so the row keeps its width and
                 // the other dots do not shift as the pill moves.
                 child: SizedBox(
@@ -1293,16 +1313,16 @@ class _PersonalHeading extends StatelessWidget {
 /// Liked songs list: rows under a header with Play all. Fills the height
 /// given by the parent (grid height on wide windows, 400px when stacked)
 /// with the rows scrolling inside a measured column.
-class _LikedSideList extends StatelessWidget {
+class _LikedSideList extends ConsumerWidget {
   const _LikedSideList({required this.liked});
 
   final List<Track> liked;
 
   @override
-  Widget build(BuildContext context) {
-    final state = context.read<AppState>();
-    final playingId = context.select<AppState, String?>(
-      (s) => s.playerState.current?.videoId,
+  Widget build(BuildContext context, WidgetRef ref) {
+    final state = ref.read(appStateProvider.notifier);
+    final playingId = ref.watch(
+      playerStateProvider.select((s) => s.current?.videoId),
     );
     final note = state.likedLoadNote;
 
@@ -1323,7 +1343,9 @@ class _LikedSideList extends StatelessWidget {
             ),
             onPressed: liked.isEmpty
                 ? null
-                : () => state.playSongs(liked, 0, sourceName: 'Liked songs'),
+                : Haptics.tapThen(
+                    () => state.playSongs(liked, 0, sourceName: 'Liked songs'),
+                  ),
             child: const Text('Play all'),
           ),
         ),
@@ -1408,7 +1430,7 @@ bool isLeftoverShelf(String title, {required bool showingPersonalPicks}) {
 /// five per column) that scroll sideways, keeping the section one screen
 /// tall — unless [songRail] asks for the cover treatment: shelves with
 /// browsables always render as a horizontal cover rail.
-class _ShelfSection extends StatelessWidget {
+class _ShelfSection extends ConsumerWidget {
   const _ShelfSection({required this.shelf, this.title, this.songRail = false});
 
   final Shelf shelf;
@@ -1424,10 +1446,10 @@ class _ShelfSection extends StatelessWidget {
   final bool songRail;
 
   @override
-  Widget build(BuildContext context) {
-    final state = context.read<AppState>();
-    final playingId = context.select<AppState, String?>(
-      (s) => s.playerState.current?.videoId,
+  Widget build(BuildContext context, WidgetRef ref) {
+    final state = ref.read(appStateProvider.notifier);
+    final playingId = ref.watch(
+      playerStateProvider.select((s) => s.current?.videoId),
     );
     final songs = shelf.items
         .whereType<SongItem>()
@@ -1528,7 +1550,9 @@ class _ShelfSection extends StatelessWidget {
                 )
               else
                 M3ETextButton(
-                  onPressed: () => unawaited(state.loadMoreShelf(shelf)),
+                  onPressed: Haptics.tapThen(
+                    () => unawaited(state.loadMoreShelf(shelf)),
+                  ),
                   child: const Text('Load more'),
                 ),
             ],

@@ -4,8 +4,8 @@
 
 import 'dart:io';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/artwork/artwork_store.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
@@ -14,9 +14,13 @@ import 'package:nixietube/core/player/player_controller.dart';
 import 'package:nixietube/sys/lastfm.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
-import 'package:nixietube/ui/screens/detail_screen.dart';
+import 'package:nixietube/ui/screens/album_detail_screen.dart';
+import 'package:nixietube/ui/state/album_detail_providers.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
+import 'package:nixietube/ui/state/player_providers.dart'
+    show playerControllerProvider;
 import 'package:nixietube/ui/theme.dart';
-import 'package:provider/provider.dart';
+import 'package:nixietube/ui/widgets/more_menu_button.dart';
 
 import 'fakes.dart';
 
@@ -73,15 +77,19 @@ Future<AppState> _pumpAlbum(WidgetTester tester) async {
     ),
   );
   await tester.pumpWidget(
-    MaterialApp(
-      theme: buildTheme(),
-      home: Scaffold(
-        body: ChangeNotifierProvider.value(
-          value: state,
-          child: ChangeNotifierProvider.value(
-            value: lastfm,
-            child: const DetailScreen(),
-          ),
+    ProviderScope(
+      overrides: [
+        appStateProvider.overrideWith(() => state),
+        playerControllerProvider.overrideWithValue(state.player),
+        albumDetailRepositoryProvider.overrideWithValue(
+          AlbumDetailRepository(tube: tube),
+        ),
+        ratingsServiceProvider.overrideWithValue(state.rating),
+      ],
+      child: MaterialApp(
+        theme: buildTheme(),
+        home: const Scaffold(
+          body: AlbumDetailScreen(),
         ),
       ),
     ),
@@ -103,10 +111,17 @@ void main() {
   testWidgets('album view menu offers the popup actions', (tester) async {
     await _pumpAlbum(tester);
 
-    expect(
-      find.byWidgetPredicate((w) => w is M3EPopupMenuButton),
-      findsOneWidget,
+    expect(find.byType(MoreMenuButton), findsOneWidget);
+    // The ⋮ is the app's standard trigger: a flat icon button, not a
+    // tonal or text-styled M3E button.
+    final trigger = tester.widget<IconButton>(
+      find.descendant(
+        of: find.byType(MoreMenuButton),
+        matching: find.byType(IconButton),
+      ),
     );
+    expect(trigger.tooltip, 'More actions');
+    expect(trigger.style?.backgroundColor, isNull);
     await _openMenu(tester);
 
     expect(find.text('Add to queue'), findsOneWidget);

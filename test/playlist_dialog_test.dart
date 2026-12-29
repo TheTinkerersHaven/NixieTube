@@ -7,6 +7,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
@@ -18,8 +19,8 @@ import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/core/player/player_controller.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
 import 'package:nixietube/ui/widgets/playlist_dialog.dart';
-import 'package:provider/provider.dart';
 
 import 'fakes.dart';
 
@@ -139,9 +140,11 @@ void main() {
     expect(state.playlists.where((p) => p.id != '__liked'), hasLength(2));
 
     await tester.pumpWidget(
-      ChangeNotifierProvider.value(
-        value: state,
-        child: const MaterialApp(home: Scaffold(body: PlaylistPickerDialog())),
+      ProviderScope(
+        overrides: [appStateProvider.overrideWith(() => state)],
+        child: const MaterialApp(
+          home: Scaffold(body: PlaylistPickerDialog()),
+        ),
       ),
     );
     expect(find.byType(M3ELoadingIndicator), findsNothing);

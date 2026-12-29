@@ -3,23 +3,27 @@
 // the bio right after the songs and the rails last, all in the page's
 // single scroll view.
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/models/models.dart';
-import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/sys/haptics.dart';
+import 'package:nixietube/ui/app_state.dart' show Screen;
+import 'package:nixietube/ui/state/app_state_provider.dart';
+import 'package:nixietube/ui/state/player_providers.dart'
+    show playerStateProvider;
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/about_card.dart';
 import 'package:nixietube/ui/widgets/artist_action_group.dart';
 import 'package:nixietube/ui/widgets/rails.dart';
 import 'package:nixietube/ui/widgets/track_row.dart';
-import 'package:provider/provider.dart';
 
 /// How many top songs the phone page previews (one column of five).
 const int _topSongsCap = 5;
 
 /// Compact stacked content for the artist page on phones, rendered
 /// under the banner hero by `ArtistScreen`.
-class ArtistPanelMobile extends StatelessWidget {
+class ArtistPanelMobile extends ConsumerWidget {
   /// Builds the panel for `artist`, reading the playing track from the app
   /// state above it.
   const ArtistPanelMobile({super.key, required this.artist});
@@ -28,10 +32,10 @@ class ArtistPanelMobile extends StatelessWidget {
   final ArtistDetail artist;
 
   @override
-  Widget build(BuildContext context) {
-    final state = context.read<AppState>();
-    final playingId = context.select<AppState, String?>(
-      (s) => s.playerState.current?.videoId,
+  Widget build(BuildContext context, WidgetRef ref) {
+    final state = ref.read(appStateProvider.notifier);
+    final playingId = ref.watch(
+      playerStateProvider.select((s) => s.current?.videoId),
     );
     final hasSongs = artist.topSongs.isNotEmpty;
     final hasBio = artist.description.trim().isNotEmpty;
@@ -84,7 +88,10 @@ class ArtistPanelMobile extends StatelessWidget {
                 ),
               ),
               if (seeAll != null) ...[
-                M3ETextButton(onPressed: seeAll, child: const Text('See all')),
+                M3ETextButton(
+                  onPressed: Haptics.tapThen(seeAll),
+                  child: const Text('See all'),
+                ),
                 const SizedBox(width: spaceSm),
               ],
               ArtistPlayAllButton(artist: artist),

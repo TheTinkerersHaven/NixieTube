@@ -8,10 +8,8 @@
 // no network at all. An answer that came back empty is not cached: a single
 // released this morning has nothing today and everything next week.
 
-import 'dart:convert' show jsonDecode, jsonEncode;
-
-import 'package:nixietube/core/models/models.dart' show Track;
-import 'package:nixietube/sys/cache_store.dart' show CacheStore;
+import 'package:nixietube/core/models/models.dart' show ReleaseKind, Track;
+import 'package:nixietube/database/local_cache.dart' show LocalCache;
 import 'package:nixietube/sys/deezer.dart' show DeezerAlbum, DeezerService;
 import 'package:nixietube/sys/lastfm.dart'
     show cleanInfoTitle, lastfmArtistName;
@@ -209,15 +207,18 @@ class FactsService {
     WikipediaService? wikipedia,
     TheAudioDbService? audioDb,
     DeezerService? deezer,
-    CacheStore? cache,
+    this.localCache,
     this.ttl = factsTtl,
     DateTime Function()? now,
   }) : _musicbrainz = musicbrainz ?? MusicBrainzService(),
        _wikipedia = wikipedia ?? WikipediaService(),
        _audioDb = audioDb ?? TheAudioDbService(),
        _deezer = deezer ?? DeezerService(),
-       _cache = cache ?? CacheStore(),
        _now = now ?? DateTime.now;
+
+  /// SQLite database backing cached track and album facts, or null for
+  /// memory-only tests.
+  final LocalCache? localCache;
 
   /// How long an answer stays good.
   final Duration ttl;
@@ -226,7 +227,6 @@ class FactsService {
   final WikipediaService _wikipedia;
   final TheAudioDbService _audioDb;
   final DeezerService _deezer;
-  final CacheStore _cache;
   final DateTime Function() _now;
 
   /// Cached answers, oldest first, with the moment each was fetched.
@@ -235,9 +235,6 @@ class FactsService {
   /// Answers being assembled, so two panels asking at once pay for one.
   final Map<String, Future<TrackFacts>> _pendingTracks = {};
   final Map<String, Future<AlbumFacts>> _pendingAlbums = {};
-
-  /// Set once the cache file has been read, so the first lookup pays for it.
-  bool _loaded = false;
 
   /// The facts about [track]: its genres, its release context and a
   /// paragraph about the artist.
@@ -297,8 +294,8 @@ class FactsService {
     String artist,
     String title,
   ) async {
-    final cached = _read(key);
-    if (cached != null) return TrackFacts.fromJson(cached);
+    final cached = await _readTrack(key, track, artist, title);
+    if (cached != null) return cached;
 
     final recording = await _musicbrainz.lookupRecording(
       artist,
@@ -323,7 +320,7 @@ class FactsService {
       aboutSource: about.source,
       releaseSource: release.source,
     );
-    _write(key, facts.toJson(), empty: facts.isEmpty);
+    await _writeTrack(key, track, artist, facts);
 
     return facts;
   }
@@ -336,8 +333,8 @@ class FactsService {
     String album,
     String year,
   ) async {
-    final cached = _read(key);
-    if (cached != null) return AlbumFacts.fromJson(cached);
+    final cached = await _readAlbum(key, artist, album);
+    if (cached != null) return cached;
 
     final releaseFuture = _musicbrainz.lookupRelease(
       artist,
@@ -363,7 +360,7 @@ class FactsService {
       release: facts,
       releaseSource: facts == null ? FactsSource.none : source,
     );
-    _write(key, factsOut.toJson(), empty: factsOut.isEmpty);
+    await _writeAlbum(key, artist, album, factsOut);
 
     return factsOut;
   }
@@ -416,7 +413,7 @@ class FactsService {
     String artist,
   ) async {
     if (performer != null) {
-      final WikipediaSummary? linked;
+      WikipediaSummary? linked;
       if (performer.wikipedia.isNotEmpty) {
         linked = await _wikipedia.summary(performer.wikipedia);
       } else if (performer.wikidata.isNotEmpty) {
@@ -424,7 +421,10 @@ class FactsService {
       } else {
         linked = null;
       }
-      if (linked != null && linked.extract.isNotEmpty) {
+      if (linked != null &&
+          linked.extract.isNotEmpty &&
+          !linked.isAboutATimeSpan &&
+          !linked.isAboutAName) {
         return (
           text: linked.extract,
           url: linked.url,
@@ -441,7 +441,8 @@ class FactsService {
     final searched = title == null ? null : await _wikipedia.summary(title);
     if (searched != null &&
         searched.extract.isNotEmpty &&
-        !searched.isAboutATimeSpan) {
+        !searched.isAboutATimeSpan &&
+        !searched.isAboutAName) {
       return (
         text: searched.extract,
         url: searched.url,
@@ -498,10 +499,156 @@ class FactsService {
     );
   }
 
-  /// The cached answer for [key], or null when there is none or it has
-  /// aged past [ttl].
-  Map<String, Object?>? _read(String key) {
-    _loadCache();
+  /// The cached track answer for [key], or null when absent or aged past [ttl].
+  Future<TrackFacts?> _readTrack(
+    String key,
+    Track track,
+    String artist,
+    String title,
+  ) async {
+    final mem = _readMemory(key);
+    if (mem != null) return TrackFacts.fromJson(mem);
+    final db = localCache;
+    if (db == null) return null;
+    final stored = await db.loadTrackFacts(
+      videoId: track.videoId,
+      artistName: artist,
+      cleanTitle: title,
+    );
+    if (stored == null) return null;
+    final at = DateTime.fromMillisecondsSinceEpoch(
+      stored.fetchedAt,
+      isUtc: true,
+    );
+    if (_now().toUtc().difference(at) > ttl) return null;
+    final facts = TrackFacts(
+      genres: stored.genres,
+      album: stored.album,
+      label: stored.label,
+      released: stored.released,
+      about: stored.about,
+      aboutSource: _sourceOf(stored.aboutSource),
+      releaseSource: _sourceOf(stored.releaseSource),
+    );
+    if (facts.isEmpty) return null;
+    _rememberInMemory(key, _Stored(at, facts.toJson()));
+
+    return facts;
+  }
+
+  /// The cached album answer for [key], or null when absent or aged past [ttl].
+  Future<AlbumFacts?> _readAlbum(
+    String key,
+    String artist,
+    String album,
+  ) async {
+    final mem = _readMemory(key);
+    if (mem != null) return AlbumFacts.fromJson(mem);
+    final db = localCache;
+    if (db == null) return null;
+    final stored = await db.loadAlbumFacts(
+      artistName: artist,
+      albumTitle: album,
+    );
+    if (stored == null) return null;
+    final at = DateTime.fromMillisecondsSinceEpoch(
+      stored.fetchedAt,
+      isUtc: true,
+    );
+    if (_now().toUtc().difference(at) > ttl) return null;
+    final releaseSource = _sourceOf(stored.releaseSource);
+    final hasRelease =
+        stored.releaseDate.isNotEmpty ||
+        stored.country.isNotEmpty ||
+        stored.label.isNotEmpty ||
+        stored.primaryType.isNotEmpty ||
+        releaseSource != FactsSource.none;
+    final facts = AlbumFacts(
+      genres: stored.genres,
+      about: stored.about,
+      aboutSource: _sourceOf(stored.aboutSource),
+      release: hasRelease
+          ? MusicBrainzRelease(
+              title: stored.title,
+              date: stored.releaseDate,
+              country: stored.country,
+              label: stored.label,
+              primaryType: stored.primaryType,
+            )
+          : null,
+      releaseSource: releaseSource,
+    );
+    if (facts.isEmpty) return null;
+    _rememberInMemory(key, _Stored(at, facts.toJson()));
+
+    return facts;
+  }
+
+  /// Remembers [facts] in memory and SQLite. An empty answer is left out so
+  /// it is asked again next session.
+  Future<void> _writeTrack(
+    String key,
+    Track track,
+    String artist,
+    TrackFacts facts,
+  ) async {
+    if (facts.isEmpty) return;
+    final at = _now().toUtc();
+    _rememberInMemory(key, _Stored(at, facts.toJson()));
+    final db = localCache;
+    if (db == null) return;
+    await db.saveTrackFacts(
+      track: track,
+      artistName: artist,
+      genres: facts.genres,
+      album: facts.album,
+      label: facts.label,
+      released: facts.released,
+      about: facts.about,
+      aboutSource: facts.aboutSource == FactsSource.none
+          ? null
+          : facts.aboutSource.name,
+      releaseSource: facts.releaseSource == FactsSource.none
+          ? null
+          : facts.releaseSource.name,
+      fetchedAt: at.millisecondsSinceEpoch,
+    );
+  }
+
+  /// Remembers [facts] in memory and SQLite. An empty answer is left out.
+  Future<void> _writeAlbum(
+    String key,
+    String artist,
+    String album,
+    AlbumFacts facts,
+  ) async {
+    if (facts.isEmpty) return;
+    final at = _now().toUtc();
+    _rememberInMemory(key, _Stored(at, facts.toJson()));
+    final db = localCache;
+    if (db == null) return;
+    final release = facts.release;
+    await db.saveAlbumFacts(
+      artistName: artist,
+      albumTitle: album,
+      genres: facts.genres,
+      about: facts.about,
+      aboutSource: facts.aboutSource == FactsSource.none
+          ? null
+          : facts.aboutSource.name,
+      releaseTitle: release?.title,
+      releaseDate: release?.date,
+      country: release?.country,
+      label: release?.label,
+      kind: _kindFromRelease(release),
+      releaseSource: facts.releaseSource == FactsSource.none
+          ? null
+          : facts.releaseSource.name,
+      fetchedAt: at.millisecondsSinceEpoch,
+    );
+  }
+
+  Map<String, Object?>? _readMemory(String key) {
     final stored = _memory[key];
     if (stored == null) return null;
     if (_now().toUtc().difference(stored.at) > ttl) {
@@ -513,61 +660,32 @@ class FactsService {
     return stored.facts;
   }
 
-  /// Remembers [json] under [key] and rewrites the cache file. An answer
-  /// with nothing in it is left out, so it is asked again next session.
-  void _write(
-    String key,
-    Map<String, Object?> json, {
-    required bool empty,
-  }) {
-    if (empty) return;
-    _loadCache();
+  void _rememberInMemory(String key, _Stored stored) {
     if (_memory.length >= factsCacheCap && !_memory.containsKey(key)) {
       _memory.remove(_memory.keys.first);
     }
-    _memory[key] = _Stored(_now().toUtc(), json);
-    _persist();
+    _memory[key] = stored;
   }
 
-  /// Reads the cache file once, keeping every entry: an aged one is dropped
-  /// when it is asked for, which is also when the file is rewritten.
-  void _loadCache() {
-    if (_loaded) return;
-    _loaded = true;
-    final raw = _cache.read(factsCacheName);
-    if (raw == null) return;
-    try {
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map) return;
-      for (final entry in decoded.entries) {
-        final value = entry.value;
-        if (value is! Map) continue;
-        final at = value['at'];
-        final facts = value['facts'];
-        if (at is! int || facts is! Map) continue;
-        _memory['${entry.key}'] = _Stored(
-          DateTime.fromMillisecondsSinceEpoch(
-            at * _msPerSec,
-            isUtc: true,
-          ),
-          Map<String, Object?>.from(facts),
-        );
+  static String? _kindFromRelease(MusicBrainzRelease? release) {
+    if (release == null) return null;
+    for (final secondary in release.secondaryTypes) {
+      if (secondary.trim().toLowerCase() == 'compilation') {
+        return ReleaseKind.compilation.name;
       }
-    } on Object catch (_) {
-      // A cache written by an older build is simply forgotten.
     }
-  }
-
-  /// Rewrites the cache file from memory, oldest entries first.
-  void _persist() {
-    final out = <String, Object?>{};
-    for (final entry in _memory.entries) {
-      out[entry.key] = {
-        'at': entry.value.at.millisecondsSinceEpoch ~/ _msPerSec,
-        'facts': entry.value.facts,
-      };
+    switch (release.primaryType.trim().toLowerCase()) {
+      case 'album':
+        return ReleaseKind.album.name;
+      case 'ep':
+        return ReleaseKind.ep.name;
+      case 'single':
+        return ReleaseKind.single.name;
+      case 'compilation':
+        return ReleaseKind.compilation.name;
+      default:
+        return null;
     }
-    _cache.write(factsCacheName, jsonEncode(out));
   }
 
   /// [genres] without blanks, repeats or case variants, capped at
@@ -587,9 +705,6 @@ class FactsService {
     return out;
   }
 }
-
-/// Milliseconds in a second: the cache file stores whole seconds.
-const _msPerSec = 1000;
 
 /// One cached answer and when it was fetched.
 class _Stored {

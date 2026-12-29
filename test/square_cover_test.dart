@@ -116,10 +116,7 @@ Future<InnerTube> _tube(
 
     return (404, '{}');
   });
-  final tube = InnerTube(
-    dio: client,
-    squareCoversPath: '${dir.path}/square-covers.json',
-  );
+  final tube = InnerTube(dio: client);
   addTearDown(tube.close);
 
   return tube;
@@ -257,10 +254,7 @@ void main() {
     final dir = Directory.systemTemp.createTempSync('nt-square-test');
     addTearDown(() => dir.deleteSync(recursive: true));
     final client = mockDio((options) => onRequest(options));
-    final tube = InnerTube(
-      dio: client,
-      squareCoversPath: '${dir.path}/square-covers.json',
-    );
+    final tube = InnerTube(dio: client);
     addTearDown(tube.close);
 
     return tube;

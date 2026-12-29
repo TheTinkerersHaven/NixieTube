@@ -1,0 +1,146 @@
+-- Schema for the local metadata database.
+--
+-- This file is included by database.dart. Drift parses the statements and
+-- generates the migration/schema scaffolding; application queries live in
+-- the database class and its repositories.
+
+CREATE TABLE cover_art (
+  cover_id INTEGER PRIMARY KEY,
+  canonical_key TEXT NOT NULL UNIQUE,
+  url TEXT NOT NULL,
+  width INTEGER,
+  height INTEGER,
+  is_square INTEGER NOT NULL CHECK (is_square IN (0, 1)),
+  updated_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE artists (
+  artist_id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  description TEXT,
+  about TEXT,
+  about_source TEXT,
+  about_updated_at INTEGER,
+  avatar_cover_art_id INTEGER REFERENCES cover_art(cover_id) ON DELETE RESTRICT,
+  banner_cover_art_id INTEGER REFERENCES cover_art(cover_id) ON DELETE RESTRICT,
+  updated_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE albums (
+  album_id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  release_year INTEGER,
+  release_date TEXT,
+  country TEXT,
+  kind TEXT,
+  label TEXT,
+  about TEXT,
+  about_source TEXT,
+  about_updated_at INTEGER,
+  release_source TEXT,
+  facts_updated_at INTEGER,
+  cover_art_id INTEGER REFERENCES cover_art(cover_id) ON DELETE RESTRICT,
+  updated_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE songs (
+  video_id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  duration_ms INTEGER CHECK (duration_ms IS NULL OR duration_ms >= 0),
+  release_year INTEGER,
+  release_date TEXT,
+  play_count INTEGER NOT NULL DEFAULT 0 CHECK (play_count >= 0),
+  remote_play_count INTEGER CHECK (remote_play_count IS NULL OR remote_play_count >= 0),
+  remote_play_count_at INTEGER,
+  remote_like_count INTEGER CHECK (remote_like_count IS NULL OR remote_like_count >= 0),
+  remote_like_count_at INTEGER,
+  rating TEXT NOT NULL DEFAULT 'unknown'
+    CHECK (rating IN ('like', 'dislike', 'indifferent', 'unknown')),
+  explicit INTEGER NOT NULL DEFAULT 0 CHECK (explicit IN (0, 1)),
+  cover_art_id INTEGER REFERENCES cover_art(cover_id) ON DELETE RESTRICT,
+  square_cover_art_id INTEGER REFERENCES cover_art(cover_id) ON DELETE RESTRICT,
+  album_id TEXT REFERENCES albums(album_id)
+    ON DELETE SET NULL ON UPDATE CASCADE,
+  enriched_at INTEGER,
+  about TEXT,
+  about_source TEXT,
+  about_updated_at INTEGER,
+  release_source TEXT,
+  facts_updated_at INTEGER,
+  disc_number INTEGER NOT NULL DEFAULT 1 CHECK (disc_number > 0),
+  track_number INTEGER CHECK (track_number IS NULL OR track_number > 0),
+  updated_at INTEGER NOT NULL,
+  UNIQUE (album_id, disc_number, track_number)
+) STRICT;
+
+CREATE TABLE song_artists (
+  video_id TEXT NOT NULL REFERENCES songs(video_id) ON DELETE CASCADE,
+  position INTEGER NOT NULL CHECK (position >= 0),
+  artist_id TEXT NOT NULL REFERENCES artists(artist_id)
+    ON DELETE RESTRICT ON UPDATE CASCADE,
+  PRIMARY KEY (video_id, position),
+  UNIQUE (video_id, artist_id)
+) STRICT;
+
+CREATE TABLE album_artists (
+  album_id TEXT NOT NULL REFERENCES albums(album_id)
+    ON DELETE CASCADE ON UPDATE CASCADE,
+  position INTEGER NOT NULL CHECK (position >= 0),
+  artist_id TEXT NOT NULL REFERENCES artists(artist_id)
+    ON DELETE RESTRICT ON UPDATE CASCADE,
+  PRIMARY KEY (album_id, position),
+  UNIQUE (album_id, artist_id)
+) STRICT;
+
+CREATE TABLE genres (
+  genre_id TEXT PRIMARY KEY,
+  name TEXT NOT NULL COLLATE NOCASE UNIQUE
+) STRICT;
+
+CREATE TABLE song_genres (
+  video_id TEXT NOT NULL REFERENCES songs(video_id) ON DELETE CASCADE,
+  genre_id TEXT NOT NULL REFERENCES genres(genre_id) ON DELETE RESTRICT,
+  position INTEGER NOT NULL CHECK (position >= 0),
+  PRIMARY KEY (video_id, genre_id),
+  UNIQUE (video_id, position)
+) STRICT;
+
+CREATE TABLE album_genres (
+  album_id TEXT NOT NULL REFERENCES albums(album_id)
+    ON DELETE CASCADE ON UPDATE CASCADE,
+  genre_id TEXT NOT NULL REFERENCES genres(genre_id) ON DELETE RESTRICT,
+  position INTEGER NOT NULL CHECK (position >= 0),
+  PRIMARY KEY (album_id, genre_id),
+  UNIQUE (album_id, position)
+) STRICT;
+
+CREATE TABLE artist_logos (
+  artist_key TEXT PRIMARY KEY,
+  fetched_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE artist_logo_urls (
+  artist_key TEXT NOT NULL REFERENCES artist_logos(artist_key) ON DELETE CASCADE,
+  position INTEGER NOT NULL CHECK (position >= 0),
+  url TEXT NOT NULL,
+  source TEXT NOT NULL,
+  PRIMARY KEY (artist_key, position),
+  UNIQUE (artist_key, url)
+) STRICT;
+
+CREATE TABLE recents (
+  video_id TEXT PRIMARY KEY REFERENCES songs(video_id) ON DELETE CASCADE,
+  played_at INTEGER NOT NULL,
+  seq INTEGER NOT NULL CHECK (seq > 0)
+) STRICT;
+
+CREATE INDEX song_artists_artist_id ON song_artists(artist_id);
+CREATE INDEX album_artists_artist_id ON album_artists(artist_id);
+CREATE INDEX song_genres_genre_id ON song_genres(genre_id);
+CREATE INDEX album_genres_genre_id ON album_genres(genre_id);
+CREATE INDEX songs_cover_art_id ON songs(cover_art_id);
+CREATE INDEX songs_square_cover_art_id ON songs(square_cover_art_id);
+CREATE INDEX albums_cover_art_id ON albums(cover_art_id);
+CREATE INDEX artists_avatar_cover_art_id ON artists(avatar_cover_art_id);
+CREATE INDEX artists_banner_cover_art_id ON artists(banner_cover_art_id);
+CREATE INDEX recents_recent ON recents(played_at DESC, seq DESC);

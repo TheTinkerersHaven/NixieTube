@@ -4,21 +4,26 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart' hide RepeatMode;
 import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/core/player/player_state.dart';
+import 'package:nixietube/sys/haptics.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/screens/now_playing_screen.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
+import 'package:nixietube/ui/state/player_providers.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/artwork_image.dart';
+import 'package:nixietube/ui/widgets/haptic_dialog.dart';
+import 'package:nixietube/ui/widgets/more_menu_button.dart';
 import 'package:nixietube/ui/widgets/quality_pill.dart';
 import 'package:nixietube/ui/widgets/share_action.dart';
 import 'package:nixietube/ui/widgets/track_row.dart';
-import 'package:provider/provider.dart';
 
 /// Mobile full-screen view for Now Playing.
-class NowPlayingMobile extends StatefulWidget {
+class NowPlayingMobile extends ConsumerStatefulWidget {
   /// Creates the view for `track`, told which actions the account allows
   /// and what the sleep timer is doing.
   const NowPlayingMobile({
@@ -54,8 +59,28 @@ class NowPlayingMobile extends StatefulWidget {
   final int? sleepEndsAt;
 
   @override
-  State<NowPlayingMobile> createState() => _NowPlayingMobileState();
+  ConsumerState<NowPlayingMobile> createState() => _NowPlayingMobileState();
 }
+
+/// How far a vertical swipe on the stage travels before its drag haptic
+/// reaches full texture.
+const double _swipeHapticTravel = 120.0;
+
+/// How fast a vertical flick has to leave to close the stage or open the
+/// sheet.
+const double _swipeVelocity = 300.0;
+
+/// The drag tracker's shape for the stage's vertical swipe: the texture
+/// tick follows how far the finger has moved, and the commit's own
+/// [Haptics.gestureEnd] supplies the click.
+const _swipeHapticConfig = M3EHapticConfig(
+  vibrateOnLowerBookend: false,
+  vibrateOnUpperBookend: false,
+  deltaProgressForDragThreshold: 0.2,
+  progressBasedDragMinScale: 0.2,
+  progressBasedDragMaxScale: 0.7,
+  minimumDragInterval: Duration(milliseconds: 20),
+);
 
 /// Height the fixed control deck needs under the artwork at text scale 1,
 /// and how much more each extra scale unit adds: the deck is not scaled by
@@ -76,10 +101,11 @@ double _deckBudget(BuildContext context) {
   return _deckBaseDp + (scale - 1) * _deckPerScaleDp;
 }
 
-class _NowPlayingMobileState extends State<NowPlayingMobile> {
-  final M3EMenuController _menuController = M3EMenuController();
+class _NowPlayingMobileState extends ConsumerState<NowPlayingMobile> {
   RatingStatus? _pendingRating;
   String? _pendingVideoId;
+  M3EHapticTracker? _dragHaptics;
+  double _dragTravel = 0;
 
   /// Whether the tabs sheet this view opened is still up. The sheet is a
   /// route of its own, so it outlives this widget: widening the window
@@ -102,7 +128,7 @@ class _NowPlayingMobileState extends State<NowPlayingMobile> {
     super.initState();
     // Fullscreen lyrics was opened from this sheet and has just been
     // left: bring the sheet back on the Lyrics tab.
-    final state = context.read<AppState>();
+    final state = ref.read(appStateProvider.notifier);
     if (state.consumeLyricsSheetPending()) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _openSheet(context, initialTab: 1);
@@ -117,7 +143,7 @@ class _NowPlayingMobileState extends State<NowPlayingMobile> {
       _pendingRating = rating;
       _pendingVideoId = videoId;
     });
-    final state = context.read<AppState>();
+    final state = ref.read(appStateProvider.notifier);
     await state.rateCurrentFeedback(context, rating);
     if (mounted && _pendingVideoId == videoId) {
       setState(() {
@@ -132,10 +158,45 @@ class _NowPlayingMobileState extends State<NowPlayingMobile> {
     unawaited(state.openArtist(artist, widget.track));
   }
 
+  void _onVerticalDragStart(DragStartDetails details) {
+    Haptics.gestureStart();
+    _dragTravel = 0;
+    _dragHaptics = M3EHapticTracker(
+      baseHaptic: Haptics.dragFeedback,
+      config: _swipeHapticConfig,
+    )..start(0, details.globalPosition);
+  }
+
+  void _onVerticalDragUpdate(DragUpdateDetails details) {
+    _dragTravel += details.primaryDelta ?? 0;
+    _dragHaptics?.update(
+      (_dragTravel.abs() / _swipeHapticTravel).clamp(0.0, 1.0),
+      details.globalPosition,
+    );
+  }
+
+  void _onVerticalDragEnd(
+    DragEndDetails details,
+    AppState state,
+    BuildContext context,
+  ) {
+    _dragHaptics = null;
+    _dragTravel = 0;
+    final v = details.primaryVelocity ?? 0;
+    if (v < -_swipeVelocity) {
+      // The sheet's arrival is the haptic; the gesture's own end would
+      // stack a second tick on top of it in the same frame.
+      _openSheet(context);
+    } else {
+      Haptics.gestureEnd();
+      if (v > _swipeVelocity) state.closeNow();
+    }
+  }
+
   void _openSheet(BuildContext context, {int initialTab = 0}) {
     if (_sheetOpen) return;
     _sheetOpen = true;
-    final opened = showModalBottomSheet<void>(
+    final opened = showHapticSheet<void>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Theme.of(context).colorScheme.surface,
@@ -205,26 +266,33 @@ class _NowPlayingMobileState extends State<NowPlayingMobile> {
     return [
       M3EMenuItemButton(
         leadingIcon: const Icon(Icons.link_rounded),
-        onPressed: () =>
-            unawaited(handleNowMenu(context, NowMenuAction.shareLink, track)),
+        onPressed: Haptics.tapThen(
+          () =>
+              unawaited(handleNowMenu(context, NowMenuAction.shareLink, track)),
+        ),
         child: const Text('Copy link'),
       ),
       if (shareEntryAvailable())
         M3EMenuItemButton(
           leadingIcon: const Icon(Icons.share_rounded),
-          onPressed: () => unawaited(
-            shareOrCopy(
-              context,
-              shareTextForTrack(track),
-              subject: track.title,
+          onPressed: Haptics.tapThen(
+            () => unawaited(
+              shareOrCopy(
+                context,
+                shareTextForTrack(track, template: shareTemplateOf(context)),
+                subject: track.title,
+              ),
             ),
           ),
           child: const Text('Share'),
         ),
       M3EMenuItemButton(
         leadingIcon: const Icon(Icons.open_in_new_rounded),
-        onPressed: () =>
-            unawaited(handleNowMenu(context, NowMenuAction.openYoutube, track)),
+        onPressed: Haptics.tapThen(
+          () => unawaited(
+            handleNowMenu(context, NowMenuAction.openYoutube, track),
+          ),
+        ),
         child: const Text('Open in YouTube'),
       ),
       if (widget.signedIn && widget.libraryAvailable)
@@ -236,7 +304,7 @@ class _NowPlayingMobileState extends State<NowPlayingMobile> {
       if (download case final entry?)
         M3EMenuItemButton(
           leadingIcon: Icon(entry.icon),
-          onPressed: entry.onTap,
+          onPressed: Haptics.tapThen(entry.onTap),
           child: Text(entry.label, overflow: TextOverflow.ellipsis),
         ),
       if (widget.hasQueue)
@@ -253,8 +321,9 @@ class _NowPlayingMobileState extends State<NowPlayingMobile> {
               ? Icons.bedtime_rounded
               : Icons.bedtime_outlined,
         ),
-        onPressed: () =>
-            unawaited(handleNowMenu(context, NowMenuAction.sleepTimer, track)),
+        onPressed: () => unawaited(
+          handleNowMenu(context, NowMenuAction.sleepTimer, track),
+        ),
         child: Text(
           sleepMenuLabel(widget.sleepMode, widget.sleepEndsAt),
           overflow: TextOverflow.ellipsis,
@@ -267,16 +336,9 @@ class _NowPlayingMobileState extends State<NowPlayingMobile> {
   /// download state, so reopening it after a download finishes says where
   /// the track stands now.
   Widget _menuAnchor(BuildContext context, AppState state, Track track) =>
-      M3EMenuAnchor(
-        controller: _menuController,
-        style: const M3EMenuStyle(maxWidth: 320),
+      MoreMenuButton(
+        menuStyle: const M3EMenuStyle(maxWidth: 320),
         menuChildren: _buildMenuItems(context, state, track),
-        builder: (context, controller, _) => IconButton(
-          icon: const Icon(Icons.more_vert_rounded),
-          tooltip: 'More actions',
-          onPressed: () =>
-              controller.isOpen ? controller.close() : controller.open(),
-        ),
       );
 
   @override
@@ -296,46 +358,29 @@ class _NowPlayingMobileState extends State<NowPlayingMobile> {
 
   @override
   Widget build(BuildContext context) {
-    final state = context.read<AppState>();
+    final state = ref.read(appStateProvider.notifier);
     final track = widget.track;
+    final player = ref.watch(playerStateProvider);
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
 
-    final playing = context.select<AppState, bool>(
-      (s) => s.playerState.playing,
-    );
-    final loading = context.select<AppState, bool>(
-      (s) => s.playerState.loading,
-    );
-    final shuffle = context.select<AppState, bool>(
-      (s) => s.playerState.shuffle,
-    );
-    final repeatOne = context.select<AppState, bool>(
-      (s) => s.playerState.repeat == RepeatMode.one,
-    );
-    final repeatOff = context.select<AppState, bool>(
-      (s) => s.playerState.repeat == RepeatMode.off,
-    );
-    final hasDuration = context.select<AppState, bool>(
-      (s) => s.playerState.durationMs > 0,
-    );
+    final playing = player.playing;
+    final loading = player.loading;
+    final shuffle = player.shuffle;
+    final repeatOne = player.repeat == RepeatMode.one;
+    final repeatOff = player.repeat == RepeatMode.off;
+    final hasDuration = player.durationMs > 0;
 
-    final sourceName = context.select<AppState, String>(
-      (s) => s.playerState.queueSourceName,
-    );
+    final sourceName = player.queueSourceName;
     final actionPillBg = nowPlayingGlass();
     final actionLayerBg = nowPlayingGlassLayer();
 
     return GestureDetector(
       behavior: HitTestBehavior.translucent,
-      onVerticalDragEnd: (details) {
-        final v = details.primaryVelocity ?? 0;
-        if (v > 300) {
-          state.closeNow();
-        } else if (v < -300) {
-          _openSheet(context);
-        }
-      },
+      onVerticalDragStart: _onVerticalDragStart,
+      onVerticalDragUpdate: _onVerticalDragUpdate,
+      onVerticalDragEnd: (details) =>
+          _onVerticalDragEnd(details, state, context),
       child: Column(
         children: [
           // Top bar: dismiss on left, source context in center,
@@ -345,7 +390,7 @@ class _NowPlayingMobileState extends State<NowPlayingMobile> {
               IconButton(
                 icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 28),
                 tooltip: 'Close',
-                onPressed: state.closeNow,
+                onPressed: Haptics.tapThen(state.closeNow),
               ),
               Expanded(
                 child: Column(
@@ -460,9 +505,11 @@ class _NowPlayingMobileState extends State<NowPlayingMobile> {
                                         i++
                                       ) ...[
                                         InkWell(
-                                          onTap: () => _openArtist(
-                                            state,
-                                            track.artists[i],
+                                          onTap: Haptics.tapThen(
+                                            () => _openArtist(
+                                              state,
+                                              track.artists[i],
+                                            ),
                                           ),
                                           borderRadius: const BorderRadius.all(
                                             Radius.circular(4),
@@ -533,11 +580,17 @@ class _NowPlayingMobileState extends State<NowPlayingMobile> {
                                     ),
                                     onPressed: _pendingRating != null
                                         ? null
-                                        : () => _rate(
-                                            track.rating == RatingStatus.like
+                                        : () {
+                                            final next =
+                                                track.rating ==
+                                                    RatingStatus.like
                                                 ? RatingStatus.indifferent
-                                                : RatingStatus.like,
-                                          ),
+                                                : RatingStatus.like;
+                                            Haptics.toggle(
+                                              next != RatingStatus.indifferent,
+                                            );
+                                            unawaited(_rate(next));
+                                          },
                                   ),
                                   const SizedBox(width: 4),
                                   IconButton(
@@ -570,11 +623,17 @@ class _NowPlayingMobileState extends State<NowPlayingMobile> {
                                     ),
                                     onPressed: _pendingRating != null
                                         ? null
-                                        : () => _rate(
-                                            track.rating == RatingStatus.dislike
+                                        : () {
+                                            final next =
+                                                track.rating ==
+                                                    RatingStatus.dislike
                                                 ? RatingStatus.indifferent
-                                                : RatingStatus.dislike,
-                                          ),
+                                                : RatingStatus.dislike;
+                                            Haptics.toggle(
+                                              next != RatingStatus.indifferent,
+                                            );
+                                            unawaited(_rate(next));
+                                          },
                                   ),
                                 ],
                               ),
@@ -605,7 +664,10 @@ class _NowPlayingMobileState extends State<NowPlayingMobile> {
                               : scheme.onSurfaceVariant,
                           onPressed: loading
                               ? null
-                              : () => state.player.toggleShuffle(),
+                              : () {
+                                  Haptics.toggle(!shuffle);
+                                  state.player.toggleShuffle();
+                                },
                         ),
                         IconButton(
                           icon: const Icon(
@@ -619,7 +681,7 @@ class _NowPlayingMobileState extends State<NowPlayingMobile> {
                           ),
                           onPressed: loading
                               ? null
-                              : () => state.player.previous(),
+                              : Haptics.tapThen(() => state.player.previous()),
                         ),
                         if (loading)
                           const SizedBox(
@@ -653,7 +715,9 @@ class _NowPlayingMobileState extends State<NowPlayingMobile> {
                                 ),
                               ),
                             ),
-                            onPressed: () => state.player.togglePlayPause(),
+                            onPressed: Haptics.tapThen(
+                              () => state.player.togglePlayPause(),
+                            ),
                           ),
                         IconButton(
                           icon: const Icon(Icons.skip_next_rounded, size: 40),
@@ -662,7 +726,9 @@ class _NowPlayingMobileState extends State<NowPlayingMobile> {
                             minimumSize: const Size(56, 56),
                             foregroundColor: scheme.onSurface,
                           ),
-                          onPressed: loading ? null : () => state.player.next(),
+                          onPressed: loading
+                              ? null
+                              : Haptics.tapThen(() => state.player.next()),
                         ),
                         IconButton(
                           icon: Icon(
@@ -676,7 +742,9 @@ class _NowPlayingMobileState extends State<NowPlayingMobile> {
                               : scheme.primary,
                           onPressed: loading
                               ? null
-                              : () => state.player.cycleRepeat(),
+                              : Haptics.tapThen(
+                                  () => state.player.cycleRepeat(),
+                                ),
                         ),
                       ],
                     ),

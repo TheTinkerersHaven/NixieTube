@@ -1,16 +1,19 @@
 // Mobile album and playlist panel: hero glass card, action row and
 // tracklist header scrolling as one unified view with the tracks.
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/models/models.dart';
-import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/sys/haptics.dart';
 import 'package:nixietube/ui/format.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
+import 'package:nixietube/ui/state/player_providers.dart'
+    show playerStateProvider;
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/album_panel.dart';
 import 'package:nixietube/ui/widgets/loading_placeholders.dart';
 import 'package:nixietube/ui/widgets/track_row.dart';
-import 'package:provider/provider.dart';
 import 'package:silky_scroll/silky_scroll.dart';
 import 'package:skeletonizer/skeletonizer.dart';
 
@@ -20,7 +23,7 @@ const double _headerMargin = 16;
 
 /// Mobile stacked layout for albums and playlists, scrolling as a single
 /// unified view with the tracks.
-class AlbumPlaylistViewMobile extends StatelessWidget {
+class AlbumPlaylistViewMobile extends ConsumerWidget {
   /// Creates the phone panel: a hero card and the action row above the
   /// list of `sortedTracks`, all scrolling as one view.
   const AlbumPlaylistViewMobile({
@@ -101,13 +104,15 @@ class AlbumPlaylistViewMobile extends StatelessWidget {
   final bool showViews;
 
   @override
-  Widget build(BuildContext context) {
-    final state = context.read<AppState>();
+  Widget build(BuildContext context, WidgetRef ref) {
+    final state = ref.read(appStateProvider.notifier);
     final scheme = Theme.of(context).colorScheme;
-    final playingId = context.select<AppState, String?>(
-      (s) => s.playerState.current?.videoId,
+    final playingId = ref.watch(
+      playerStateProvider.select((s) => s.current?.videoId),
     );
-    final account = context.select<AppState, String?>((s) => s.account);
+    final account = ref.watch(
+      accountStateProvider.select((s) => s.account),
+    );
     final totalSec = tracks.fold(0, (n, t) => n + t.durationSec);
 
     const sortLabels = ['Default', 'Title', 'Artist', 'Duration'];
@@ -125,7 +130,10 @@ class AlbumPlaylistViewMobile extends StatelessWidget {
             for (var i = 0; i < sortLabels.length; i++)
               M3EPopupMenuItem<int>(value: i, child: Text(sortLabels[i])),
           ],
-          onSelected: onSortChanged,
+          onSelected: (i) {
+            Haptics.select();
+            onSortChanged(i);
+          },
           // A compact pill trigger: tight 32dp box, snug horizontal
           // padding (the button's own touch-target minimum would
           // otherwise keep it taller).
@@ -185,8 +193,13 @@ class AlbumPlaylistViewMobile extends StatelessWidget {
                 child: M3EFilledButton.icon(
                   onPressed: sortedTracks.isEmpty
                       ? null
-                      : () =>
-                            state.playSongs(sortedTracks, 0, sourceName: title),
+                      : Haptics.tapThen(
+                          () => state.playSongs(
+                            sortedTracks,
+                            0,
+                            sourceName: title,
+                          ),
+                        ),
                   icon: const Icon(Icons.play_arrow_rounded),
                   label: const Text('Play'),
                   size: M3EButtonSize.fromBase(
@@ -201,8 +214,12 @@ class AlbumPlaylistViewMobile extends StatelessWidget {
                 child: M3EFilledButton.tonalIcon(
                   onPressed: sortedTracks.isEmpty
                       ? null
-                      : () =>
-                            state.playShuffled(sortedTracks, sourceName: title),
+                      : Haptics.tapThen(
+                          () => state.playShuffled(
+                            sortedTracks,
+                            sourceName: title,
+                          ),
+                        ),
                   icon: const Icon(Icons.shuffle_rounded),
                   label: const Text('Shuffle'),
                   size: M3EButtonSize.fromBase(

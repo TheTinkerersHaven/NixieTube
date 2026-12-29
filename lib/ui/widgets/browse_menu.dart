@@ -7,66 +7,88 @@
 import 'dart:async' show unawaited;
 
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/sys/haptics.dart';
 import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/album_info.dart';
 import 'package:nixietube/ui/widgets/album_panel.dart' show reportEnqueue;
 import 'package:nixietube/ui/widgets/app_message.dart';
+import 'package:nixietube/ui/widgets/haptic_dialog.dart';
 import 'package:nixietube/ui/widgets/share_action.dart';
 import 'package:nixietube/ui/widgets/track_menu_scope.dart';
-import 'package:provider/provider.dart';
 
 /// Menu entries for a browsable card.
 List<Widget> browseMenuItems(BuildContext context, BrowseItem item) {
-  final state = context.read<AppState>();
+  final state = ProviderScope.containerOf(context, listen: false).read(
+    appStateProvider.notifier,
+  );
   final playable = item.browseId.startsWith('MPRE') || item.isPlaylist;
   final albumInfoAvailable = _isAlbumId(item.browseId);
 
   return [
     if (playable)
       M3EMenuItemButton(
-        onPressed: () => unawaited(_playAlbumOrPlaylist(state, context, item)),
+        onPressed: Haptics.tapThen(
+          () => unawaited(_playAlbumOrPlaylist(state, context, item)),
+        ),
         leadingIcon: const Icon(Icons.play_arrow_rounded),
         child: const Text('Play'),
       ),
     if (playable)
       M3EMenuItemButton(
-        onPressed: () =>
-            unawaited(_shuffleAlbumOrPlaylist(state, context, item)),
+        onPressed: Haptics.tapThen(
+          () => unawaited(_shuffleAlbumOrPlaylist(state, context, item)),
+        ),
         leadingIcon: const Icon(Icons.shuffle_rounded),
         child: const Text('Shuffle'),
       ),
     if (playable)
       M3EMenuItemButton(
-        onPressed: () => unawaited(_enqueueAlbumOrPlaylist(context, item)),
+        onPressed: Haptics.tapThen(
+          () => unawaited(_enqueueAlbumOrPlaylist(context, item)),
+        ),
         leadingIcon: const Icon(Icons.queue_music_rounded),
         child: const Text('Add to queue'),
       ),
     M3EMenuItemButton(
-      onPressed: () => state.openBrowsable(item),
+      onPressed: Haptics.tapThen(() => state.openBrowsable(item)),
       leadingIcon: const Icon(Icons.open_in_new_rounded),
       child: const Text('Open'),
     ),
     M3EMenuItemButton(
-      onPressed: () {
+      onPressed: Haptics.tapThen(() {
         unawaited(
           Clipboard.setData(ClipboardData(text: state.browsableLink(item))),
         );
-        reportAppMessage(context, 'Link copied to clipboard.');
-      },
+        reportAppMessage(
+          context,
+          'Link copied to clipboard.',
+          kind: AppMessageKind.success,
+        );
+      }),
       leadingIcon: const Icon(Icons.link_rounded),
       child: const Text('Copy link'),
     ),
     if (shareEntryAvailable())
       M3EMenuItemButton(
-        onPressed: () => unawaited(
-          shareOrCopy(
-            context,
-            shareTextFor(item.title, state.browsableLink(item)),
-            subject: item.title,
+        onPressed: Haptics.tapThen(
+          () => unawaited(
+            shareOrCopy(
+              context,
+              shareTextForRecord(
+                title: item.title,
+                subtitle: item.subtitle,
+                url: state.browsableLink(item),
+                kindLabel: item.kind?.label,
+                template: shareTemplateOf(context),
+              ),
+              subject: item.title,
+            ),
           ),
         ),
         leadingIcon: const Icon(Icons.share_rounded),
@@ -86,18 +108,21 @@ List<Widget> browseMenuItems(BuildContext context, BrowseItem item) {
 bool _isAlbumId(String id) => id.startsWith('MPRE');
 
 Future<void> _showAlbumInfo(BuildContext context, BrowseItem item) async {
-  final state = context.read<AppState>();
+  final state = ProviderScope.containerOf(context, listen: false).read(
+    appStateProvider.notifier,
+  );
   final detail = await state.albumDetailFor(item);
   if (!context.mounted) return;
   if (detail == null) {
     reportAppMessage(
       context,
       "Couldn't load this album — check your connection.",
+      kind: AppMessageKind.failure,
     );
 
     return;
   }
-  await showDialog<void>(
+  await showHapticDialog<void>(
     context: context,
     builder: (dialogContext) => AlertDialog(
       title: const Text('Album info'),
@@ -126,6 +151,7 @@ Future<void> _playAlbumOrPlaylist(
     reportAppMessage(
       context,
       "Couldn't load this list — check your connection.",
+      kind: AppMessageKind.failure,
     );
   }
 }
@@ -136,13 +162,16 @@ Future<void> _enqueueAlbumOrPlaylist(
   BuildContext context,
   BrowseItem item,
 ) async {
-  final state = context.read<AppState>();
+  final state = ProviderScope.containerOf(context, listen: false).read(
+    appStateProvider.notifier,
+  );
   final result = await state.enqueueBrowsable(item);
   if (result == null) {
     if (!context.mounted) return;
     reportAppMessage(
       context,
       "Couldn't load this list — check your connection.",
+      kind: AppMessageKind.failure,
     );
 
     return;
@@ -161,6 +190,7 @@ Future<void> _shuffleAlbumOrPlaylist(
     reportAppMessage(
       context,
       "Couldn't load this list — check your connection.",
+      kind: AppMessageKind.failure,
     );
   }
 }
@@ -195,18 +225,24 @@ class _BrowseMenuTargetState extends State<BrowseMenuTarget>
     // tablet or a sideways phone takes the wide layout and keeps the hold.
     final void Function(LongPressStartDetails)? longPress =
         holdOpensMenu(context)
-        ? (details) => openTrackMenu(
-            context,
-            menuController,
-            position: details.localPosition,
-          )
+        ? (details) {
+            Haptics.longPress();
+            openTrackMenu(
+              context,
+              menuController,
+              position: details.localPosition,
+            );
+          }
         : null;
     Widget wrap(Widget child) => GestureDetector(
-      onSecondaryTapDown: (details) => openTrackMenu(
-        context,
-        menuController,
-        position: details.localPosition,
-      ),
+      onSecondaryTapDown: (details) {
+        Haptics.contextClick();
+        openTrackMenu(
+          context,
+          menuController,
+          position: details.localPosition,
+        );
+      },
       onLongPressStart: longPress,
       child: child,
     );

@@ -1,23 +1,25 @@
 // Library screen: tabbed playlists,
 // artists and liked songs.
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/sys/haptics.dart';
 import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/app_message.dart';
 import 'package:nixietube/ui/widgets/artwork_image.dart';
 import 'package:nixietube/ui/widgets/cards.dart';
 import 'package:nixietube/ui/widgets/detail_header.dart';
+import 'package:nixietube/ui/widgets/haptic_dialog.dart';
 import 'package:nixietube/ui/widgets/player_dock.dart' show playerBarHeight;
 import 'package:nixietube/ui/widgets/rails.dart';
 import 'package:nixietube/ui/widgets/screen_list.dart';
-import 'package:provider/provider.dart';
 import 'package:silky_scroll/silky_scroll.dart';
 
 /// Account library (playlists, artists, liked songs).
-class LibraryScreen extends StatelessWidget {
+class LibraryScreen extends ConsumerWidget {
   /// Builds the library tab; everything it shows is read from the app state
   /// above it.
   const LibraryScreen({super.key});
@@ -25,7 +27,7 @@ class LibraryScreen extends StatelessWidget {
   /// Prompts for a playlist name, creates it, and reports
   /// the outcome in a SnackBar.
   Future<void> _createPlaylist(BuildContext context, AppState state) async {
-    final name = await showDialog<String>(
+    final name = await showHapticDialog<String>(
       context: context,
       builder: (context) => const _NewPlaylistDialog(),
     );
@@ -37,6 +39,7 @@ class LibraryScreen extends StatelessWidget {
       id != null
           ? 'Playlist “$name” created.'
           : 'Could not create the playlist.',
+      kind: id != null ? AppMessageKind.success : AppMessageKind.failure,
     );
   }
 
@@ -49,7 +52,7 @@ class LibraryScreen extends StatelessWidget {
           const Text('Sign in to see your library, likes and playlists.'),
           const SizedBox(height: 12),
           M3EFilledButton(
-            onPressed: () => state.go(Screen.settings),
+            onPressed: Haptics.tapThen(() => state.go(Screen.settings)),
             child: const Text('Open Settings'),
           ),
         ],
@@ -57,14 +60,18 @@ class LibraryScreen extends StatelessWidget {
     );
   }
 
-  Widget _tabs(BuildContext context, AppState state) {
+  Widget _tabs(BuildContext context, WidgetRef ref) {
     // Narrow selects: tabs re-render only for loading-state change
     // and count changes, not for every app notification.
-    final loading = context.select<AppState, bool>(
-      (s) => s.libraryLoading && s.playlists.isEmpty,
+    final loading = ref.watch(
+      libraryStateProvider.select(
+        (s) => s.libraryLoading && s.playlists.isEmpty,
+      ),
     );
-    final counts = context.select<AppState, (int, int)>(
-      (s) => (s.playlists.length, s.artists.length),
+    final counts = ref.watch(
+      libraryStateProvider.select(
+        (s) => (s.playlists.length, s.artists.length),
+      ),
     );
     if (loading) {
       return const Center(child: M3ELoadingIndicator());
@@ -79,8 +86,8 @@ class LibraryScreen extends StatelessWidget {
           Expanded(
             child: TabBarView(
               children: [
-                _playlistsTab(context, state),
-                _artistsTab(context, state),
+                _playlistsTab(ref),
+                _artistsTab(context, ref),
               ],
             ),
           ),
@@ -89,12 +96,13 @@ class LibraryScreen extends StatelessWidget {
     );
   }
 
-  Widget _playlistsTab(BuildContext context, AppState state) {
+  Widget _playlistsTab(WidgetRef ref) {
     // Identity-stable select: identical playlists (unchanged order) do
     // not trigger a layout pass.
-    final playlists = context.select<AppState, List<AccountPlaylist>>(
-      (s) => s.playlists,
+    final playlists = ref.watch(
+      libraryStateProvider.select((s) => s.playlists),
     );
+    final state = ref.read(appStateProvider.notifier);
     if (playlists.isEmpty) {
       return const Center(child: Text('No playlists yet.'));
     }
@@ -132,15 +140,14 @@ class LibraryScreen extends StatelessWidget {
     );
   }
 
-  Widget _artistsTab(BuildContext context, AppState state) {
+  Widget _artistsTab(BuildContext context, WidgetRef ref) {
     // Narrow selects: artist rails rebuild only when roster or
     // listening history changes.
-    final artists = context.select<AppState, List<BrowseItem>>(
-      (s) => s.artists,
+    final artists = ref.watch(libraryStateProvider.select((s) => s.artists));
+    final recent = ref.watch(
+      libraryStateProvider.select((s) => s.recentArtists),
     );
-    final recent = context.select<AppState, List<BrowseItem>>(
-      (s) => s.recentArtists,
-    );
+    final state = ref.read(appStateProvider.notifier);
 
     return screenList(
       children: [
@@ -161,7 +168,9 @@ class LibraryScreen extends StatelessWidget {
               horizontal: 4,
               vertical: 2,
             ),
-            onTap: () => state.go(Screen.detail, detail: a),
+            onTap: Haptics.tapThen(
+              () => state.go(Screen.detail, detail: a),
+            ),
             leading: ArtworkImage(
               a.thumbnails.isEmpty
                   ? null
@@ -184,9 +193,9 @@ class LibraryScreen extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) {
-    final state = context.read<AppState>();
-    final account = context.select<AppState, String?>((s) => s.account);
+  Widget build(BuildContext context, WidgetRef ref) {
+    final state = ref.read(appStateProvider.notifier);
+    final account = ref.watch(accountStateProvider.select((s) => s.account));
 
     // The library is the index of the account's own lists. Opening one
     // pushes a page of its own — albums and playlists share that view — so
@@ -204,13 +213,13 @@ class LibraryScreen extends StatelessWidget {
                 trailing: IconButton(
                   icon: const Icon(Icons.settings_rounded),
                   tooltip: 'Settings',
-                  onPressed: () => state.go(Screen.settings),
+                  onPressed: Haptics.tapThen(() => state.go(Screen.settings)),
                 ),
               ),
               if (account == null)
                 _signInPrompt(context, state)
               else
-                Expanded(child: _tabs(context, state)),
+                Expanded(child: _tabs(context, ref)),
             ],
           ),
         ),

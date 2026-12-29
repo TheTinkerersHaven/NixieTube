@@ -6,6 +6,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
@@ -16,16 +17,20 @@ import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/core/player/player_controller.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
-import 'package:nixietube/ui/screens/detail_screen.dart';
+import 'package:nixietube/ui/screens/album_detail_screen.dart';
+import 'package:nixietube/ui/screens/artist_playlist_detail_screen.dart';
 import 'package:nixietube/ui/screens/home_screen.dart';
 import 'package:nixietube/ui/screens/now_playing_screen.dart';
+import 'package:nixietube/ui/state/album_detail_providers.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
+import 'package:nixietube/ui/state/player_providers.dart'
+    show playerControllerProvider;
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/album_panel.dart';
 import 'package:nixietube/ui/widgets/cards.dart';
 import 'package:nixietube/ui/widgets/loading_placeholders.dart';
 import 'package:nixietube/ui/widgets/lyrics_list.dart';
 import 'package:nixietube/ui/widgets/track_row.dart';
-import 'package:provider/provider.dart';
 import 'package:skeletonizer/skeletonizer.dart';
 
 import 'fakes.dart';
@@ -89,10 +94,13 @@ Future<({AppState state, T tube})> _boot<T extends InnerTube>(
 
 Future<void> _pumpUnder(WidgetTester tester, AppState state, Widget child) {
   return tester.pumpWidget(
-    MaterialApp(
-      theme: buildTheme(),
-      home: Scaffold(
-        body: ChangeNotifierProvider.value(value: state, child: child),
+    playerScope(
+      state,
+      MaterialApp(
+        theme: buildTheme(),
+        home: Scaffold(
+          body: child,
+        ),
       ),
     ),
   );
@@ -144,7 +152,24 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
     final env = await _boot(tester, _GatedTube());
-    await _pumpUnder(tester, env.state, const DetailScreen());
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          appStateProvider.overrideWith(() => env.state),
+          playerControllerProvider.overrideWithValue(env.state.player),
+          albumDetailRepositoryProvider.overrideWithValue(
+            AlbumDetailRepository(tube: env.tube),
+          ),
+          ratingsServiceProvider.overrideWithValue(env.state.rating),
+        ],
+        child: MaterialApp(
+          theme: buildTheme(),
+          home: const Scaffold(
+            body: AlbumDetailScreen(),
+          ),
+        ),
+      ),
+    );
     env.state.go(
       Screen.detail,
       detail: const BrowseItem(
@@ -186,7 +211,6 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
     final env = await _boot(tester, _GatedTube());
-    await _pumpUnder(tester, env.state, const DetailScreen());
     env.state.go(
       Screen.detail,
       detail: const BrowseItem(
@@ -194,6 +218,13 @@ void main() {
         subtitle: '',
         browseId: 'UC123',
         thumbnails: [],
+      ),
+    );
+    await tester.pumpWidget(
+      detailPageHost(
+        state: env.state,
+        tube: env.tube,
+        child: const ArtistPlaylistDetailScreen(),
       ),
     );
     await tester.pump();

@@ -5,14 +5,10 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:nixietube/core/artwork/artwork_store.dart';
-import 'package:nixietube/core/innertube/inner_tube.dart';
-import 'package:nixietube/core/player/player_controller.dart';
+import 'package:nixietube/database/json_migration.dart';
+import 'package:nixietube/database/local_cache.dart';
 import 'package:nixietube/sys/cache_store.dart';
 import 'package:nixietube/sys/sys_config.dart';
-import 'package:nixietube/ui/app_state.dart';
-
-import 'fakes.dart';
 
 void main() {
   group('cache store', () {
@@ -26,43 +22,36 @@ void main() {
 
     tearDown(() => dir.deleteSync(recursive: true));
 
-    test('moves the legacy json properties into their own files', () async {
-      // An install that still carries the caches as settings.
-      final config = SysConfig(configPath: configPath);
-      config.set('home.trackMeta', '{"v1":{"a":[["Artist","UC1"]]}}');
-      config.set('home.playCounts', '{"v1":3}');
+    test(
+      'migrates legacy json properties into SQLite and cleans settings',
+      () async {
+        // An install that still carries the caches as settings.
+        final config = SysConfig(configPath: configPath);
+        config.set('home.trackMeta', '{"v1":{"a":[["Artist","UC1"]]}}');
+        config.set('home.playCounts', '{"v1":3}');
 
-      final tube = InnerTube();
-      final player = PlayerController(engine: FakeEngine(), tube: tube);
-      final art = ArtworkStore(cacheDirPath: '${dir.path}/art');
-      final state = AppState(
-        tube: tube,
-        player: player,
-        art: art,
-        config: config,
-        openUrl: (_) async {},
-      );
+        final cache = await LocalCache.openInMemory();
+        addTearDown(cache.close);
+        final migrator = JsonCacheMigrator(
+          cache: cache,
+          configDirPath: dir.path,
+          cacheDirPath: '${dir.path}/cache',
+          config: config,
+        );
 
-      // The caches are in their files now...
-      expect(
-        File('${dir.path}/trackMeta.json').readAsStringSync(),
-        contains('v1'),
-      );
-      expect(
-        File('${dir.path}/playCounts.json').readAsStringSync(),
-        contains('v1'),
-      );
-      // ...and the settings file holds no json anymore.
-      final settings = File(configPath).readAsStringSync();
-      expect(settings, isNot(contains('home.trackMeta')));
-      expect(settings, isNot(contains('home.playCounts')));
-      expect(settings, isNot(contains('{"v1"')));
+        final report = await migrator.migrate();
+        expect(report.hasFailures, isFalse);
 
-      state.dispose();
-      player.dispose();
-      art.close();
-      tube.close();
-    });
+        // The caches are in SQLite now...
+        expect(await cache.loadPlayCounts(), {'v1': 3});
+        expect(await cache.songArtistIds('v1'), ['UC1']);
+        // ...and the settings file holds no json anymore.
+        final settings = File(configPath).readAsStringSync();
+        expect(settings, isNot(contains('home.trackMeta')));
+        expect(settings, isNot(contains('home.playCounts')));
+        expect(settings, isNot(contains('{"v1"')));
+      },
+    );
 
     test('the cache files survive a restart', () async {
       final store = CacheStore(dir: dir.path);

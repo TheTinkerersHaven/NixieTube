@@ -1,13 +1,17 @@
 import 'dart:async' show unawaited;
 
 import 'package:flutter/widgets.dart' as fm;
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:m3e_core/m3e_core.dart' show M3ELoadingIndicator;
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/sys/facts.dart';
+import 'package:nixietube/sys/haptics.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/format.dart';
-import 'package:provider/provider.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
+import 'package:nixietube/ui/state/player_providers.dart';
+import 'package:nixietube/ui/state/service_providers.dart';
 import 'package:silky_scroll/silky_scroll.dart';
 
 /// The song-info rows for one track: title, artists, album, year, duration,
@@ -18,7 +22,7 @@ import 'package:silky_scroll/silky_scroll.dart';
 /// is fetched on first build, and a track swapped in from the same row
 /// replaces only what the new one carries, so the panel updates in place
 /// while the Now Playing track is enriched.
-class SongInfoView extends StatefulWidget {
+class SongInfoView extends ConsumerStatefulWidget {
   /// Creates the view for a track, drawn with `theme` when the host wants it
   /// to differ from the ambient theme.
   const SongInfoView({
@@ -26,6 +30,8 @@ class SongInfoView extends StatefulWidget {
     required this.track,
     this.theme,
     this.onNavigate,
+    this.showIdentity = true,
+    this.scrollable = true,
   });
 
   /// The track whose details are shown.
@@ -35,16 +41,24 @@ class SongInfoView extends StatefulWidget {
   final ThemeData? theme;
 
   /// Called just before the view opens an artist or album. Hosts that
-  /// show this in a dialog or a bottom sheet (the song-info dialog, the
-  /// mobile Now Playing sheet) pass a callback that dismisses
+  /// show this in a dialog or a bottom sheet (the song card, the song-info
+  /// dialog, the mobile Now Playing sheet) pass a callback that dismisses
   /// themselves, so the page they open is not hidden behind it.
   final VoidCallback? onNavigate;
 
+  /// Whether to show the Title/Artists rows at the top. The song card shows
+  /// them in its header and passes false so they aren't repeated.
+  final bool showIdentity;
+
+  /// Whether the rows scroll in their own list. The song card puts the
+  /// header and the rows in one scroll view, so it passes false.
+  final bool scrollable;
+
   @override
-  State<SongInfoView> createState() => _SongInfoViewState();
+  ConsumerState<SongInfoView> createState() => _SongInfoViewState();
 }
 
-class _SongInfoViewState extends State<SongInfoView> {
+class _SongInfoViewState extends ConsumerState<SongInfoView> {
   late Track _track;
   int? _likeCount;
   int _generation = 0;
@@ -65,7 +79,7 @@ class _SongInfoViewState extends State<SongInfoView> {
     final missingYear = _track.album?.year.trim().isEmpty ?? true;
     if (!missingYear && _likeCount != null) return;
     final generation = ++_generation;
-    final state = context.read<AppState>();
+    final state = ref.read(appStateProvider.notifier);
     final result = await state.resolveSongInfo(_track);
     if (!mounted || generation != _generation) return;
     setState(() {
@@ -101,21 +115,31 @@ class _SongInfoViewState extends State<SongInfoView> {
   @override
   Widget build(BuildContext context) {
     final track = _track;
-    final state = context.read<AppState>();
+    // Commands (navigate, close) read the instance; the rendered values
+    // come from the narrow selection below.
+    final appState = ref.read(appStateProvider.notifier);
+    // Only the fields this row renders; a config or transport change that
+    // does not touch them does not rebuild it.
+    final snapshot = ref.watch(
+      playerStateProvider.select(
+        (state) => (
+          currentVideoId: state.current?.videoId,
+          durationMs: state.durationMs,
+        ),
+      ),
+    );
+    final underlineLinks = ref.watch(
+      configStateProvider.select((c) => c.underlineLinks),
+    );
     // Duration latches 0 -> actual once the engine reports, but only for
     // the track that is actually playing; other tracks fall back to their
     // own duration.
-    final durationMs = context.select<AppState, int>(
-      (s) => s.playerState.current?.videoId == track.videoId
-          ? s.playerState.durationMs
-          : 0,
-    );
+    final durationMs = snapshot.currentVideoId == track.videoId
+        ? snapshot.durationMs
+        : 0;
     final shownMs = durationMs > 0
         ? durationMs
         : (track.durationSec > 0 ? track.durationSec * 1000 : 0);
-    final underlineLinks = context.select<AppState, bool>(
-      (s) => s.config.underlineLinks,
-    );
     final linkDecoration = underlineLinks
         ? TextDecoration.underline
         : TextDecoration.none;
@@ -141,7 +165,7 @@ class _SongInfoViewState extends State<SongInfoView> {
                 ),
                 if (onTap != null)
                   GestureDetector(
-                    onTap: onTap,
+                    onTap: Haptics.tapThen(onTap),
                     child: Text(
                       value.isEmpty ? 'Unknown' : value,
                       style: theme.textTheme.bodyLarge?.copyWith(
@@ -166,98 +190,101 @@ class _SongInfoViewState extends State<SongInfoView> {
       );
     }
 
+    final children = <Widget>[
+      if (widget.showIdentity) row('Title', track.title),
+      if (widget.showIdentity && track.artists.isEmpty) row('Artists', ''),
+      if (widget.showIdentity && track.artists.isNotEmpty)
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(
+                horizontal: 4,
+                vertical: 6,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SelectionContainer.disabled(
+                    child: Text(
+                      'Artists',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        for (var i = 0; i < track.artists.length; i++) ...[
+                          GestureDetector(
+                            onTap: Haptics.tapThen(() {
+                              widget.onNavigate?.call();
+                              appState.closeNow();
+                              unawaited(
+                                appState.openArtist(track.artists[i], track),
+                              );
+                            }),
+                            child: Text(
+                              track.artists[i].name,
+                              style: theme.textTheme.bodyLarge?.copyWith(
+                                color: theme.colorScheme.primary,
+                                decoration: linkDecoration,
+                              ),
+                            ),
+                          ),
+                          if (i != track.artists.length - 1)
+                            Text(', ', style: theme.textTheme.bodyLarge),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Divider(
+              color: theme.colorScheme.surfaceContainerHigh,
+              height: 1,
+            ),
+          ],
+        ),
+      if (track.album case final album?)
+        row(
+          album.kind?.label ?? 'Album',
+          album.name,
+          onTap: album.browseId == null
+              ? null
+              : () {
+                  widget.onNavigate?.call();
+                  appState.closeNow();
+                  unawaited(appState.openAlbum(track, album));
+                },
+        )
+      else
+        row('Album', ''),
+      row('Year', track.album?.year ?? ''),
+      row('Duration', shownMs > 0 ? formatClock(shownMs) : ''),
+      row('Likes', compactCount(_likeCount ?? track.likeCount)),
+      _SongFacts(
+        track: track,
+        key: ValueKey(track.videoId),
+        theme: theme,
+        row: row,
+      ),
+    ];
+
     return fm.SelectableRegion(
       selectionControls: emptyTextSelectionControls,
-      child: SilkyListView(
-        scrollSpeed: 1.5,
-        silkyScrollDuration: const Duration(milliseconds: 700),
-        animationCurve: Curves.easeOutQuart,
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        children: [
-          row('Title', track.title),
-          if (track.artists.isEmpty)
-            row('Artists', '')
-          else
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 4,
-                    vertical: 6,
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      SelectionContainer.disabled(
-                        child: Text(
-                          'Artists',
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ),
-                      SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        child: Row(
-                          children: [
-                            for (var i = 0; i < track.artists.length; i++) ...[
-                              GestureDetector(
-                                onTap: () {
-                                  widget.onNavigate?.call();
-                                  state.closeNow();
-                                  unawaited(
-                                    state.openArtist(track.artists[i], track),
-                                  );
-                                },
-                                child: Text(
-                                  track.artists[i].name,
-                                  style: theme.textTheme.bodyLarge?.copyWith(
-                                    color: theme.colorScheme.primary,
-                                    decoration: linkDecoration,
-                                  ),
-                                ),
-                              ),
-                              if (i != track.artists.length - 1)
-                                Text(', ', style: theme.textTheme.bodyLarge),
-                            ],
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                Divider(
-                  color: theme.colorScheme.surfaceContainerHigh,
-                  height: 1,
-                ),
-              ],
-            ),
-          if (track.album case final album?)
-            row(
-              album.kind?.label ?? 'Album',
-              album.name,
-              onTap: album.browseId == null
-                  ? null
-                  : () {
-                      widget.onNavigate?.call();
-                      state.closeNow();
-                      unawaited(state.openAlbum(track, album));
-                    },
+      child: widget.scrollable
+          ? SilkyListView(
+              scrollSpeed: 1.5,
+              silkyScrollDuration: const Duration(milliseconds: 700),
+              animationCurve: Curves.easeOutQuart,
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              children: children,
             )
-          else
-            row('Album', ''),
-          row('Year', track.album?.year ?? ''),
-          row('Duration', shownMs > 0 ? formatClock(shownMs) : ''),
-          row('Likes', compactCount(_likeCount ?? track.likeCount)),
-          _SongFacts(
-            track: track,
-            key: ValueKey(track.videoId),
-            theme: theme,
-            row: row,
-          ),
-        ],
-      ),
+          : Column(children: children),
     );
   }
 }
@@ -270,7 +297,7 @@ typedef _SongInfo = ({TrackFacts facts, String plays});
 ///
 /// [FactsService] keeps its own answers — on disk, for a fortnight — so the
 /// widget asks again on every mount and only the first one costs a request.
-class _SongFacts extends StatefulWidget {
+class _SongFacts extends ConsumerStatefulWidget {
   const _SongFacts({
     super.key,
     required this.track,
@@ -289,10 +316,10 @@ class _SongFacts extends StatefulWidget {
   final Widget Function(String label, String value) row;
 
   @override
-  State<_SongFacts> createState() => _SongFactsState();
+  ConsumerState<_SongFacts> createState() => _SongFactsState();
 }
 
-class _SongFactsState extends State<_SongFacts> {
+class _SongFactsState extends ConsumerState<_SongFacts> {
   Future<_SongInfo>? _future;
 
   @override
@@ -307,8 +334,8 @@ class _SongFactsState extends State<_SongFacts> {
     final FactsService facts;
     final AppState state;
     try {
-      facts = context.read<FactsService>();
-      state = context.read<AppState>();
+      facts = ref.read(factsServiceProvider);
+      state = ref.read(appStateProvider.notifier);
     } on Object catch (_) {
       _future = null;
 

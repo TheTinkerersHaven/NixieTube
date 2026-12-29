@@ -6,16 +6,18 @@ import 'dart:math' show max, min, pi, sin;
 
 import 'package:flutter/foundation.dart' show ValueListenable, setEquals;
 import 'package:flutter/scheduler.dart' show Ticker;
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:motor/motor.dart';
 import 'package:nixietube/core/innertube/lyrics.dart' show lyricsCarryTiming;
 import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/sys/haptics.dart';
 import 'package:nixietube/ui/a11y.dart';
 import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/palette_backdrop.dart';
-import 'package:provider/provider.dart';
 
 /// One row of the lyrics list: a sung line, or the instrumental space
 /// between two of them.
@@ -60,7 +62,7 @@ const int _maxVoices = 3;
 
 /// The synced lines of the playing track, one row each, with the line being
 /// sung swelling and scrolling itself into view.
-class LyricsList extends StatefulWidget {
+class LyricsList extends ConsumerStatefulWidget {
   /// Takes the lines and the clock they follow, the scroll controller that
   /// keeps them in view, and the tab the list lives on when it is one of
   /// several.
@@ -111,10 +113,11 @@ class LyricsList extends StatefulWidget {
   final TabController? tabController;
 
   @override
-  State<LyricsList> createState() => _LyricsListState();
+  ConsumerState<LyricsList> createState() => _LyricsListState();
 }
 
-class _LyricsListState extends State<LyricsList> with TickerProviderStateMixin {
+class _LyricsListState extends ConsumerState<LyricsList>
+    with TickerProviderStateMixin {
   /// A break shorter than this is a breath, not a passage: the words stop
   /// for two or three seconds constantly, and a squiggle for each of those
   /// would turn the page into a progress bar. Information decides it: with
@@ -754,13 +757,13 @@ class _LyricsListState extends State<LyricsList> with TickerProviderStateMixin {
           }
         : const <String, TextAlign>{};
     final multiVoice = voiceColors.length >= 2;
-    final reducedMotion = context.select<AppState, bool>(
-      (s) => s.config.reducedMotion,
+    final reducedMotion = ref.watch(
+      configStateProvider.select((c) => c.reducedMotion),
     );
-    // Resolve the swell duration once, above the list: `select`
+    // Resolve the swell duration once, above the list: `watch`
     // may not run inside `itemBuilder` (it would rebuild the
     // whole sliver instead of the row that cares).
-    final swell = motionDuration(context, const Duration(milliseconds: 150));
+    final swell = motionDuration(ref, const Duration(milliseconds: 150));
     // A phone keeps the swell smaller: the active line is scaled up from
     // its own side, so a full-width line only stays on screen when the
     // growth is absorbed by the padding (see the constraint below).
@@ -875,7 +878,9 @@ class _LyricsListState extends State<LyricsList> with TickerProviderStateMixin {
             return InkWell(
               key: _rowKeys[i],
               onTap: line.timeMs >= 0
-                  ? () => widget.state.player.seekTo(line.timeMs)
+                  ? Haptics.tapThen(
+                      () => widget.state.player.seekTo(line.timeMs),
+                    )
                   : null,
               child: Padding(
                 padding: EdgeInsets.symmetric(

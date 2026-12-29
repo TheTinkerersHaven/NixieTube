@@ -2,13 +2,14 @@
 // that applies to that song only, and a switch that still takes a provider
 // out of the chain.
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/innertube/lyrics.dart';
 import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
 import 'package:nixietube/ui/widgets/lyrics_providers_dialog.dart';
-import 'package:provider/provider.dart';
 
 import 'fakes.dart';
 
@@ -89,8 +90,8 @@ Future<void> _settle(WidgetTester tester) async {
 
 Future<void> _open(WidgetTester tester, AppState state) async {
   await tester.pumpWidget(
-    ChangeNotifierProvider.value(
-      value: state,
+    ProviderScope(
+      overrides: [appStateProvider.overrideWith(() => state)],
       child: MaterialApp(
         home: Scaffold(
           body: Builder(

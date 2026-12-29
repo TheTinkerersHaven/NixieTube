@@ -526,6 +526,7 @@ class StreamProxy {
   /// Serves [file] to [request], honoring its range so the engine can seek
   /// inside a cached track.
   Future<void> _serveFile(HttpRequest request, File file) async {
+    await cache?.sanitizeStoredFile(file);
     final response = request.response;
     final total = await file.length();
     response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');

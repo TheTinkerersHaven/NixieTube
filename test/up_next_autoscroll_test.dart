@@ -17,7 +17,6 @@ import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/screens/now_playing_desktop.dart';
 import 'package:nixietube/ui/screens/now_playing_screen.dart';
-import 'package:provider/provider.dart';
 
 import 'fakes.dart';
 
@@ -102,9 +101,9 @@ Future<AppState> _bootState(
   return state;
 }
 
-Widget _host(AppState state, Widget body) => ChangeNotifierProvider.value(
-  value: state,
-  child: MaterialApp(home: Scaffold(body: body)),
+Widget _host(AppState state, Widget body) => playerScope(
+  state,
+  MaterialApp(home: Scaffold(body: body)),
 );
 
 /// The queue list's scroll position.

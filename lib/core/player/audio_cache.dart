@@ -17,13 +17,168 @@ import 'dart:async';
 import 'dart:convert' show jsonDecode, jsonEncode, utf8;
 import 'dart:io';
 import 'dart:math' show min;
-import 'dart:typed_data' show BytesBuilder;
+import 'dart:typed_data' show BytesBuilder, Uint8List;
 
 import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:nixietube/sys/log.dart';
 import 'package:nixietube/sys/paths.dart';
 
 const _log = TaggedLog('cache');
+
+/// Bytes in an ID3v2 tag header.
+const _id3HeaderBytes = 10;
+const _id3Magic = <int>[0x49, 0x44, 0x33];
+const _id3MajorVersionMin = 2;
+const _id3MajorVersionMax = 4;
+const _id3RevisionIndex = 4;
+const _id3InvalidVersionFlag = 0xFF;
+const _id3SizeIndex = 6;
+const _id3SizeCount = 4;
+const _id3SizeMask = 0x80;
+const _id3FooterIndex = 5;
+const _id3FooterFlagMask = 0x10;
+const _id3SyncByteShift = 7;
+const _adtsFrameByteIndex5 = 5;
+const _adtsSyncByteCount = 2;
+const _adtsFirstByte = 0xFF;
+const _adtsSecondByteMask = 0xF6;
+const _adtsSecondByteValue = 0xF0;
+const _adtsFrameHeaderMinBytes = 7;
+const _adtsFrameHeaderMaxBytes = 9;
+const _adtsFrameLengthBitsMask = 0x03;
+const _adtsFrameLengthLowMask = 0xE0;
+const _adtsFrameFirstShift = 11;
+const _adtsFrameMiddleShift = 3;
+const _adtsFrameLowShift = 5;
+
+/// Whether [bytes] starts with a well-formed ID3v2 header at [offset],
+/// ignoring whether the tag's body fits in the buffer.
+bool _hasId3Header(Uint8List bytes, int offset, int length) {
+  if (offset < 0 || offset + _id3HeaderBytes > length) return false;
+  if (bytes[offset] != _id3Magic[0] ||
+      bytes[offset + 1] != _id3Magic[1] ||
+      bytes[offset + 2] != _id3Magic[2]) {
+    return false;
+  }
+  final major = bytes[offset + 3];
+  if (major < _id3MajorVersionMin ||
+      major > _id3MajorVersionMax ||
+      bytes[offset + _id3RevisionIndex] == _id3InvalidVersionFlag) {
+    return false;
+  }
+  for (var i = _id3SizeIndex; i < _id3SizeIndex + _id3SizeCount; i++) {
+    if ((bytes[offset + i] & _id3SizeMask) != 0) return false;
+  }
+
+  return true;
+}
+
+/// Total bytes of the ID3v2 tag at [offset], or 0 when none fits there.
+int _id3TagSize(Uint8List bytes, int offset, int length) {
+  if (!_hasId3Header(bytes, offset, length)) return 0;
+  var size = 0;
+  for (var i = _id3SizeIndex; i < _id3SizeIndex + _id3SizeCount; i++) {
+    size = (size << _id3SyncByteShift) | bytes[offset + i];
+  }
+  // ID3v2.4 can carry a footer of the same size as the header.
+  final footer =
+      bytes[offset + 3] == _id3MajorVersionMax &&
+          (bytes[offset + _id3FooterIndex] & _id3FooterFlagMask) != 0
+      ? _id3HeaderBytes
+      : 0;
+  final total = _id3HeaderBytes + size + footer;
+
+  return offset + total <= length ? total : 0;
+}
+
+/// Whether [bytes] carries an ADTS frame sync word at [offset]: 0xFFF
+/// followed by a zero layer field. The MPEG version and CRC bits are not
+/// part of the check.
+bool _hasAdtsSync(Uint8List bytes, int offset, int length) =>
+    offset + _adtsSyncByteCount <= length &&
+    bytes[offset] == _adtsFirstByte &&
+    (bytes[offset + 1] & _adtsSecondByteMask) == _adtsSecondByteValue;
+
+/// Removes the ID3v2 timestamp tags HLS packed-audio segments begin with.
+///
+/// A segment is metadata followed by ADTS frames; concatenating the whole
+/// segment left a tag every few seconds inside the stored file, which is
+/// where ExoPlayer's ADTS extractor stopped when it scanned frame sizes to
+/// build a seek map — making the file look unseekable. Only leading tags
+/// are removed, and only when ADTS frames follow, so encoded frames and
+/// non-ADTS segments are never touched.
+Uint8List _withoutLeadingId3(Uint8List bytes) {
+  var offset = 0;
+  while (offset < bytes.length) {
+    final tag = _id3TagSize(bytes, offset, bytes.length);
+    if (tag == 0) break;
+    offset += tag;
+  }
+  if (offset == 0 || !_hasAdtsSync(bytes, offset, bytes.length)) return bytes;
+
+  return Uint8List.sublistView(bytes, offset);
+}
+
+/// The size of the complete ADTS frame at [offset], or 0 when there is no
+/// valid frame there.
+int _adtsFrameSize(Uint8List bytes, int offset, int length) {
+  if (offset + _adtsFrameHeaderMinBytes > length ||
+      !_hasAdtsSync(bytes, offset, length)) {
+    return 0;
+  }
+  final header = (bytes[offset + 1] & 1) == 1
+      ? _adtsFrameHeaderMinBytes
+      : _adtsFrameHeaderMaxBytes;
+  final frame =
+      ((bytes[offset + 3] & _adtsFrameLengthBitsMask) << _adtsFrameFirstShift) |
+      (bytes[offset + 4] << _adtsFrameMiddleShift) |
+      ((bytes[offset + _adtsFrameByteIndex5] & _adtsFrameLengthLowMask) >>
+          _adtsFrameLowShift);
+  if (frame < header || offset + frame > length) return 0;
+
+  return frame;
+}
+
+/// Strips every ID3v2 tag from a legacy stored HLS stream, or returns null
+/// when the file is not a complete sequence of tags and ADTS frames.
+Uint8List? _withoutAdtsId3Tags(Uint8List bytes) {
+  if (!_hasId3Header(bytes, 0, bytes.length)) return null;
+  var offset = 0;
+  var tagBytes = 0;
+  var tags = 0;
+  var frames = 0;
+  while (offset < bytes.length) {
+    final tag = _id3TagSize(bytes, offset, bytes.length);
+    if (tag > 0) {
+      offset += tag;
+      tagBytes += tag;
+      tags++;
+      continue;
+    }
+    final frame = _adtsFrameSize(bytes, offset, bytes.length);
+    if (frame == 0) return null;
+    offset += frame;
+    frames++;
+  }
+  if (tags == 0 || frames == 0) return null;
+
+  final out = Uint8List(bytes.length - tagBytes);
+  var read = 0;
+  var write = 0;
+  while (read < bytes.length) {
+    final tag = _id3TagSize(bytes, read, bytes.length);
+    if (tag > 0) {
+      read += tag;
+      continue;
+    }
+    final frame = _adtsFrameSize(bytes, read, bytes.length);
+    out.setRange(write, write + frame, bytes, read);
+    read += frame;
+    write += frame;
+  }
+
+  return out;
+}
 
 /// One in-flight capture of a proxied playback stream.
 class CacheCapture {
@@ -151,6 +306,10 @@ class AudioCache {
   /// Extension of an in-progress file; never served.
   static const _partial = '.part';
 
+  /// Extension of the temporary file an in-place sanitize writes before
+  /// replacing the stored file.
+  static const _clean = '.clean';
+
   /// Suffix of the track info saved beside a kept download, so the manager
   /// can name it after a restart.
   static const _infoSuffix = '.json';
@@ -186,6 +345,10 @@ class AudioCache {
   /// from what this session already pulled down — never from a leftover
   /// of an earlier one, which a different bitrate could have produced.
   final Set<String> _written = {};
+
+  /// Stored files being sanitized, keyed by path, so concurrent range
+  /// requests for one legacy file share one rewrite.
+  final Map<String, Future<void>> _sanitizing = {};
 
   /// Active downloads and whether each is one the user asked for, so asking
   /// twice for the same track is free and a keep request can wait for an
@@ -565,6 +728,26 @@ class AudioCache {
     }
   }
 
+  /// Rewrites a stored HLS stream saved by an older build without the ID3
+  /// timestamp tags its segments began with, once per file.
+  ///
+  /// Those tags sat between ADTS frames, which made ExoPlayer's ADTS
+  /// extractor report no seek map (the file looked unseekable and every
+  /// seek restarted at the beginning). Only files that start with a tag
+  /// and validate as a complete sequence of tags and ADTS frames are
+  /// touched; every other stored format is left alone.
+  Future<void> sanitizeStoredFile(File file) {
+    final path = file.path;
+    final running = _sanitizing[path];
+    if (running != null) return running;
+    final done = _sanitizeStoredFile(file).whenComplete(() {
+      unawaited(_sanitizing.remove(path));
+    });
+    _sanitizing[path] = done;
+
+    return done;
+  }
+
   /// The bytes already captured for [videoId], for the proxy to answer a
   /// seek from disk: the in-progress `.part` file and where it ends.
   ///
@@ -613,6 +796,32 @@ class AudioCache {
       }
     } on Object catch (error) {
       _log.d('capture sweep failed: $error');
+    }
+  }
+
+  Future<void> _sanitizeStoredFile(File file) async {
+    File? temp;
+    try {
+      final raf = await file.open();
+      Uint8List head;
+      try {
+        head = await raf.read(_id3HeaderBytes);
+      } finally {
+        await raf.close();
+      }
+      if (!_hasId3Header(head, 0, head.length)) return;
+      final clean = _withoutAdtsId3Tags(await file.readAsBytes());
+      if (clean == null) return;
+      temp = File('${file.path}$_clean');
+      await temp.writeAsBytes(clean, flush: true);
+      await temp.rename(file.path);
+      temp = null;
+      _log.d('stripped HLS ID3 tags from ${file.path}');
+    } on Object catch (error) {
+      _log.d('sanitizing ${file.path} failed: $error');
+      try {
+        await temp?.delete();
+      } on Object catch (_) {}
     }
   }
 
@@ -995,8 +1204,9 @@ class AudioCache {
           continue;
         }
         if (got == 0) continue;
-        sink.add(buffered.toBytes());
-        written += got;
+        final payload = _withoutLeadingId3(buffered.toBytes());
+        sink.add(payload);
+        written += payload.length;
         completedParts++;
         _segmentProgress[videoId] = (
           completed: completedParts,

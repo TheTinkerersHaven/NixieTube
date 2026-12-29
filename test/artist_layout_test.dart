@@ -8,32 +8,37 @@ import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/ui/app_state.dart';
-import 'package:nixietube/ui/screens/detail_screen.dart';
+import 'package:nixietube/ui/screens/artist_playlist_detail_screen.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/artist_wordmark.dart';
-import 'package:provider/provider.dart';
 
 import 'fakes.dart';
 
-/// Boots an `AppState` whose detail is already a loaded `artist`.
+/// The browse item every artist fixture page is opened for.
+const _artistItem = BrowseItem(
+  title: 'Test Artist',
+  subtitle: 'Artist',
+  browseId: 'UCtest',
+  thumbnails: [],
+);
+
+/// Boots an `AppState` whose artist repository serves [_artist].
 Future<void> _pumpArtist(WidgetTester tester, {required Size size}) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1.0;
   addTearDown(tester.view.resetPhysicalSize);
-  final state = await bootAppState(tube: InnerTube());
-  state.detail = DetailUiState(loading: false, artist: _artist);
+  final tube = _ArtistTube();
+  final state = await bootAppState(tube: tube);
   await tester.pumpWidget(
-    MaterialApp(
-      theme: buildTheme(),
-      home: Scaffold(
-        body: ChangeNotifierProvider.value(
-          value: state,
-          child: const DetailScreen(),
-        ),
-      ),
+    detailPageHost(
+      state: state,
+      tube: tube,
+      child: const ArtistPlaylistDetailScreen(item: _artistItem),
     ),
   );
   await tester.pump();
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 300));
 }
 
 const _railItem = BrowseItem(
@@ -79,28 +84,18 @@ Future<void> _openArtist(
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1.0;
   addTearDown(tester.view.resetPhysicalSize);
-  final state = await bootAppState(tube: _ArtistTube());
+  final tube = _ArtistTube();
+  final state = await bootAppState(tube: tube);
   if (signedIn) state.testAccount = 'Tester';
-  state.go(
-    Screen.detail,
-    detail: const BrowseItem(
-      title: 'Test Artist',
-      subtitle: 'Artist',
-      browseId: 'UCtest',
-      thumbnails: [],
-    ),
-  );
+  state.go(Screen.detail, detail: _artistItem);
   await tester.pumpWidget(
-    MaterialApp(
-      theme: buildTheme(),
-      home: Scaffold(
-        body: ChangeNotifierProvider.value(
-          value: state,
-          child: const DetailScreen(),
-        ),
-      ),
+    detailPageHost(
+      state: state,
+      tube: tube,
+      child: const ArtistPlaylistDetailScreen(),
     ),
   );
+  await tester.pump();
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 300));
 }

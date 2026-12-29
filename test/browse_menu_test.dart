@@ -5,6 +5,7 @@
 import 'dart:io';
 
 import 'package:flutter/gestures.dart' show kSecondaryMouseButton;
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/artwork/artwork_store.dart';
@@ -13,9 +14,9 @@ import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/core/player/player_controller.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
 import 'package:nixietube/ui/widgets/browse_menu.dart';
 import 'package:nixietube/ui/widgets/track_menu_scope.dart';
-import 'package:provider/provider.dart';
 
 import 'fakes.dart';
 import 'mock_dio.dart';
@@ -82,11 +83,11 @@ const _albumItem = BrowseItem(
 
 Future<void> _pumpCard(WidgetTester tester, AppState state) async {
   await tester.pumpWidget(
-    MaterialApp(
-      home: Scaffold(
-        body: ChangeNotifierProvider.value(
-          value: state,
-          child: TrackMenuScope(
+    ProviderScope(
+      overrides: [appStateProvider.overrideWith(() => state)],
+      child: MaterialApp(
+        home: Scaffold(
+          body: TrackMenuScope(
             coordinator: TrackMenuCoordinator(),
             child: const Center(
               child: BrowseMenuTarget(

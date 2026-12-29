@@ -7,13 +7,15 @@
 // image with no transparency to cut, and the name stays. The toggle in
 // Settings → Appearance turns the whole thing off, name and all.
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/artwork/artwork_store.dart';
 import 'package:nixietube/sys/artist_logo.dart';
 import 'package:nixietube/ui/a11y.dart';
-import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
+import 'package:nixietube/ui/state/service_providers.dart';
 import 'package:nixietube/ui/theme.dart';
-import 'package:provider/provider.dart';
+import 'package:skeletonizer/skeletonizer.dart';
 
 /// How long the hero takes to trade the name for the wordmark. Short: the
 /// logo lands a beat after the page opens, and a page that reflows under
@@ -51,7 +53,7 @@ const _markLight = 0.65;
 /// for the addresses, then the shared [ArtworkStore] for the cut-out — so a
 /// page opens with the name and only replaces it when there is something
 /// better to show.
-class ArtistWordmark extends StatefulWidget {
+class ArtistWordmark extends ConsumerStatefulWidget {
   /// Creates the wordmark for [name].
   const ArtistWordmark({
     super.key,
@@ -71,10 +73,10 @@ class ArtistWordmark extends StatefulWidget {
   final Future<LogoCutout> Function(String name)? loadWordmark;
 
   @override
-  State<ArtistWordmark> createState() => _ArtistWordmarkState();
+  ConsumerState<ArtistWordmark> createState() => _ArtistWordmarkState();
 }
 
-class _ArtistWordmarkState extends State<ArtistWordmark> {
+class _ArtistWordmarkState extends ConsumerState<ArtistWordmark> {
   Future<LogoCutout>? _future;
 
   /// Whether wordmarks are on, read without listening.
@@ -83,11 +85,9 @@ class _ArtistWordmarkState extends State<ArtistWordmark> {
   /// dependency is taken; this read is what `didChangeDependencies` starts a
   /// lookup on, and the tree it leaves out answers "on" so a host that wires
   /// no settings still shows the logo.
-  static bool _configured(BuildContext context) {
+  bool _configured() {
     try {
-      final state = Provider.of<AppState>(context, listen: false);
-
-      return state.config.showArtistLogos;
+      return ref.read(appStateProvider.notifier).config.showArtistLogos;
     } on Object catch (_) {
       return true;
     }
@@ -95,14 +95,7 @@ class _ArtistWordmarkState extends State<ArtistWordmark> {
 
   /// Whether wordmarks are on, as `build` reads it: taking the dependency is
   /// what makes a flip in Settings rebuild the page.
-  static bool _enabledIn(BuildContext context) {
-    try {
-      return context.select<AppState, bool>((s) => s.config.showArtistLogos);
-    } on Object catch (_) {
-      return true;
-    }
-  }
-
+  ///
   /// The filter that keeps a one-shade mark visible, or null when it reads on
   /// the page as it is.
   ///
@@ -127,10 +120,9 @@ class _ArtistWordmarkState extends State<ArtistWordmark> {
     final load = widget.loadWordmark;
     if (load != null) return load(widget.name);
     final ArtistLogoService logos;
-    final AppState state;
+    final state = ref.read(appStateProvider.notifier);
     try {
-      logos = context.read<ArtistLogoService>();
-      state = context.read<AppState>();
+      logos = ref.read(artistLogoServiceProvider);
     } on Object catch (_) {
       return LogoCutout.none;
     }
@@ -185,17 +177,27 @@ class _ArtistWordmarkState extends State<ArtistWordmark> {
     );
   }
 
+  bool _isSkeleton(BuildContext context) =>
+      Skeletonizer.maybeOf(context)?.enabled ?? false;
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (_configured(context) && _future == null) _future = _load();
+    if (_isSkeleton(context)) return;
+    if (_configured() && _future == null) _future = _load();
   }
 
   @override
   Widget build(BuildContext context) {
+    // Skeleton placeholders carry dummy text ("Artist Name"), so never look
+    // up a wordmark for them.
+    if (_isSkeleton(context)) return _name(context);
     // Off is off: no swap, just the name.
-    if (!_enabledIn(context)) return _name(context);
-    final reduceMotion = readReducedMotion(context);
+    final enabled = ref.watch(
+      configStateProvider.select((c) => c.showArtistLogos),
+    );
+    if (!enabled) return _name(context);
+    final reduceMotion = reducedMotionOf(ref);
     final duration = reduceMotion ? Duration.zero : _swapDuration;
 
     return FutureBuilder<LogoCutout>(

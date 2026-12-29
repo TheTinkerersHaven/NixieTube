@@ -56,6 +56,56 @@ void main() {
     },
   );
 
+  test(
+    "a redirect to a list of artists is not the artist's summary",
+    () async {
+      // "Bad Computer" is a redirect to the list of Monstercat artists; the
+      // summary endpoint follows it silently and would hand back the list's
+      // lead as a biography.
+      final wikipedia = WikipediaService(
+        dio: mockDio(
+          (_) async => (
+            200,
+            jsonEncode(
+              _summary(
+                title: 'List of Monstercat artists',
+                page:
+                    'https://en.wikipedia.org/wiki/List_of_Monstercat_artists',
+                extract:
+                    'This is a list of artists who are recording for or once '
+                    'recorded for Monstercat.',
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(await wikipedia.summary('Bad Computer'), isNull);
+    },
+  );
+
+  test(
+    "a redirect to another article about the artist is still followed",
+    () async {
+      final wikipedia = WikipediaService(
+        dio: mockDio(
+          (_) async => (
+            200,
+            jsonEncode(
+              _summary(
+                title: 'Bad Computer (artist)',
+                extract: 'An American electronic producer.',
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(
+        (await wikipedia.summary('Bad Computer'))?.extract,
+        'An American electronic producer.',
+      );
+    },
+  );
+
   test('a disambiguation page says nothing', () async {
     final wikipedia = WikipediaService(
       dio: mockDio(
@@ -103,6 +153,37 @@ void main() {
       expect((await band.summary('The 1975'))?.isAboutATimeSpan, isFalse);
     },
   );
+
+  test('a name page is told apart from an article about a person', () async {
+    final wikipedia = WikipediaService(
+      dio: mockDio((options) async {
+        final isName = options.uri.path.contains('name');
+
+        return (
+          200,
+          jsonEncode(
+            isName
+                ? _summary(
+                    title: 'Conrad (name)',
+                    description: 'Name list',
+                    extract:
+                        'Conrad is a German masculine given name and a '
+                        'surname.',
+                  )
+                : _summary(
+                    title: 'Conrad Keely',
+                    description: 'American musician',
+                    extract: 'Conrad Keely is an American musician.',
+                  ),
+          ),
+        );
+      }),
+    );
+    final name = await wikipedia.summary('Conrad (name)');
+    final person = await wikipedia.summary('Conrad Keely');
+    expect(name?.isAboutAName, isTrue);
+    expect(person?.isAboutAName, isFalse);
+  });
 
   test(
     'a year page that declares no description is read from its lead',

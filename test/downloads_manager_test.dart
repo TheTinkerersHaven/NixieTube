@@ -4,6 +4,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/artwork/artwork_store.dart';
@@ -15,8 +16,8 @@ import 'package:nixietube/core/player/player_controller.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/screens/settings_screen.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
 import 'package:nixietube/ui/widgets/downloads_manager.dart';
-import 'package:provider/provider.dart';
 
 import 'fakes.dart';
 
@@ -54,8 +55,8 @@ void main() {
     final state = await bootAppState(tube: InnerTube());
 
     await tester.pumpWidget(
-      ChangeNotifierProvider<AppState>.value(
-        value: state,
+      ProviderScope(
+        overrides: [appStateProvider.overrideWith(() => state)],
         child: MaterialApp(
           home: Scaffold(body: DownloadsManager(downloads: downloads)),
         ),
@@ -108,9 +109,11 @@ void main() {
     addTearDown(state.dispose);
 
     await tester.pumpWidget(
-      ChangeNotifierProvider<AppState>.value(
-        value: state,
-        child: const MaterialApp(home: Scaffold(body: SettingsScreen())),
+      ProviderScope(
+        overrides: [appStateProvider.overrideWith(() => state)],
+        child: const MaterialApp(
+          home: Scaffold(body: SettingsScreen()),
+        ),
       ),
     );
     await tester.pump();

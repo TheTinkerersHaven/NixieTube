@@ -2,15 +2,17 @@
 // Shows artwork, title, artist, previous/play-pause/next buttons, plus a
 // slim progress line.
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/sys/haptics.dart';
 import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
+import 'package:nixietube/ui/state/player_providers.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/artwork_image.dart';
-import 'package:provider/provider.dart';
 
 /// Compact mini player bar for mobile / narrow layouts.
-class PlayerBarMobile extends StatefulWidget {
+class PlayerBarMobile extends ConsumerStatefulWidget {
   /// Creates the bar; [tappable] opens Now Playing when it is pressed.
   const PlayerBarMobile({super.key, this.tappable = true});
 
@@ -18,10 +20,10 @@ class PlayerBarMobile extends StatefulWidget {
   final bool tappable;
 
   @override
-  State<PlayerBarMobile> createState() => _PlayerBarMobileState();
+  ConsumerState<PlayerBarMobile> createState() => _PlayerBarMobileState();
 }
 
-class _PlayerBarMobileState extends State<PlayerBarMobile> {
+class _PlayerBarMobileState extends ConsumerState<PlayerBarMobile> {
   /// How far the card leans while a swipe is in progress, and how far the
   /// finger has to travel — or how fast it has to leave — for the gesture
   /// to count. The thresholds are deliberately generous: the bar is small
@@ -31,6 +33,20 @@ class _PlayerBarMobileState extends State<PlayerBarMobile> {
   static const double _minFlickTravel = 28;
   static const double _minFlickVelocity = 700;
 
+  /// The drag tracker's shape: the texture tick runs with how far the
+  /// finger has travelled toward the commit distance. Neither bookend
+  /// fires from the tracker — the lower one would sound the instant the
+  /// finger lands, and the upper one is the commit's own
+  /// [Haptics.gestureEnd].
+  static const _dragHapticConfig = M3EHapticConfig(
+    vibrateOnLowerBookend: false,
+    vibrateOnUpperBookend: false,
+    deltaProgressForDragThreshold: 0.2,
+    progressBasedDragMinScale: 0.2,
+    progressBasedDragMaxScale: 0.7,
+    minimumDragInterval: Duration(milliseconds: 20),
+  );
+
   /// Live horizontal drag, in logical pixels, for the lean the card gives
   /// under the finger. A notifier, so a drag repaints the card's offset
   /// instead of rebuilding the bar and the labels inside it. It holds the
@@ -39,13 +55,29 @@ class _PlayerBarMobileState extends State<PlayerBarMobile> {
   /// once the card has stopped leaning.
   final ValueNotifier<double> _drag = ValueNotifier(0);
 
+  M3EHapticTracker? _dragHaptics;
+
+  void _onDragStart(DragStartDetails details) {
+    Haptics.gestureStart();
+    _dragHaptics = M3EHapticTracker(
+      baseHaptic: Haptics.dragFeedback,
+      config: _dragHapticConfig,
+    )..start(0, details.globalPosition);
+  }
+
   void _onDragUpdate(DragUpdateDetails details) {
     _drag.value += details.delta.dx;
+    _dragHaptics?.update(
+      (_drag.value.abs() / _minTravel).clamp(0.0, 1.0),
+      details.globalPosition,
+    );
   }
 
   void _onDragEnd(DragEndDetails details, AppState state, bool enabled) {
     final travel = _drag.value;
     _drag.value = 0;
+    _dragHaptics = null;
+    Haptics.gestureEnd();
     if (!enabled) return;
     final flick = details.velocity.pixelsPerSecond.dx;
     final far = travel.abs() >= _minTravel;
@@ -62,16 +94,11 @@ class _PlayerBarMobileState extends State<PlayerBarMobile> {
 
   @override
   Widget build(BuildContext context) {
-    final track = context.select<AppState, Track?>(
-      (s) => s.playerState.current,
-    );
-    final loading = context.select<AppState, bool>(
-      (s) => s.playerState.loading,
-    );
-    final playing = context.select<AppState, bool>(
-      (s) => s.playerState.playing,
-    );
-    final state = context.read<AppState>();
+    final player = ref.watch(playerStateProvider);
+    final track = player.current;
+    final loading = player.loading;
+    final playing = player.playing;
+    final state = ref.read(appStateProvider.notifier);
     final scheme = Theme.of(context).colorScheme;
     final canSwipe = widget.tappable && track != null && !loading;
 
@@ -92,14 +119,14 @@ class _PlayerBarMobileState extends State<PlayerBarMobile> {
         ),
         onTap: !widget.tappable
             ? null
-            : () {
+            : Haptics.tapThen(() {
                 if (state.nowOpen) return;
                 if (track != null) {
                   state.openNow();
                 } else {
                   state.go(Screen.search);
                 }
-              },
+              }),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -163,7 +190,7 @@ class _PlayerBarMobileState extends State<PlayerBarMobile> {
                     tooltip: 'Previous',
                     onPressed: track == null || loading
                         ? null
-                        : () => state.player.previous(),
+                        : Haptics.tapThen(() => state.player.previous()),
                   ),
                   IconButton(
                     icon: Icon(
@@ -173,14 +200,16 @@ class _PlayerBarMobileState extends State<PlayerBarMobile> {
                     tooltip: 'Play/pause',
                     onPressed: track == null || loading
                         ? null
-                        : () => state.player.togglePlayPause(),
+                        : Haptics.tapThen(
+                            () => state.player.togglePlayPause(),
+                          ),
                   ),
                   IconButton(
                     icon: const Icon(Icons.skip_next_rounded, size: 26),
                     tooltip: 'Next',
                     onPressed: track == null || loading
                         ? null
-                        : () => state.player.next(),
+                        : Haptics.tapThen(() => state.player.next()),
                   ),
                 ],
               ),
@@ -202,9 +231,13 @@ class _PlayerBarMobileState extends State<PlayerBarMobile> {
       // right is previous. The card leans under the finger so the gesture
       // shows it has been taken, and the buttons above keep their taps.
       child: GestureDetector(
+        onHorizontalDragStart: _onDragStart,
         onHorizontalDragUpdate: _onDragUpdate,
         onHorizontalDragEnd: (d) => _onDragEnd(d, state, canSwipe),
-        onHorizontalDragCancel: () => _drag.value = 0,
+        onHorizontalDragCancel: () {
+          _drag.value = 0;
+          _dragHaptics = null;
+        },
         child: ValueListenableBuilder<double>(
           valueListenable: _drag,
           builder: (context, travel, child) => Transform.translate(
@@ -224,34 +257,30 @@ class _PlayerBarMobileState extends State<PlayerBarMobile> {
   }
 }
 
-class _MiniProgressBar extends StatelessWidget {
+class _MiniProgressBar extends ConsumerWidget {
   const _MiniProgressBar();
 
   @override
-  Widget build(BuildContext context) {
-    final state = context.read<AppState>();
+  Widget build(BuildContext context, WidgetRef ref) {
+    final semantic = ref.watch(playerStateProvider);
+    final position = ref.watch(playerPositionProvider);
     final scheme = Theme.of(context).colorScheme;
 
-    // Playback progress arrives on its own notifier, not through
-    // `notifyListeners`: a tick twice a second must not rebuild the app.
-    // Reading the position with `select` instead would leave the bar
+    // Playback progress arrives on its own provider, not through an
+    // AppState notification: a tick twice a second must not rebuild the
+    // app. Reading the position with `select` instead would leave the bar
     // frozen until something else rebuilt the page.
-    return ValueListenableBuilder<int>(
-      valueListenable: state.progressTick,
-      builder: (context, _, _) {
-        final pos = state.playerState.positionMs;
-        final dur = state.playerState.durationMs;
-        final progress = dur > 0 ? (pos / dur).clamp(0.0, 1.0) : 0.0;
+    final progress = semantic.durationMs > 0
+        ? (position / semantic.durationMs).clamp(0.0, 1.0)
+        : 0.0;
 
-        return SizedBox(
-          height: 2.5,
-          child: LinearProgressIndicator(
-            value: progress,
-            backgroundColor: Colors.transparent,
-            valueColor: AlwaysStoppedAnimation<Color>(scheme.primary),
-          ),
-        );
-      },
+    return SizedBox(
+      height: 2.5,
+      child: LinearProgressIndicator(
+        value: progress,
+        backgroundColor: Colors.transparent,
+        valueColor: AlwaysStoppedAnimation<Color>(scheme.primary),
+      ),
     );
   }
 }

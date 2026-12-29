@@ -8,7 +8,6 @@ import 'package:nixietube/core/innertube/lyrics.dart';
 import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/screens/now_playing_screen.dart';
-import 'package:provider/provider.dart';
 
 import 'fakes.dart';
 
@@ -77,9 +76,9 @@ Future<AppState> _boot(WidgetTester tester) async {
   );
   state.player.playTracks(_queue);
   await tester.pumpWidget(
-    ChangeNotifierProvider.value(
-      value: state,
-      child: const MaterialApp(home: Scaffold(body: NowPlayingScreen())),
+    playerScope(
+      state,
+      const MaterialApp(home: Scaffold(body: NowPlayingScreen())),
     ),
   );
   state.openNow();

@@ -4,19 +4,21 @@
 
 import 'dart:async';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/sys/haptics.dart';
 import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/album_panel_desktop.dart';
 import 'package:nixietube/ui/widgets/album_panel_mobile.dart';
 import 'package:nixietube/ui/widgets/app_message.dart';
 import 'package:nixietube/ui/widgets/artwork_image.dart';
-import 'package:provider/provider.dart';
 
 /// Album-style header reused for albums and playlists: art column + owner
 /// row with creator avatar.
-class AlbumPlaylistView extends StatefulWidget {
+class AlbumPlaylistView extends ConsumerStatefulWidget {
   /// Creates the panel: a header built from the text, [art] and [owner], above
   /// the list of [tracks].
   const AlbumPlaylistView({
@@ -102,7 +104,7 @@ class AlbumPlaylistView extends StatefulWidget {
   final ValueChanged<int>? onSortChanged;
 
   @override
-  State<AlbumPlaylistView> createState() => _AlbumPlaylistViewState();
+  ConsumerState<AlbumPlaylistView> createState() => _AlbumPlaylistViewState();
 }
 
 /// Covers the header tiles into its mosaic; fewer fall back to one art.
@@ -126,7 +128,7 @@ List<Track> tracksInSortOrder(List<Track> tracks, int sort) {
   return sorted;
 }
 
-class _AlbumPlaylistViewState extends State<AlbumPlaylistView> {
+class _AlbumPlaylistViewState extends ConsumerState<AlbumPlaylistView> {
   /// The sort the panel chose itself, for the hosts that do not own it.
   int _localSort = 0;
 
@@ -192,7 +194,7 @@ class _AlbumPlaylistViewState extends State<AlbumPlaylistView> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final state = context.read<AppState>();
+    final state = ref.read(appStateProvider.notifier);
     // Trigger palette computation when the artwork URL changes.
     final trackCovers = _trackCovers;
     final artUrl =
@@ -288,6 +290,7 @@ void reportEnqueue(
     result.added == 1
         ? 'Added 1 song to the queue'
         : 'Added ${result.added} songs to the queue',
+    kind: AppMessageKind.success,
   );
 }
 
@@ -407,7 +410,7 @@ class PlaylistArt extends StatelessWidget {
 /// Creator row: channel avatar + name, clickable only for verified artist
 /// pages. Plain names, own channel and non-channel credits (compilations)
 /// render as static text.
-class OwnerRow extends StatefulWidget {
+class OwnerRow extends ConsumerStatefulWidget {
   /// Creates the credit row for [owner], with [fallbackAvatarUrl] standing in
   /// until the channel's own avatar is known.
   const OwnerRow({
@@ -438,10 +441,10 @@ class OwnerRow extends StatefulWidget {
   final EdgeInsetsGeometry? padding;
 
   @override
-  State<OwnerRow> createState() => _OwnerRowState();
+  ConsumerState<OwnerRow> createState() => _OwnerRowState();
 }
 
-class _OwnerRowState extends State<OwnerRow> {
+class _OwnerRowState extends ConsumerState<OwnerRow> {
   String? _avatar;
   bool _clickable = false;
   String? _resolvedId;
@@ -471,7 +474,7 @@ class _OwnerRowState extends State<OwnerRow> {
     _avatar = widget.fallbackAvatarUrl;
     _clickable = false;
 
-    final state = context.read<AppState>();
+    final state = ref.read(appStateProvider.notifier);
     unawaited(
       state.artistAvatar(channelId).then((url) {
         if (!mounted || _channelId != channelId) return;
@@ -573,7 +576,9 @@ class _OwnerRowState extends State<OwnerRow> {
 
     return InkWell(
       borderRadius: const BorderRadius.all(Radius.circular(16)),
-      onTap: () => context.read<AppState>().openArtist(owner),
+      onTap: Haptics.tapThen(
+        () => ref.read(appStateProvider.notifier).openArtist(owner),
+      ),
       child: Padding(padding: padding, child: row),
     );
   }

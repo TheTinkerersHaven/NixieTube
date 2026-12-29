@@ -88,7 +88,14 @@ Future<(AppState, _FakeUpdater)> _pumpApp(
   final lastfm = LastFmService(config: state.config);
   addTearDown(lastfm.dispose);
   await tester.pumpWidget(
-    NixieTubeApp(state: state, mpris: mpris, discord: discord, lastfm: lastfm),
+    playerScope(
+      state,
+      NixieTubeApp(
+        mpris: mpris,
+        discord: discord,
+        lastfm: lastfm,
+      ),
+    ),
   );
   await tester.pump();
 

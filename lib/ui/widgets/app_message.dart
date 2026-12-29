@@ -12,10 +12,13 @@
 
 import 'dart:async' show unawaited;
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:nixietube/sys/haptics.dart';
 import 'package:nixietube/sys/toast.dart';
 import 'package:nixietube/ui/state/app_messages.dart';
-import 'package:provider/provider.dart';
+
+export 'package:nixietube/ui/state/app_messages.dart' show AppMessageKind;
 
 /// Shows [message] in the system toast where there is one, in the shell's
 /// message bar where it is mounted, and in a snackbar otherwise.
@@ -27,20 +30,31 @@ Future<void> showAppMessage(
   String message, {
   String? actionLabel,
   VoidCallback? onAction,
+  AppMessageKind kind = AppMessageKind.neutral,
 }) async {
   // Resolved before the toast is asked for: both outlive the await and the
   // context must not be read after it.
   final messenger = ScaffoldMessenger.maybeOf(context);
   final messages = _messagesOf(context);
-  if (onAction == null && await showSystemToast(message)) return;
+  if (onAction == null && await showSystemToast(message)) {
+    announceAppMessage(kind);
+
+    return;
+  }
   if (messages != null) {
     messages.show(
-      AppMessage(message, actionLabel: actionLabel, onAction: onAction),
+      AppMessage(
+        message,
+        actionLabel: actionLabel,
+        onAction: onAction,
+        kind: kind,
+      ),
     );
 
     return;
   }
   if (messenger == null) return;
+  announceAppMessage(kind);
   messenger.showSnackBar(
     SnackBar(
       // An action must not pin the bar: it leaves on its timer like the rest,
@@ -51,7 +65,10 @@ Future<void> showAppMessage(
           ? null
           : SnackBarAction(
               label: actionLabel ?? 'Retry',
-              onPressed: onAction,
+              onPressed: () {
+                Haptics.tap();
+                onAction();
+              },
             ),
     ),
   );
@@ -64,6 +81,7 @@ void reportAppMessage(
   String message, {
   String? actionLabel,
   VoidCallback? onAction,
+  AppMessageKind kind = AppMessageKind.neutral,
 }) {
   unawaited(
     showAppMessage(
@@ -71,6 +89,7 @@ void reportAppMessage(
       message,
       actionLabel: actionLabel,
       onAction: onAction,
+      kind: kind,
     ),
   );
 }
@@ -78,8 +97,14 @@ void reportAppMessage(
 /// The shell's message controller, when there is one above [context].
 AppMessages? _messagesOf(BuildContext context) {
   try {
-    return Provider.of<AppMessages>(context, listen: false);
-  } on ProviderNotFoundException {
+    final container = ProviderScope.containerOf(context, listen: false);
+    // Read the state first: the default notifier throws when no controller
+    // is overridden, which is what sends the message to the fallback
+    // SnackBar instead of a detached bar.
+    container.read(appMessagesProvider);
+
+    return container.read(appMessagesProvider.notifier);
+  } on Object {
     return null;
   }
 }

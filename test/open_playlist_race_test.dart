@@ -1,14 +1,17 @@
-// Regression tests for the playlist page's load race: a page that answers
-// slowly must not publish over the one opened after it, and a playlist
-// opened from any surface lands on the one album/playlist view.
+// Regression tests for the playlist page: a page that answers slowly must
+// not publish over the one opened after it, and a playlist opened from any
+// surface lands on the same detail page.
 
 import 'dart:async';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nixietube/core/innertube/account_library.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/screens/artist_playlist_detail_screen.dart';
+import 'package:nixietube/ui/state/artist_playlist_providers.dart';
 
 import 'fakes.dart';
 
@@ -82,15 +85,21 @@ Future<({AppState state, _GatedLibrary api, _QuietTube tube})> _boot() async {
   return (state: state, api: api, tube: tube);
 }
 
-Future<void> _settle() =>
-    Future<void>.delayed(const Duration(milliseconds: 50));
+/// The playlist page the mounted screen is showing, or null while loading.
+PlaylistDetail? _shownPage(WidgetTester tester, AppState state) {
+  final container = ProviderScope.containerOf(
+    tester.element(find.byType(ArtistPlaylistDetailScreen)),
+  );
+  final item = state.detailItem;
+  if (item == null) return null;
 
-/// The page the state is showing, or null while it is still loading.
-PlaylistDetail? _page(AppState state) =>
-    state.detailOf(state.detailItem).playlist;
+  return container.read(playlistDetailProvider(item)).value;
+}
 
 void main() {
-  test('a slow playlist page cannot publish over the next one', () async {
+  testWidgets('a slow playlist page cannot publish over the next one', (
+    tester,
+  ) async {
     final env = await _boot();
     final state = env.state;
     final api = env.api;
@@ -98,28 +107,39 @@ void main() {
     final gateB = api.gates['plB'] = Completer<List<Track>>();
 
     unawaited(state.openPlaylist(_plA));
-    await _settle();
+    await tester.pumpWidget(
+      detailPageHost(
+        state: state,
+        tube: env.tube,
+        child: const ArtistPlaylistDetailScreen(),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 20));
     expect(state.screen, Screen.detail);
-    expect(_page(state), isNull);
+    expect(_shownPage(tester, state), isNull);
 
     unawaited(state.openPlaylist(_plB));
-    await _settle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 20));
     expect(state.detailItem?.browseId, 'plB');
-    expect(_page(state), isNull);
+    expect(_shownPage(tester, state), isNull);
 
     // A lands late: dropped, and B keeps its spinner.
     gateA.complete([_track('a1')]);
-    await _settle();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 20));
     expect(state.detailItem?.browseId, 'plB');
-    expect(_page(state), isNull);
+    expect(_shownPage(tester, state), isNull);
 
     gateB.complete([_track('b1')]);
-    await _settle();
-    expect(_page(state)?.id, 'plB');
-    expect(_page(state)?.tracks.map((t) => t.videoId), ['b1']);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 20));
+    expect(_shownPage(tester, state)?.id, 'plB');
+    expect(_shownPage(tester, state)?.tracks.map((t) => t.videoId), ['b1']);
   });
 
-  test('any surface opens the same playlist page', () async {
+  testWidgets('any surface opens the same playlist page', (tester) async {
     final env = await _boot();
     final state = env.state;
     final api = env.api;
@@ -143,32 +163,42 @@ void main() {
         thumbnails: [],
       ),
     );
-    await _settle();
+    await tester.pumpWidget(
+      detailPageHost(
+        state: state,
+        tube: env.tube,
+        child: const ArtistPlaylistDetailScreen(),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 20));
 
     expect(state.screen, Screen.detail);
-    expect(_page(state), isNull);
+    expect(_shownPage(tester, state), isNull);
 
     gate.complete([_track('x1')]);
-    await _settle();
-    expect(_page(state)?.id, 'PLabc');
-    expect(_page(state)?.title, 'Road trip');
-    expect(_page(state)?.tracks.map((t) => t.videoId), ['x1']);
-    expect(_page(state)?.subtitle, 'Playlist • 3 songs');
-    expect(_page(state)?.author?.name, 'Creator');
-    expect(_page(state)?.editable, isFalse);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 20));
+    final page = _shownPage(tester, state);
+    expect(page?.id, 'PLabc');
+    expect(page?.title, 'Road trip');
+    expect(page?.tracks.map((t) => t.videoId), ['x1']);
+    expect(page?.subtitle, 'Playlist • 3 songs');
+    expect(page?.author?.name, 'Creator');
+    expect(page?.editable, isFalse);
+    expect(find.text('Road trip'), findsWidgets);
 
     // Back leaves the page; it is a route of its own, not a library mode.
     state.goBack();
+    await tester.pump();
     expect(state.screen, Screen.home);
   });
 
   test('a library list opens a page of its own', () async {
     final env = await _boot();
     final state = env.state;
-    env.api.gates['plA'] = Completer<List<Track>>();
 
     await state.openPlaylist(_plA);
-    await _settle();
 
     expect(state.screen, Screen.detail);
     expect(state.detailItem?.browseId, 'plA');

@@ -5,10 +5,16 @@
 
 import 'dart:io';
 
+import 'package:flutter/widgets.dart' show Column, SizedBox;
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/innertube/stream_resolver.dart';
 import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart'
+    show appStateProvider, configStateProvider;
+import 'package:nixietube/ui/state/search_providers.dart'
+    show searchStateProvider;
 
 import 'fakes.dart';
 
@@ -52,6 +58,51 @@ void main() {
     await state.searchFor('kid again');
     expect(state.searchHistory, ['kid again', 'ivycomb']);
   });
+
+  testWidgets(
+    'search updates rebuild the search domain, not unrelated slices',
+    (tester) async {
+      final state = await _boot(_sandbox());
+      final container = ProviderContainer(
+        overrides: [appStateProvider.overrideWith(() => state)],
+      );
+      addTearDown(container.dispose);
+      var searchBuilds = 0;
+      var configBuilds = 0;
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: Column(
+            children: [
+              Consumer(
+                builder: (context, ref, _) {
+                  ref.watch(searchStateProvider);
+                  searchBuilds++;
+
+                  return const SizedBox.shrink();
+                },
+              ),
+              Consumer(
+                builder: (context, ref, _) {
+                  ref.watch(configStateProvider.select((c) => c.highContrast));
+                  configBuilds++;
+
+                  return const SizedBox.shrink();
+                },
+              ),
+            ],
+          ),
+        ),
+      );
+      expect(searchBuilds, 1);
+      expect(configBuilds, 1);
+
+      await state.searchFor('kid again');
+      await tester.pump();
+      expect(searchBuilds, greaterThan(1));
+      expect(configBuilds, 1, reason: 'search is its own domain');
+    },
+  );
 
   test('removeSearchHistory drops one entry and persists', () async {
     final dir = _sandbox();

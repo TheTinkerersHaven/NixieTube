@@ -3,6 +3,7 @@
 // row layout the song-only sections use, and the cover-rail treatment
 // opted into by sections like Forgotten favorites.
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
@@ -10,10 +11,12 @@ import 'package:nixietube/core/innertube/stream_resolver.dart';
 import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/screens/home_screen.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
+import 'package:nixietube/ui/state/player_providers.dart'
+    show playerControllerProvider;
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/cards.dart';
 import 'package:nixietube/ui/widgets/rails.dart';
-import 'package:provider/provider.dart';
 
 import 'fakes.dart';
 
@@ -89,12 +92,15 @@ Future<({AppState state, _FeedTube tube})> _bootHome(
 
 Future<void> _pumpHome(WidgetTester tester, AppState state) {
   return tester.pumpWidget(
-    MaterialApp(
-      theme: buildTheme(),
-      home: Scaffold(
-        body: ChangeNotifierProvider.value(
-          value: state,
-          child: const HomeScreen(),
+    ProviderScope(
+      overrides: [
+        appStateProvider.overrideWith(() => state),
+        playerControllerProvider.overrideWithValue(state.player),
+      ],
+      child: MaterialApp(
+        theme: buildTheme(),
+        home: const Scaffold(
+          body: HomeScreen(),
         ),
       ),
     ),

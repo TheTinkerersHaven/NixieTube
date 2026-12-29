@@ -5,6 +5,7 @@
 
 import 'dart:io';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/artwork/artwork_store.dart';
@@ -14,9 +15,9 @@ import 'package:nixietube/core/player/player_controller.dart';
 import 'package:nixietube/core/player/player_engine.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/lyrics_list.dart';
-import 'package:provider/provider.dart';
 
 import 'fakes.dart';
 
@@ -104,6 +105,12 @@ class _IdleEngine implements PlayerEngine {
   void removeListener(PlayerEngineListener listener) {}
 }
 
+/// Pumps [child] under the scope the lyrics list reads the app state from.
+Widget _scopedLyrics(AppState state, Widget child) => ProviderScope(
+  overrides: [appStateProvider.overrideWith(() => state)],
+  child: child,
+);
+
 void main() {
   testWidgets('active line changes update rows in place', (tester) async {
     final dir = Directory.systemTemp.createTempSync('nt-lyrics-test');
@@ -131,9 +138,9 @@ void main() {
     ];
     final ctrl = ScrollController();
     addTearDown(ctrl.dispose);
-    Widget buildAt(int positionMs) => ChangeNotifierProvider.value(
-      value: state,
-      child: MaterialApp(
+    Widget buildAt(int positionMs) => _scopedLyrics(
+      state,
+      MaterialApp(
         home: Scaffold(
           body: LyricsList(
             ctrl: ctrl,
@@ -199,9 +206,9 @@ void main() {
     ];
     final ctrl = ScrollController();
     addTearDown(ctrl.dispose);
-    Widget buildAt(int positionMs) => ChangeNotifierProvider.value(
-      value: state,
-      child: MaterialApp(
+    Widget buildAt(int positionMs) => _scopedLyrics(
+      state,
+      MaterialApp(
         home: Scaffold(
           body: LyricsList(
             ctrl: ctrl,
@@ -274,9 +281,9 @@ void main() {
     final ctrl = ScrollController();
     addTearDown(ctrl.dispose);
     late TabController tabs;
-    Widget buildAt(int positionMs) => ChangeNotifierProvider.value(
-      value: state,
-      child: MaterialApp(
+    Widget buildAt(int positionMs) => _scopedLyrics(
+      state,
+      MaterialApp(
         home: DefaultTabController(
           length: 3,
           child: Builder(
@@ -345,9 +352,9 @@ void main() {
     addTearDown(ctrl.dispose);
     late TabController tabs;
     await tester.pumpWidget(
-      ChangeNotifierProvider.value(
-        value: state,
-        child: MaterialApp(
+      _scopedLyrics(
+        state,
+        MaterialApp(
           home: DefaultTabController(
             length: 3,
             initialIndex: 1,
@@ -426,9 +433,9 @@ void main() {
     const second = [LyricLine(timeMs: 0, text: 'another song')];
     final ctrl = ScrollController();
     addTearDown(ctrl.dispose);
-    Widget build(List<LyricLine> lyrics) => ChangeNotifierProvider.value(
-      value: state,
-      child: MaterialApp(
+    Widget build(List<LyricLine> lyrics) => _scopedLyrics(
+      state,
+      MaterialApp(
         home: Scaffold(
           body: LyricsList(
             ctrl: ctrl,
@@ -485,9 +492,9 @@ void main() {
     final ctrl = ScrollController();
     addTearDown(ctrl.dispose);
     await tester.pumpWidget(
-      ChangeNotifierProvider.value(
-        value: state,
-        child: MaterialApp(
+      _scopedLyrics(
+        state,
+        MaterialApp(
           home: Scaffold(
             body: LyricsList(
               ctrl: ctrl,
@@ -542,9 +549,9 @@ void main() {
     ];
     final ctrl = ScrollController();
     addTearDown(ctrl.dispose);
-    Widget buildAt(int positionMs) => ChangeNotifierProvider.value(
-      value: state,
-      child: MaterialApp(
+    Widget buildAt(int positionMs) => _scopedLyrics(
+      state,
+      MaterialApp(
         home: Scaffold(
           body: LyricsList(
             ctrl: ctrl,
@@ -597,9 +604,9 @@ void main() {
     ];
     final ctrl = ScrollController();
     addTearDown(ctrl.dispose);
-    Widget buildAt(int positionMs) => ChangeNotifierProvider.value(
-      value: state,
-      child: MaterialApp(
+    Widget buildAt(int positionMs) => _scopedLyrics(
+      state,
+      MaterialApp(
         theme: buildTheme(),
         home: Scaffold(
           body: LyricsList(
@@ -642,9 +649,9 @@ void main() {
     ];
     final ctrl = ScrollController();
     addTearDown(ctrl.dispose);
-    Widget buildAt(int positionMs) => ChangeNotifierProvider.value(
-      value: state,
-      child: MaterialApp(
+    Widget buildAt(int positionMs) => _scopedLyrics(
+      state,
+      MaterialApp(
         theme: buildTheme(),
         home: Scaffold(
           body: LyricsList(
@@ -701,9 +708,9 @@ void main() {
     final ctrl = ScrollController();
     addTearDown(ctrl.dispose);
     await tester.pumpWidget(
-      ChangeNotifierProvider.value(
-        value: state,
-        child: MaterialApp(
+      _scopedLyrics(
+        state,
+        MaterialApp(
           theme: buildTheme(),
           home: Scaffold(
             body: LyricsList(

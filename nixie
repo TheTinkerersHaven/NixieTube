@@ -1,0 +1,241 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_PATH="$(readlink -f -- "${BASH_SOURCE[0]}")"
+ROOT="$(cd -- "$(dirname -- "$SCRIPT_PATH")" && pwd)"
+cd "$ROOT"
+
+FORMAT_PATHS=(lib test integration_test tool)
+
+app_version() {
+  awk '/^version:[[:space:]]*/ {sub(/^version:[[:space:]]*/, ""); print; exit}' pubspec.yaml
+}
+
+usage() {
+  cat <<'EOF'
+Usage: ./nixie.sh <command> [args...]
+
+Commands:
+  check                   Run every gate in order (build db, lint, format, test, build linux)
+  check lint              Run dart analyze, dart_code_linter, and dependency_validator
+  check format            Fail if any Dart file is unformatted
+  format                  Format Dart sources in place
+  test [flutter args...]  Run flutter test
+  build db                Regenerate Drift schema and database code
+  build linux [args...]   Build Linux release bundle with APP_VERSION
+  build android [args...] Regenerate release plugin registrant and build Android release APK
+  dev linux [args...]     Run on Linux desktop with APP_VERSION
+  dev android [args...]   Run on a connected Android device/emulator (interactive picker if 2+)
+  help                    Show this help
+EOF
+}
+
+cmd_lint() {
+  dart analyze
+  dart run dart_code_linter:metrics analyze "${FORMAT_PATHS[@]}"
+  dart run dependency_validator
+}
+
+cmd_format_check() {
+  dart format --output=none --set-exit-if-changed "${FORMAT_PATHS[@]}"
+}
+
+cmd_format() {
+  dart format "${FORMAT_PATHS[@]}"
+}
+
+cmd_test() {
+  flutter test "$@"
+}
+
+cmd_build_db() {
+  # No build filter: the generator is driven by database.dart, and a
+  # filter on the .drift input alone can leave the generated part missing.
+  dart run build_runner build --delete-conflicting-outputs
+}
+
+cmd_build_linux() {
+  local version
+  version="$(app_version)"
+  flutter build linux --release --dart-define="APP_VERSION=$version" "$@"
+}
+
+cmd_build_android() {
+  local version
+  version="$(app_version)"
+  # `flutter test` rewrites GeneratedPluginRegistrant.java in debug form
+  # (pulling in integration_test); --config-only regenerates it for release
+  # so compileReleaseJavaWithJavac does not fail after a test run.
+  flutter build apk --release --config-only
+  flutter build apk --release --dart-define="APP_VERSION=$version" "$@"
+}
+
+has_device_flag() {
+  local arg
+  for arg in "$@"; do
+    case "$arg" in
+      -d|--device-id|--device-id=*) return 0 ;;
+    esac
+  done
+  return 1
+}
+
+pick_android_device() {
+  local raw line id name
+  local -a ids=() labels=()
+
+  # Capture output in full so flutter devices never hits SIGPIPE.
+  raw="$(flutter devices)"
+  while IFS= read -r line; do
+    [[ "$line" == *"•"* && "$line" == *"android-"* ]] || continue
+    name="$(printf '%s\n' "$line" | awk -F'•' '{gsub(/^[[:space:]]+|[[:space:]]+$/, "", $1); print $1}')"
+    id="$(printf '%s\n' "$line" | awk -F'•' '{gsub(/^[[:space:]]+|[[:space:]]+$/, "", $2); print $2}')"
+    [[ -n "$id" ]] || continue
+    ids+=("$id")
+    labels+=("$name ($id)")
+  done <<< "$raw"
+
+  local count="${#ids[@]}"
+  if (( count == 0 )); then
+    echo "No connected Android device/emulator found." >&2
+    return 1
+  fi
+
+  if (( count == 1 )); then
+    echo "Using Android device: ${labels[0]}" >&2
+    printf '%s\n' "${ids[0]}"
+    return 0
+  fi
+
+  echo "Connected Android devices:" >&2
+  local i choice
+  for (( i = 0; i < count; i++ )); do
+    printf '  %d) %s\n' "$((i + 1))" "${labels[$i]}" >&2
+  done
+
+  while true; do
+    printf 'Select device [1-%d]: ' "$count" >&2
+    if ! IFS= read -r choice; then
+      echo "" >&2
+      echo "Aborted." >&2
+      return 1
+    fi
+    if [[ "$choice" =~ ^[0-9]+$ ]] && (( choice >= 1 && choice <= count )); then
+      printf '%s\n' "${ids[$((choice - 1))]}"
+      return 0
+    fi
+    echo "Invalid selection: $choice" >&2
+  done
+}
+
+cmd_dev_linux() {
+  local version
+  version="$(app_version)"
+  flutter run -d linux --dart-define="APP_VERSION=$version" "$@"
+}
+
+cmd_dev_android() {
+  local version
+  version="$(app_version)"
+  if has_device_flag "$@"; then
+    flutter run --dart-define="APP_VERSION=$version" "$@"
+  else
+    local dev
+    dev="$(pick_android_device)"
+    flutter run -d "$dev" --dart-define="APP_VERSION=$version" "$@"
+  fi
+}
+
+cmd_check() {
+  case "${1:-}" in
+    "")
+      cmd_build_db
+      cmd_lint
+      cmd_format_check
+      cmd_test
+      cmd_build_linux
+      ;;
+    lint)
+      shift
+      cmd_lint "$@"
+      ;;
+    format)
+      shift
+      cmd_format_check "$@"
+      ;;
+    *)
+      echo "Unknown check target: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+}
+
+cmd_build() {
+  case "${1:-}" in
+    db)
+      shift
+      cmd_build_db "$@"
+      ;;
+    linux)
+      shift
+      cmd_build_linux "$@"
+      ;;
+    android)
+      shift
+      cmd_build_android "$@"
+      ;;
+    *)
+      echo "Usage: ./nixie.sh build <db|linux|android> [args...]" >&2
+      exit 2
+      ;;
+  esac
+}
+
+cmd_dev() {
+  case "${1:-}" in
+    linux)
+      shift
+      cmd_dev_linux "$@"
+      ;;
+    android)
+      shift
+      cmd_dev_android "$@"
+      ;;
+    *)
+      echo "Usage: ./nixie.sh dev <linux|android> [args...]" >&2
+      exit 2
+      ;;
+  esac
+}
+
+case "${1:-help}" in
+  check)
+    shift
+    cmd_check "$@"
+    ;;
+  format)
+    shift
+    cmd_format "$@"
+    ;;
+  test)
+    shift
+    cmd_test "$@"
+    ;;
+  build)
+    shift
+    cmd_build "$@"
+    ;;
+  dev)
+    shift
+    cmd_dev "$@"
+    ;;
+  help|-h|--help)
+    usage
+    ;;
+  *)
+    echo "Unknown command: $1" >&2
+    usage >&2
+    exit 2
+    ;;
+esac

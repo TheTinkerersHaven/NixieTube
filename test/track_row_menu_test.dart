@@ -4,6 +4,7 @@
 import 'dart:io';
 
 import 'package:flutter/gestures.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/artwork/artwork_store.dart';
@@ -14,10 +15,10 @@ import 'package:nixietube/core/player/player_controller.dart';
 import 'package:nixietube/sys/platform_features.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
 import 'package:nixietube/ui/widgets/cards.dart';
 import 'package:nixietube/ui/widgets/track_menu_scope.dart';
 import 'package:nixietube/ui/widgets/track_row.dart';
-import 'package:provider/provider.dart';
 
 import 'fakes.dart';
 
@@ -78,11 +79,11 @@ Future<AppState> _boot() async {
 
 Future<void> _pumpRow(WidgetTester tester, AppState state, [Track? track]) {
   return tester.pumpWidget(
-    MaterialApp(
-      home: Scaffold(
-        body: ChangeNotifierProvider.value(
-          value: state,
-          child: TrackRow(
+    ProviderScope(
+      overrides: [appStateProvider.overrideWith(() => state)],
+      child: MaterialApp(
+        home: Scaffold(
+          body: TrackRow(
             track: track ?? _track,
             onPlay: () {},
             showPlaylists: true,
@@ -111,11 +112,11 @@ Future<void> drainLyrics(WidgetTester tester, AppState state) async {
 /// Pumps a rail card with the same fake state as the row tests.
 Future<void> _pumpRail(WidgetTester tester, AppState state) {
   return tester.pumpWidget(
-    MaterialApp(
-      home: Scaffold(
-        body: ChangeNotifierProvider.value(
-          value: state,
-          child: TrackRailCard(track: _track, onTap: () {}),
+    ProviderScope(
+      overrides: [appStateProvider.overrideWith(() => state)],
+      child: MaterialApp(
+        home: Scaffold(
+          body: TrackRailCard(track: _track, onTap: () {}),
         ),
       ),
     ),
@@ -125,11 +126,11 @@ Future<void> _pumpRail(WidgetTester tester, AppState state) {
 /// Pumps two rows so a menu swap can be observed across anchors.
 Future<void> _pumpRows(WidgetTester tester, AppState state) {
   return tester.pumpWidget(
-    MaterialApp(
-      home: Scaffold(
-        body: ChangeNotifierProvider.value(
-          value: state,
-          child: TrackMenuScope(
+    ProviderScope(
+      overrides: [appStateProvider.overrideWith(() => state)],
+      child: MaterialApp(
+        home: Scaffold(
+          body: TrackMenuScope(
             coordinator: TrackMenuCoordinator(),
             child: Column(
               children: [
@@ -157,11 +158,11 @@ Future<void> _pumpRows(WidgetTester tester, AppState state) {
 /// Pumps a single tile so its right-click menu can be tested.
 Future<void> _pumpTile(WidgetTester tester, AppState state, Widget tile) {
   return tester.pumpWidget(
-    MaterialApp(
-      home: Scaffold(
-        body: ChangeNotifierProvider.value(
-          value: state,
-          child: TrackMenuScope(
+    ProviderScope(
+      overrides: [appStateProvider.overrideWith(() => state)],
+      child: MaterialApp(
+        home: Scaffold(
+          body: TrackMenuScope(
             coordinator: TrackMenuCoordinator(),
             child: Center(child: tile),
           ),

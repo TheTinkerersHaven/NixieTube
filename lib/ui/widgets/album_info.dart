@@ -7,13 +7,14 @@
 // song-info panel uses.
 
 import 'package:flutter/widgets.dart' as fm;
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:m3e_core/m3e_core.dart' show M3ELoadingIndicator;
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/sys/facts.dart';
 import 'package:nixietube/sys/musicbrainz.dart' show MusicBrainzRelease;
 import 'package:nixietube/ui/format.dart' show formatReleaseDate;
-import 'package:provider/provider.dart';
+import 'package:nixietube/ui/state/service_providers.dart';
 import 'package:silky_scroll/silky_scroll.dart';
 
 /// Padding around the loading shapes that stand in for the facts while the
@@ -51,7 +52,7 @@ String _totalRuntime(List<Track> tracks) {
 
 /// The album info dialog's body: the summary and the release facts, looked up
 /// while it opens.
-class AlbumInfoView extends StatefulWidget {
+class AlbumInfoView extends ConsumerStatefulWidget {
   /// Creates the view for [album], with [artist] driving the lookups.
   const AlbumInfoView({
     super.key,
@@ -71,10 +72,10 @@ class AlbumInfoView extends StatefulWidget {
   final ThemeData? theme;
 
   @override
-  State<AlbumInfoView> createState() => _AlbumInfoViewState();
+  ConsumerState<AlbumInfoView> createState() => _AlbumInfoViewState();
 }
 
-class _AlbumInfoViewState extends State<AlbumInfoView> {
+class _AlbumInfoViewState extends ConsumerState<AlbumInfoView> {
   Future<AlbumFacts>? _future;
 
   @override
@@ -88,7 +89,7 @@ class _AlbumInfoViewState extends State<AlbumInfoView> {
     final album = widget.album.title.trim();
     final FactsService facts;
     try {
-      facts = context.read<FactsService>();
+      facts = ref.read(factsServiceProvider);
     } on Object catch (_) {
       _future = null;
 

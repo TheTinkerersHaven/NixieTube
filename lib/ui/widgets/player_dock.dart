@@ -3,16 +3,20 @@
 // across the bar's compact and fullscreen configurations so one dock serves
 // both without layout shifts.
 
+import 'dart:async' show unawaited;
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart' hide RepeatMode;
 import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/core/player/player_state.dart';
+import 'package:nixietube/sys/haptics.dart';
 import 'package:nixietube/sys/platform_features.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/format.dart';
+import 'package:nixietube/ui/state/player_providers.dart';
 import 'package:nixietube/ui/widgets/seek_slider.dart';
 import 'package:nixietube/ui/widgets/volume_slider.dart';
-import 'package:provider/provider.dart';
 
 /// Diameter / bounding box of the primary play/pause control.
 const double barPlaySize = 46.0;
@@ -36,19 +40,17 @@ const int _thumbButtonInset = 8;
 
 /// A clock label rebuilt on progress ticks only, reading the live player
 /// snapshot instead of rebuilding the surrounding bar.
-class _Clock extends StatelessWidget {
+class _Clock extends ConsumerWidget {
   const _Clock({required this.buildText});
 
   final Widget Function(PlayerState s) buildText;
 
   @override
-  Widget build(BuildContext context) {
-    final state = context.read<AppState>();
+  Widget build(BuildContext context, WidgetRef ref) {
+    final semantic = ref.watch(playerStateProvider);
+    final position = ref.watch(playerPositionProvider);
 
-    return ValueListenableBuilder<int>(
-      valueListenable: state.progressTick,
-      builder: (context, _, _) => buildText(state.player.state),
-    );
+    return buildText(semantic.copyWith(positionMs: position));
   }
 }
 
@@ -115,7 +117,7 @@ class PlayerProgress extends StatelessWidget {
 /// The center button morphs between an M3 Expressive rounded square while
 /// playing and a circle when paused, matching the mobile player's tactile
 /// geometry inside a fixed [barPlaySize] footprint.
-class PlayerTransport extends StatelessWidget {
+class PlayerTransport extends ConsumerWidget {
   /// Creates the transport row for [state].
   const PlayerTransport({
     super.key,
@@ -131,23 +133,14 @@ class PlayerTransport extends StatelessWidget {
   final bool showSecondaryActions;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final scheme = Theme.of(context).colorScheme;
-    final track = context.select<AppState, Track?>(
-      (s) => s.playerState.current,
-    );
-    final playing = context.select<AppState, bool>(
-      (s) => s.playerState.playing,
-    );
-    final loading = context.select<AppState, bool>(
-      (s) => s.playerState.loading,
-    );
-    final shuffle = context.select<AppState, bool>(
-      (s) => s.playerState.shuffle,
-    );
-    final repeat = context.select<AppState, RepeatMode>(
-      (s) => s.playerState.repeat,
-    );
+    final player = ref.watch(playerStateProvider);
+    final track = player.current;
+    final playing = player.playing;
+    final loading = player.loading;
+    final shuffle = player.shuffle;
+    final repeat = player.repeat;
     final idle = track == null;
 
     // M3 Expressive shape morph: rounded square while playing, circle when paused.
@@ -161,14 +154,21 @@ class PlayerTransport extends StatelessWidget {
             icon: const Icon(Icons.shuffle_rounded, size: 20),
             tooltip: 'Shuffle',
             color: shuffle ? scheme.primary : scheme.onSurfaceVariant,
-            onPressed: loading ? null : () => state.player.toggleShuffle(),
+            onPressed: loading
+                ? null
+                : () {
+                    Haptics.toggle(!shuffle);
+                    state.player.toggleShuffle();
+                  },
           ),
           const SizedBox(width: 6),
         ],
         IconButton(
           icon: const Icon(Icons.skip_previous_rounded, size: 26),
           tooltip: 'Previous',
-          onPressed: idle || loading ? null : () => state.player.previous(),
+          onPressed: idle || loading
+              ? null
+              : Haptics.tapThen(() => state.player.previous()),
         ),
         const SizedBox(width: 8),
         SizedBox(
@@ -213,7 +213,7 @@ class PlayerTransport extends StatelessWidget {
                     ),
                     onPressed: idle
                         ? null
-                        : () => state.player.togglePlayPause(),
+                        : Haptics.tapThen(() => state.player.togglePlayPause()),
                   ),
                 ),
         ),
@@ -221,7 +221,9 @@ class PlayerTransport extends StatelessWidget {
         IconButton(
           icon: const Icon(Icons.skip_next_rounded, size: 26),
           tooltip: 'Next',
-          onPressed: idle || loading ? null : () => state.player.next(),
+          onPressed: idle || loading
+              ? null
+              : Haptics.tapThen(() => state.player.next()),
         ),
         if (showSecondaryActions) ...[
           const SizedBox(width: 6),
@@ -236,7 +238,9 @@ class PlayerTransport extends StatelessWidget {
             color: repeat == RepeatMode.off
                 ? scheme.onSurfaceVariant
                 : scheme.primary,
-            onPressed: loading ? null : () => state.player.cycleRepeat(),
+            onPressed: loading
+                ? null
+                : Haptics.tapThen(() => state.player.cycleRepeat()),
           ),
         ],
       ],
@@ -247,7 +251,7 @@ class PlayerTransport extends StatelessWidget {
 /// Like and dislike as one connected M3 capsule — matching the mobile Now
 /// Playing control — using theme-adaptive surface tokens so it works across
 /// both dark and light color schemes.
-class PlayerThumbPair extends StatefulWidget {
+class PlayerThumbPair extends ConsumerStatefulWidget {
   /// Creates the pair; both buttons act on [state]'s current track.
   const PlayerThumbPair({super.key, required this.state});
 
@@ -255,10 +259,10 @@ class PlayerThumbPair extends StatefulWidget {
   final AppState state;
 
   @override
-  State<PlayerThumbPair> createState() => _PlayerThumbPairState();
+  ConsumerState<PlayerThumbPair> createState() => _PlayerThumbPairState();
 }
 
-class _PlayerThumbPairState extends State<PlayerThumbPair> {
+class _PlayerThumbPairState extends ConsumerState<PlayerThumbPair> {
   /// Rating request in flight: disables both buttons until settled so rapid
   /// taps can never race each other.
   RatingStatus? _pending;
@@ -266,7 +270,7 @@ class _PlayerThumbPairState extends State<PlayerThumbPair> {
 
   Future<void> _rate(RatingStatus rating) async {
     if (_pending != null) return;
-    final videoId = widget.state.playerState.current?.videoId;
+    final videoId = ref.read(playerStateProvider).current?.videoId;
     if (videoId == null) return;
     setState(() {
       _pending = rating;
@@ -284,7 +288,7 @@ class _PlayerThumbPairState extends State<PlayerThumbPair> {
   @override
   void didUpdateWidget(PlayerThumbPair old) {
     super.didUpdateWidget(old);
-    final id = widget.state.playerState.current?.videoId;
+    final id = ref.read(playerStateProvider).current?.videoId;
     if (_pendingVideoId != null && id != _pendingVideoId) {
       _pending = null;
       _pendingVideoId = null;
@@ -293,10 +297,8 @@ class _PlayerThumbPairState extends State<PlayerThumbPair> {
 
   @override
   Widget build(BuildContext context) {
-    final signedIn = context.select<AppState, bool>((s) => s.account != null);
-    final track = context.select<AppState, Track?>(
-      (s) => s.playerState.current,
-    );
+    final signedIn = widget.state.account != null;
+    final track = ref.watch(playerStateProvider.select((s) => s.current));
     if (!signedIn || track == null) return const SizedBox.shrink();
 
     final scheme = Theme.of(context).colorScheme;
@@ -334,7 +336,11 @@ class _PlayerThumbPairState extends State<PlayerThumbPair> {
         ),
         onPressed: _pending != null
             ? null
-            : () => _rate(active ? RatingStatus.indifferent : status),
+            : () {
+                final next = active ? RatingStatus.indifferent : status;
+                Haptics.toggle(next != RatingStatus.indifferent);
+                unawaited(_rate(next));
+              },
       );
     }
 

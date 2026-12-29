@@ -14,8 +14,10 @@ import 'package:desktop_webview_window/desktop_webview_window.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/sys/browser_login.dart';
+import 'package:nixietube/sys/haptics.dart';
 import 'package:nixietube/sys/platform_features.dart';
 import 'package:nixietube/ui/widgets/browser_login_mobile.dart';
+import 'package:nixietube/ui/widgets/haptic_dialog.dart';
 
 /// Injected into every new document at document-start (login redirects
 /// create fresh documents, so per-document injection is what keeps the
@@ -74,8 +76,8 @@ Future<String?> showBrowserLoginDialog(
 Future<String?> showDesktopBrowserLoginDialog(
   BuildContext context, {
   Duration timeout = const Duration(minutes: 5),
-}) {
-  return showDialog<String>(
+}) async {
+  return showHapticDialog<String>(
     context: context,
     builder: (context) => _BrowserLoginWindow(timeout: timeout),
   );
@@ -280,7 +282,7 @@ class _BrowserLoginWindowState extends State<_BrowserLoginWindow> {
         ),
         if (ready)
           M3EFilledButton(
-            onPressed: _checking ? null : _checkNow,
+            onPressed: _checking ? null : Haptics.tapThen(_checkNow),
             child: Text(_checking ? 'Checking…' : "I've signed in — check"),
           ),
       ],

@@ -3,6 +3,7 @@
 
 import 'dart:io';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/artwork/artwork_store.dart';
@@ -10,10 +11,11 @@ import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/player/player_controller.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
+import 'package:nixietube/ui/state/player_providers.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/player_bar_mobile.dart';
 import 'package:nixietube/ui/widgets/volume_slider.dart';
-import 'package:provider/provider.dart';
 
 import 'fakes.dart';
 
@@ -41,10 +43,16 @@ Future<AppState> _pumpBar(WidgetTester tester, Widget child) async {
   );
   addTearDown(state.dispose);
   await tester.pumpWidget(
-    MaterialApp(
-      theme: buildTheme(),
-      home: Scaffold(
-        body: ChangeNotifierProvider.value(value: state, child: child),
+    ProviderScope(
+      overrides: [
+        appStateProvider.overrideWith(() => state),
+        playerControllerProvider.overrideWithValue(player),
+      ],
+      child: MaterialApp(
+        theme: buildTheme(),
+        home: Scaffold(
+          body: child,
+        ),
       ),
     ),
   );

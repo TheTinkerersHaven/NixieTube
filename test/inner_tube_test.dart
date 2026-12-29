@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:nixietube/core/innertube/auth_session.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/database/local_cache.dart';
 
 import 'mock_dio.dart';
 
@@ -401,22 +402,27 @@ void main() {
   });
 
   group('square cover cache', () {
-    test('notes, flushes, and reloads from disk', () async {
+    test('notes, flushes, and reloads from SQLite', () async {
       final dir = Directory.systemTemp.createTempSync('nt-sqcover');
       addTearDown(() => dir.deleteSync(recursive: true));
-      final path = '${dir.path}/square-covers.json';
+      final dbPath = '${dir.path}/nixietube.db';
 
-      final tube = InnerTube(squareCoversPath: path);
-      addTearDown(tube.close);
+      final cache1 = await LocalCache.open(path: dbPath);
+      final tube = InnerTube(localCache: cache1);
       tube.noteSquareCover('v1', 'https://x/cover1');
       tube.noteSquareCover('v2', 'https://x/cover2');
       expect(tube.cachedSquareCover('v1'), 'https://x/cover1');
       expect(tube.cachedSquareCover('missing'), isNull);
       await tube.flushSquareCovers();
+      tube.close();
+      await cache1.close();
 
-      // A fresh client loads the persisted covers from disk.
-      final tube2 = InnerTube(squareCoversPath: path);
+      // A fresh client loads the persisted covers from SQLite.
+      final cache2 = await LocalCache.open(path: dbPath);
+      addTearDown(cache2.close);
+      final tube2 = InnerTube(localCache: cache2);
       addTearDown(tube2.close);
+      await tube2.loadSquareCovers();
       expect(tube2.cachedSquareCover('v1'), 'https://x/cover1');
       expect(tube2.cachedSquareCover('v2'), 'https://x/cover2');
     });

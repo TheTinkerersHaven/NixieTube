@@ -18,8 +18,11 @@ import 'package:nixietube/core/innertube/stream_resolver.dart';
 import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/core/player/player_controller.dart';
 import 'package:nixietube/core/player/player_engine.dart';
+import 'package:nixietube/database/local_cache.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/screens/artist_playlist_detail_screen.dart';
+import 'package:nixietube/ui/widgets/track_row.dart';
 
 import 'fakes.dart';
 
@@ -111,7 +114,7 @@ Track _goodTrack(String id) => Track(
 );
 
 ({AppState state, _FakeEngine engine, _FakeCreditTube tube, Directory dir})
-_app({bool playback = false, Directory? dir}) {
+_app({Directory? dir, LocalCache? localCache}) {
   final owned = dir == null;
   final d = dir ?? Directory.systemTemp.createTempSync('nt-credit-test');
   final tube = _FakeCreditTube();
@@ -129,13 +132,9 @@ _app({bool playback = false, Directory? dir}) {
     art: ArtworkStore(cacheDirPath: '${d.path}/art'),
     config: SysConfig(configPath: '${d.path}/config.properties'),
     openUrl: (_) async {},
+    localCache: localCache,
   );
   addTearDown(() async {
-    if (playback) {
-      // Let the fire-and-forget lyrics fetch land while the state is
-      // still alive; a post-dispose notify would throw into the zone.
-      await Future<void>.delayed(const Duration(seconds: 3));
-    }
     player.dispose();
     state.dispose();
     tube.close();
@@ -146,9 +145,6 @@ _app({bool playback = false, Directory? dir}) {
 
   return (state: state, engine: engine, tube: tube, dir: d);
 }
-
-Future<void> _settle() =>
-    Future<void>.delayed(const Duration(milliseconds: 50));
 
 void main() {
   group('fixReleaseCredits', () {
@@ -203,37 +199,56 @@ void main() {
   });
 
   group('refreshTrackMeta', () {
-    test('"Obelisk" by "Release" becomes "Obelisk" by "Boom Kitty"', () async {
-      final env = _app(playback: true);
-      // Like the placeholder track so it lands in the liked list,
-      // the way a real library load would have put it there. The
-      // panel credit arrives only afterwards.
-      env.state.player.playTracks([_releaseTrack('v1', 'Obelisk')]);
-      await _settle();
-      expect(await env.state.rateTrack('v1', RatingStatus.like), isTrue);
-      expect(env.state.liked.single.artistNames(), 'Release');
+    testWidgets(
+      '"Obelisk" by "Release" becomes "Obelisk" by "Boom Kitty"',
+      (tester) async {
+        final env = _app();
+        // Like the placeholder track so it lands in the liked list,
+        // the way a real library load would have put it there. The
+        // panel credit arrives only afterwards.
+        final placeholder = _releaseTrack('v1', 'Obelisk');
+        expect(
+          await env.state.rateTrack(
+            'v1',
+            RatingStatus.like,
+            track: placeholder,
+          ),
+          isTrue,
+        );
+        expect(env.state.liked.single.artistNames(), 'Release');
 
-      // The liked page snapshots the stale credit…
-      await env.state.openPlaylist(
-        const AccountPlaylist(
-          id: '__liked',
-          title: 'Liked songs',
-          itemCount: 1,
-        ),
-      );
-      await _settle();
-      PlaylistDetail? page() =>
-          env.state.detailOf(env.state.detailItem).playlist;
-      expect(page()?.tracks.single.artistNames(), 'Release');
+        // The liked page snapshots the stale credit…
+        await env.state.openPlaylist(
+          const AccountPlaylist(
+            id: '__liked',
+            title: 'Liked songs',
+            itemCount: 1,
+          ),
+        );
+        await tester.pumpWidget(
+          detailPageHost(
+            state: env.state,
+            tube: env.tube,
+            child: const ArtistPlaylistDetailScreen(),
+          ),
+        );
+        await tester.pump();
+        await tester.pump();
+        Track shownTrack() =>
+            tester.widget<TrackRow>(find.byType(TrackRow).first).track;
+        expect(shownTrack().artistNames(), 'Release');
 
-      env.tube.credits['v1'] = [
-        const ArtistRef('Boom Kitty', browseId: 'UCBK'),
-      ];
-      await env.state.refreshTrackMeta();
-      expect(env.state.liked.single.artistNames(), 'Boom Kitty');
-      // …and the page follows.
-      expect(page()?.tracks.single.artistNames(), 'Boom Kitty');
-    });
+        env.tube.credits['v1'] = [
+          const ArtistRef('Boom Kitty', browseId: 'UCBK'),
+        ];
+        await env.state.refreshTrackMeta();
+        expect(env.state.liked.single.artistNames(), 'Boom Kitty');
+        await tester.pump();
+        await tester.pump();
+        // …and the page follows.
+        expect(shownTrack().artistNames(), 'Boom Kitty');
+      },
+    );
 
     test(
       'cached enrichment paints instantly, refresh heals the rest',
@@ -247,8 +262,10 @@ void main() {
           durationSec: _trackDurationSec,
           radioPlaylistId: 'RDAMVM$id',
         );
+        final dbPath = '${dir.path}/nixietube.db';
         // Session 1: thin liked list straight from the library.
-        var env = _app(dir: dir);
+        final cache1 = await LocalCache.open(path: dbPath);
+        var env = _app(dir: dir, localCache: cache1);
         env.state.testAccount = 'me';
         env.state.libraryOverride = _CachedLibraryApi([thin('v1'), thin('v2')]);
         await env.state.loadLibrary();
@@ -261,12 +278,15 @@ void main() {
         expect(env.state.liked.first.album?.name, 'Panel Album 1');
         expect(env.state.liked.first.artistNames(), 'A1');
         expect(env.state.liked[1].album?.name, 'Panel Album 2');
-        // Cache saves are coalesced into a microtask; a real restart is
-        // never in the same event-loop turn, so let the write land.
-        await Future<void>.delayed(Duration.zero);
+        // Cache saves are coalesced into a microtask; wait for the SQLite
+        // write to land before closing the first session.
+        await env.state.flushCaches();
+        await cache1.close();
         // Session 2 (restart): a fresh tube with no panel data at all —
         // rows still paint full from the persisted cache, no reads needed.
-        env = _app(dir: dir);
+        final cache2 = await LocalCache.open(path: dbPath);
+        addTearDown(cache2.close);
+        env = _app(dir: dir, localCache: cache2);
         env.state.testAccount = 'me';
         env.state.libraryOverride = _CachedLibraryApi([thin('v1'), thin('v2')]);
         await env.state.loadLibrary();

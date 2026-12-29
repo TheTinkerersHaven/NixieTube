@@ -47,7 +47,14 @@ Future<AppState> _bootShell(WidgetTester tester) async {
   addTearDown(lastfm.dispose);
 
   await tester.pumpWidget(
-    NixieTubeApp(state: state, mpris: mpris, discord: discord, lastfm: lastfm),
+    playerScope(
+      state,
+      NixieTubeApp(
+        mpris: mpris,
+        discord: discord,
+        lastfm: lastfm,
+      ),
+    ),
   );
   // Bounded pumps only: the loading home shimmers forever.
   await tester.pump();

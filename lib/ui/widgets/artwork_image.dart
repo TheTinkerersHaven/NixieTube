@@ -6,11 +6,11 @@
 import 'dart:async';
 import 'dart:io' show File;
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/artwork/artwork_store.dart';
-import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
 import 'package:nixietube/ui/theme.dart';
-import 'package:provider/provider.dart';
 import 'package:skeletonizer/skeletonizer.dart';
 
 /// Largest decode box the tile asks for, in logical pixels: a painted box
@@ -27,11 +27,11 @@ const _widthClampShift = 31;
 /// When [squareCoverKey] is given (a `videoId`), a non-square frame is
 /// swapped for the track's resolved square cover: the cover is looked up in
 /// the disk-backed square-cover cache and, on a miss, resolved in the
-/// background — the tile rebuilds via [AppState.squareCoverTick] when it
+/// background — the tile rebuilds via the artwork cache tick when it
 /// lands, so lists can show the same square album art the player does.
 /// Music videos have no square art anywhere, so when the resolution
 /// settles empty the tile falls back to the frame itself (cover-fit).
-class ArtworkImage extends StatefulWidget {
+class ArtworkImage extends ConsumerStatefulWidget {
   /// Creates the tile for one artwork URL, square by default and rounded to
   /// the card radius.
   const ArtworkImage(
@@ -72,10 +72,10 @@ class ArtworkImage extends StatefulWidget {
   final bool expand;
 
   @override
-  State<ArtworkImage> createState() => _ArtworkImageState();
+  ConsumerState<ArtworkImage> createState() => _ArtworkImageState();
 }
 
-class _ArtworkImageState extends State<ArtworkImage> {
+class _ArtworkImageState extends ConsumerState<ArtworkImage> {
   String? _loadedUrl;
   File? _file;
 
@@ -116,7 +116,7 @@ class _ArtworkImageState extends State<ArtworkImage> {
     if (u != null && u.startsWith('//')) u = 'https:$u';
     final key = widget.squareCoverKey;
     if (key != null && key.isNotEmpty && u != null && u.isNotEmpty) {
-      final state = context.read<AppState>();
+      final state = ref.read(appStateProvider.notifier);
       final cover = state.cachedSquareCover(key);
       if (cover != null && cover.isNotEmpty) return cover;
       if (_frameKey != key) {
@@ -140,7 +140,7 @@ class _ArtworkImageState extends State<ArtworkImage> {
   }
 
   /// The artwork store behind every load.
-  ArtworkStore get _art => context.read<AppState>().art;
+  ArtworkStore get _art => ref.read(appStateProvider.notifier).art;
 
   /// The cover image decoded for [box] logical pixels of painted width
   /// (the tile's own size, or the expand tile's parent cell).
@@ -209,7 +209,7 @@ class _ArtworkImageState extends State<ArtworkImage> {
         // `squareWait` already implies a non-null key.
         final kid = key;
         _waitingSquareKey = kid;
-        final state = context.read<AppState>();
+        final state = ref.read(appStateProvider.notifier);
         unawaited(
           state.ensureSquareCover(kid).then((_) {
             if (!mounted || _waitingSquareKey != kid) return;
@@ -235,8 +235,8 @@ class _ArtworkImageState extends State<ArtworkImage> {
     _loadedUrl = u;
     _failed = false;
     unawaited(
-      context
-          .read<AppState>()
+      ref
+          .read(appStateProvider.notifier)
           .art
           .file(u)
           .then(
@@ -319,10 +319,10 @@ class _ArtworkImageState extends State<ArtworkImage> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    // context.select is only legal inside build; the build select on
-    // artworkCacheTick subscribes this tile, so on a cache clear this
-    // method fires again and the bumped generation forces a re-fetch.
-    final tick = context.read<AppState>().artworkCacheTick.value;
+    // ref.watch is only legal inside build; the build select on
+    // artworkTicksProvider.cache subscribes this tile, so on a cache clear
+    // this method fires again and the bumped generation forces a re-fetch.
+    final tick = ref.read(artworkTicksProvider).cache;
     if (tick != _lastCacheTick) {
       _lastCacheTick = tick;
       _retried = false;
@@ -366,12 +366,12 @@ class _ArtworkImageState extends State<ArtworkImage> {
     // Every tile subscribes to the artwork-cache generation: when the
     // Settings "Clear artwork cache" action bumps it, didChangeDependencies
     // fires and this tile re-fetches its cover.
-    context.select<AppState, int>((s) => s.artworkCacheTick.value);
+    ref.watch(artworkTicksProvider.select((t) => t.cache));
     // Tiles that opted into square-cover resolution subscribe too; when a
     // cover resolves (squareCoverTick bumps), didChangeDependencies fires
     // and _maybeLoad swaps the frame for the square cover.
     if (widget.squareCoverKey != null) {
-      context.select<AppState, int>((s) => s.squareCoverTick.value);
+      ref.watch(artworkTicksProvider.select((t) => t.squareCover));
     }
     final scheme = Theme.of(context).colorScheme;
     Widget frame(Widget child) => widget.circular

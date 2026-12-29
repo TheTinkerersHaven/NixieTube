@@ -5,13 +5,16 @@
 
 import 'dart:async' show unawaited;
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/sys/haptics.dart';
 import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
+import 'package:nixietube/ui/state/navigation_providers.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/app_message.dart';
-import 'package:provider/provider.dart';
 
 /// Gap between the group's segments.
 const double _segmentSpacing = 2.0;
@@ -31,7 +34,7 @@ const double _subscribeSegmentShare = 0.46;
 /// The phone panel puts it under the hero and stretches the segments across
 /// the row ([fillWidth]); the wide hero leaves each segment at its content
 /// width, so the group closes the name row's right edge.
-class ArtistActionGroup extends StatelessWidget {
+class ArtistActionGroup extends ConsumerWidget {
   /// Creates the group for `artist`.
   const ArtistActionGroup({
     super.key,
@@ -59,18 +62,20 @@ class ArtistActionGroup extends StatelessWidget {
   final String semanticLabel;
 
   @override
-  Widget build(BuildContext context) {
-    final state = context.read<AppState>();
+  Widget build(BuildContext context, WidgetRef ref) {
+    final state = ref.read(appStateProvider.notifier);
     final scheme = Theme.of(context).colorScheme;
-    final signedIn = context.select<AppState, bool>((s) => s.account != null);
-    final detailItem = context.select<AppState, BrowseItem?>(
-      (s) => s.detailItem,
+    final signedIn = ref.watch(
+      accountStateProvider.select((s) => s.account != null),
     );
-    final subscribed = context.select<AppState, bool>((s) {
-      final item = s.detailItem;
-
-      return item != null && s.isSubscribed(item.browseId);
-    });
+    final detailItem = ref.watch(
+      navigationProvider.select((s) => s.detailItem),
+    );
+    final subscribed = ref.watch(
+      subscribedChannelsProvider.select((ids) {
+        return detailItem != null && ids.contains(detailItem.browseId);
+      }),
+    );
     // Subscribe leads as the group's main action when signed in; signed out,
     // only the listening modes remain.
     final channelId = signedIn ? detailItem?.browseId : null;
@@ -167,7 +172,7 @@ class ArtistActionGroup extends StatelessWidget {
           spacing: _segmentSpacing,
           semanticLabel: semanticLabel,
           overflow: M3EButtonGroupOverflow.none,
-          onSelectedIndexChanged: (i) {
+          onSelectedIndexChanged: Haptics.selectIndexThen((i) {
             if (i == null) return;
             final lead = channelId == null ? -1 : 0;
             if (i == lead && channelId != null) {
@@ -177,7 +182,7 @@ class ArtistActionGroup extends StatelessWidget {
             } else if (i == lead + 2) {
               radio();
             }
-          },
+          }),
           actions: actions(subscribeWidth, otherWidth),
           decoration: toggleButtonGroupDecoration(scheme),
         );
@@ -227,12 +232,13 @@ Future<void> _startArtistRadio(
   reportAppMessage(
     context,
     'Playing — but the station failed to load. Check your connection.',
+    kind: AppMessageKind.failure,
   );
 }
 
 /// Play all for the artist's top songs, shaped to sit in the "Top songs"
 /// header beside See all.
-class ArtistPlayAllButton extends StatelessWidget {
+class ArtistPlayAllButton extends ConsumerWidget {
   /// Builds the button; it queues every top song at once and stays disabled
   /// while the artist has none.
   const ArtistPlayAllButton({super.key, required this.artist});
@@ -241,13 +247,15 @@ class ArtistPlayAllButton extends StatelessWidget {
   final ArtistDetail artist;
 
   @override
-  Widget build(BuildContext context) {
-    final state = context.read<AppState>();
+  Widget build(BuildContext context, WidgetRef ref) {
+    final state = ref.read(appStateProvider.notifier);
 
     return M3EFilledButton.icon(
       onPressed: artist.topSongs.isEmpty
           ? null
-          : () => unawaited(state.playArtistSongs(artist, false)),
+          : Haptics.tapThen(
+              () => unawaited(state.playArtistSongs(artist, false)),
+            ),
       icon: const Icon(Icons.play_arrow_rounded),
       label: const Text('Play all'),
       size: M3EButtonSize.fromBase(M3EButtonSize.sm, height: 36, iconSize: 20),

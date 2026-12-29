@@ -8,39 +8,42 @@
 
 import 'dart:async' show unawaited;
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/models/audio_quality.dart';
+import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/core/player/stream_proxy.dart';
 import 'package:nixietube/sys/discord.dart';
-import 'package:nixietube/sys/lastfm.dart';
+import 'package:nixietube/sys/haptics.dart';
 import 'package:nixietube/sys/listenbrainz.dart';
-import 'package:nixietube/sys/mpris.dart';
 import 'package:nixietube/sys/platform_features.dart';
 import 'package:nixietube/sys/sys_config.dart';
-import 'package:nixietube/sys/updater.dart';
 import 'package:nixietube/sys/version.dart';
 import 'package:nixietube/ui/a11y.dart';
 import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
+import 'package:nixietube/ui/state/service_providers.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/app_message.dart';
 import 'package:nixietube/ui/widgets/browser_login_dialog.dart';
 import 'package:nixietube/ui/widgets/downloads_manager.dart';
+import 'package:nixietube/ui/widgets/haptic_dialog.dart';
 import 'package:nixietube/ui/widgets/lastfm_auth_actions.dart';
 import 'package:nixietube/ui/widgets/page_swap.dart';
 import 'package:nixietube/ui/widgets/screen_list.dart';
-import 'package:provider/provider.dart';
+import 'package:nixietube/ui/widgets/share_action.dart';
 
 /// Whether the settings list has the MPRIS row at all: MPRIS is a Linux
 /// session-bus interface, so on any other host the integrations section
 /// is Discord only and says so in its heading.
 /// Account, playback, accessibility and app settings.
-class SettingsScreen extends StatefulWidget {
+class SettingsScreen extends ConsumerStatefulWidget {
   /// Creates the settings screen; it reads its state from the context.
   const SettingsScreen({super.key});
 
   @override
-  State<SettingsScreen> createState() => _SettingsScreenState();
+  ConsumerState<SettingsScreen> createState() => _SettingsScreenState();
 }
 
 /// One entry of the settings index: what the category is called, what it
@@ -107,7 +110,7 @@ bool _offeredHere(_SettingsCategory category) =>
     category != _SettingsCategory.updates ||
     supportsSelfUpdate(currentPlatform());
 
-class _SettingsScreenState extends State<SettingsScreen> {
+class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   /// The category the user opened, or null while the index is showing.
   _SettingsCategory? _open;
 
@@ -227,7 +230,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 IconButton(
                   icon: const Icon(Icons.arrow_back_rounded),
                   tooltip: 'Back',
-                  onPressed: onBack,
+                  onPressed: Haptics.tapThen(onBack),
                 ),
               Expanded(
                 child: Column(
@@ -260,7 +263,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   IconButton(
                     icon: const Icon(Icons.arrow_back_rounded),
                     tooltip: 'Back',
-                    onPressed: onBack,
+                    onPressed: Haptics.tapThen(onBack),
                   ),
                 Expanded(
                   child: Column(
@@ -305,29 +308,29 @@ class _SettingsScreenState extends State<SettingsScreen> {
       case _SettingsCategory.playback:
         // Selected here rather than in build: only this page rebuilds
         // when a toggle flips.
-        final audioCache = context.select<AppState, bool>(
-          (s) => s.config.audioCacheEnabled,
+        final audioCache = ref.watch(
+          configStateProvider.select((c) => c.audioCacheEnabled),
         );
-        final cacheMb = context.select<AppState, int>(
-          (s) => s.config.audioCacheMb,
+        final cacheMb = ref.watch(
+          configStateProvider.select((c) => c.audioCacheMb),
         );
-        final downloadAhead = context.select<AppState, int>(
-          (s) => s.config.audioDownloadAhead,
+        final downloadAhead = ref.watch(
+          configStateProvider.select((c) => c.audioDownloadAhead),
         );
-        final quality = context.select<AppState, AudioQuality>(
-          (s) => s.config.audioQuality,
+        final quality = ref.watch(
+          configStateProvider.select((c) => c.audioQuality),
         );
-        final seamless = context.select<AppState, bool>(
-          (s) => s.config.seamlessPlayback,
+        final seamless = ref.watch(
+          configStateProvider.select((c) => c.seamlessPlayback),
         );
-        final trackGap = context.select<AppState, int>(
-          (s) => s.config.trackGapMs,
+        final trackGap = ref.watch(
+          configStateProvider.select((c) => c.trackGapMs),
         );
-        final attenuationDb = context.select<AppState, int>(
-          (s) => s.config.audioAttenuationDb,
+        final attenuationDb = ref.watch(
+          configStateProvider.select((c) => c.audioAttenuationDb),
         );
-        final normalize = context.select<AppState, bool>(
-          (s) => s.config.loudnessNormalization,
+        final normalize = ref.watch(
+          configStateProvider.select((c) => c.loudnessNormalization),
         );
         return [
           _SettingsGroup(
@@ -434,9 +437,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 // only thing that can reclaim what is already on disk (up to
                 // the 4 GB cap), and it used to disappear with the toggle.
                 action: M3ETextButton(
-                  onPressed: () {
+                  onPressed: Haptics.tapThen(() {
                     unawaited(StreamProxy.instance.cache?.clear());
-                  },
+                  }),
                   child: const Text('Clear'),
                 ),
                 onChanged: (v) {
@@ -480,7 +483,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ];
       case _SettingsCategory.downloads:
         final downloads = state.downloads;
-        final offline = context.select<AppState, bool>((s) => s.offline);
+        final offline = ref.watch(
+          appShellStateProvider.select((s) => s.offline),
+        );
 
         return [
           _SettingsGroup(
@@ -514,8 +519,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
         ];
       case _SettingsCategory.appearance:
-        final artistLogos = context.select<AppState, bool>(
-          (s) => s.config.showArtistLogos,
+        final artistLogos = ref.watch(
+          configStateProvider.select((c) => c.showArtistLogos),
         );
         return [
           const _SettingsGroup(
@@ -547,14 +552,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
         ];
       case _SettingsCategory.accessibility:
-        final highContrast = context.select<AppState, bool>(
-          (s) => s.config.highContrast,
+        final highContrast = ref.watch(
+          configStateProvider.select((c) => c.highContrast),
         );
-        final reducedMotion = context.select<AppState, bool>(
-          (s) => s.config.reducedMotion,
+        final reducedMotion = ref.watch(
+          configStateProvider.select((c) => c.reducedMotion),
         );
-        final underlineLinks = context.select<AppState, bool>(
-          (s) => s.config.underlineLinks,
+        final underlineLinks = ref.watch(
+          configStateProvider.select((c) => c.underlineLinks),
+        );
+        final haptics = ref.watch(
+          configStateProvider.select((c) => c.haptics),
         );
         return [
           _SettingsGroup(
@@ -581,6 +589,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 onChanged: (v) {
                   state.config.reducedMotion = v;
                   state.refreshConfig();
+                },
+              ),
+              _ToggleRow(
+                title: 'Haptics',
+                subtitle:
+                    'Light feedback for taps, switches, choices and '
+                    'dialogs, when the device supports it.',
+                value: haptics,
+                onChanged: (v) {
+                  state.config.haptics = v;
+                  state.refreshConfig();
+                  Haptics.toggle(v);
                 },
               ),
             ],
@@ -616,7 +636,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
               _DebugCard(
                 onClearArtwork: () {
                   state.clearArtworkCache();
-                  reportAppMessage(context, 'Artwork cache cleared.');
+                  reportAppMessage(
+                    context,
+                    'Artwork cache cleared.',
+                    kind: AppMessageKind.success,
+                  );
                 },
               ),
             ],
@@ -633,7 +657,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget build(BuildContext context) {
     // The update banner opens Settings with App updates in mind: jump
     // straight into that category instead of making the user find it.
-    final state = context.read<AppState>();
+    final state = ref.read(appStateProvider.notifier);
     if (state.focusAppUpdates && _open == null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
@@ -825,16 +849,25 @@ class _SettingsSegments extends StatelessWidget {
   /// Makes each segment tappable as one surface: the list handles the
   /// gesture, so the hit area is the segment's full bounds — including
   /// the padding a widget-level [InkWell] would leave dead — and the
-  /// press animation and haptic come with it.
+  /// press animation comes with it.
   final void Function(int index)? onTap;
 
   @override
-  Widget build(BuildContext context) => M3ESegmentedList(
-    itemCount: children.length,
-    itemBuilder: (context, i) => children[i],
-    padding: _settingsSurfacePadding,
-    onTap: onTap,
-  );
+  Widget build(BuildContext context) {
+    final onTap = this.onTap;
+
+    return M3ESegmentedList(
+      itemCount: children.length,
+      itemBuilder: (context, i) => children[i],
+      padding: _settingsSurfacePadding,
+      onTap: onTap == null
+          ? null
+          : (index) {
+              Haptics.select();
+              onTap(index);
+            },
+    );
+  }
 }
 
 /// A settings row whose value comes from a short list: the row shows the
@@ -857,7 +890,7 @@ class _ChoiceRow<T> extends StatelessWidget {
   final ValueChanged<T> onChanged;
 
   Future<void> _pick(BuildContext context) async {
-    final picked = await showDialog<T>(
+    final picked = await showHapticDialog<T>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text(title),
@@ -980,7 +1013,15 @@ class _ToggleRow extends StatelessWidget {
             tooltip: 'Advanced settings',
             onPressed: onSettings,
           ),
-        Switch(value: value, onChanged: enabled ? onChanged : null),
+        Switch(
+          value: value,
+          onChanged: enabled
+              ? (v) {
+                  Haptics.toggle(v);
+                  onChanged(v);
+                }
+              : null,
+        ),
       ],
     );
   }
@@ -1107,12 +1148,18 @@ class _SteppedSliderRowState extends State<_SteppedSliderRow> {
           max: (widget.values.length - 1).toDouble(),
           divisions: widget.values.length - 1,
           label: label,
+          decoration: M3ESliderDecoration(
+            haptic: Haptics.dragFeedback,
+            hapticConfig: Haptics.discreteDrag,
+          ),
           onChanged: (v) {
             final next = v.round().clamp(0, widget.values.length - 1);
             if (next == _index) return;
             setState(() => _index = next);
           },
-          onChangeEnd: (_) => widget.onChanged(widget.values[_index]),
+          onChangeEnd: (_) {
+            widget.onChanged(widget.values[_index]);
+          },
         ),
       ],
     );
@@ -1263,23 +1310,25 @@ Future<int?> _askHex(
   BuildContext context, {
   required String title,
   required int initial,
-}) => showDialog<int>(
-  context: context,
-  builder: (_) => _HexColorDialog(title: title, initial: initial),
-);
+}) async {
+  return showHapticDialog<int>(
+    context: context,
+    builder: (_) => _HexColorDialog(title: title, initial: initial),
+  );
+}
 
 /// Theme card: a live preview of what the palette paints, the colour source
 /// (system accent or a seed), and the manual per-role overrides folded into
 /// an accordion until they are wanted. Every control persists to config and
 /// notifies, so the MaterialApp theme rebuilds in place.
-class _ThemeCard extends StatefulWidget {
+class _ThemeCard extends ConsumerStatefulWidget {
   const _ThemeCard();
 
   @override
-  State<_ThemeCard> createState() => _ThemeCardState();
+  ConsumerState<_ThemeCard> createState() => _ThemeCardState();
 }
 
-class _ThemeCardState extends State<_ThemeCard> {
+class _ThemeCardState extends ConsumerState<_ThemeCard> {
   /// Whether the manual-override rows are showing.
   bool _overridesOpen = false;
 
@@ -1288,26 +1337,26 @@ class _ThemeCardState extends State<_ThemeCard> {
 
   /// Persists a role's colour and repaints the app with it.
   void _pin(_ThemeRole role, int? argb) {
-    final state = context.read<AppState>();
+    final state = ref.read(appStateProvider.notifier);
     role.pin(state.config, argb);
     state.refreshConfig();
   }
 
   void _pickSource(ThemeSource source) {
-    final state = context.read<AppState>();
+    final state = ref.read(appStateProvider.notifier);
     state.config.themeSource = source.name;
     state.refreshConfig();
   }
 
   void _pickSeed(int argb) {
-    final state = context.read<AppState>();
+    final state = ref.read(appStateProvider.notifier);
     state.config.themeSeedColor = argb;
     state.refreshConfig();
   }
 
   /// Clears every override in one write, so the theme repaints once.
   void _resetOverrides() {
-    final state = context.read<AppState>();
+    final state = ref.read(appStateProvider.notifier);
     for (final role in _ThemeRole.values) {
       role.pin(state.config, null);
     }
@@ -1316,7 +1365,7 @@ class _ThemeCardState extends State<_ThemeCard> {
 
   /// Asks for a hex code for [role], seeded with the colour it paints now.
   Future<void> _pickRoleHex(_ThemeRole role) async {
-    final state = context.read<AppState>();
+    final state = ref.read(appStateProvider.notifier);
     final current =
         role.pinnedIn(state.config) ??
         role.inScheme(Theme.of(context).colorScheme).toARGB32();
@@ -1332,7 +1381,7 @@ class _ThemeCardState extends State<_ThemeCard> {
 
   /// Asks for a hex code for the seed, seeded with the one in use.
   Future<void> _pickSeedHex() async {
-    final state = context.read<AppState>();
+    final state = ref.read(appStateProvider.notifier);
     final picked = await _askHex(
       context,
       title: 'Seed colour',
@@ -1356,9 +1405,11 @@ class _ThemeCardState extends State<_ThemeCard> {
 
     return InkWell(
       key: const ValueKey('theme-overrides-toggle'),
-      onTap: () => setState(() {
-        _overridesOpen = !_overridesOpen;
-        if (!_overridesOpen) _editor = null;
+      onTap: Haptics.tapThen(() {
+        setState(() {
+          _overridesOpen = !_overridesOpen;
+          if (!_overridesOpen) _editor = null;
+        });
       }),
       borderRadius: const BorderRadius.all(Radius.circular(12)),
       child: Padding(
@@ -1425,11 +1476,11 @@ class _ThemeCardState extends State<_ThemeCard> {
       type: M3EButtonGroupType.connected,
       semanticLabel: 'Theme colour source',
       selectedIndex: source == ThemeSource.system ? 0 : 1,
-      onSelectedIndexChanged: (i) {
+      onSelectedIndexChanged: Haptics.selectIndexThen((i) {
         // Selection-required: tapping the active source keeps it.
         if (i == null) return;
         _pickSource(i == 0 ? ThemeSource.system : ThemeSource.custom);
-      },
+      }),
       actions: const [
         M3EToggleButtonGroupAction(label: Text('System')),
         M3EToggleButtonGroupAction(label: Text('Custom')),
@@ -1458,13 +1509,28 @@ class _ThemeCardState extends State<_ThemeCard> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final source = context.select<AppState, ThemeSource>(
-      (s) => ThemeSource.fromKey(s.config.themeSource),
+    final snapshot = ref.watch(
+      configStateProvider.select(
+        (c) => (
+          themeSource: c.themeSource,
+          themeSeedColor: c.themeSeedColor,
+          primary: c.themePrimaryOverride,
+          secondary: c.themeSecondaryOverride,
+          tertiary: c.themeTertiaryOverride,
+          surface: c.themeSurfaceOverride,
+        ),
+      ),
     );
-    final seed = context.select<AppState, int>((s) => s.config.themeSeedColor);
+    final source = ThemeSource.fromKey(snapshot.themeSource);
+    final seed = snapshot.themeSeedColor;
     final pinned = <_ThemeRole, int?>{
       for (final role in _ThemeRole.values)
-        role: context.select<AppState, int?>((s) => role.pinnedIn(s.config)),
+        role: switch (role) {
+          _ThemeRole.primary => snapshot.primary,
+          _ThemeRole.secondary => snapshot.secondary,
+          _ThemeRole.tertiary => snapshot.tertiary,
+          _ThemeRole.surface => snapshot.surface,
+        },
     };
     final active = pinned.values.where((argb) => argb != null).length;
     final reduction = readReducedMotion(context)
@@ -1512,7 +1578,7 @@ class _ThemeCardState extends State<_ThemeCard> {
                         alignment: Alignment.centerRight,
                         child: M3ETextButton(
                           key: const ValueKey('theme-overrides-reset'),
-                          onPressed: _resetOverrides,
+                          onPressed: Haptics.tapThen(_resetOverrides),
                           child: const Text('Reset all'),
                         ),
                       ),
@@ -1805,7 +1871,7 @@ class _OverrideRow extends StatelessWidget {
       children: [
         InkWell(
           key: ValueKey('${role.keyPrefix}-row'),
-          onTap: onToggle,
+          onTap: Haptics.tapThen(onToggle),
           child: Padding(
             padding: const EdgeInsets.symmetric(vertical: 10),
             child: Row(
@@ -2026,7 +2092,9 @@ class _TokenEditor extends StatelessWidget {
                 ),
                 M3ETextButton(
                   key: ValueKey('${role.keyPrefix}-auto'),
-                  onPressed: pinned == null ? null : () => onPick(null),
+                  onPressed: pinned == null
+                      ? null
+                      : Haptics.selectThen(() => onPick(null)),
                   child: const Text('Use Auto'),
                 ),
               ],
@@ -2086,7 +2154,7 @@ class _SurfaceChip extends StatelessWidget {
     final scheme = theme.colorScheme;
 
     return InkWell(
-      onTap: onTap,
+      onTap: Haptics.selectThen(onTap),
       borderRadius: const BorderRadius.all(Radius.circular(999)),
       child: Container(
         padding: const EdgeInsets.fromLTRB(5, 4, 10, 4),
@@ -2292,7 +2360,7 @@ class _SwatchDot extends StatelessWidget {
     return Tooltip(
       message: formatHexColor(value),
       child: InkWell(
-        onTap: onTap,
+        onTap: Haptics.selectThen(onTap),
         borderRadius: const BorderRadius.all(Radius.circular(999)),
         child: _ColorDot(argb: value, size: 28, ringed: selected),
       ),
@@ -2327,7 +2395,7 @@ class _DebugCard extends StatelessWidget {
         Align(
           alignment: Alignment.centerRight,
           child: M3EOutlinedButton.icon(
-            onPressed: onClearArtwork,
+            onPressed: Haptics.tapThen(onClearArtwork),
             icon: const Icon(Icons.cleaning_services_rounded),
             label: const Text('Clear artwork cache'),
           ),
@@ -2352,17 +2420,17 @@ class _DebugCard extends StatelessWidget {
 /// Phones have no desktop to integrate with, but the Discord row is
 /// still worth showing (unavailable and saying why) rather than hiding
 /// a capability the user may have read about.
-class _ConnectionsSegments extends StatelessWidget {
+class _ConnectionsSegments extends ConsumerWidget {
   const _ConnectionsSegments();
 
   @override
-  Widget build(BuildContext context) {
-    final state = context.read<AppState>();
-    final mpris = context.watch<MprisService>();
-    final discord = context.watch<DiscordPresenceBase>();
+  Widget build(BuildContext context, WidgetRef ref) {
+    final state = ref.read(appStateProvider.notifier);
+    final mpris = ref.watch(mprisServiceProvider);
+    final discord = ref.watch(discordServiceProvider);
     final scheme = Theme.of(context).colorScheme;
-    final reportPlayback = context.select<AppState, bool>(
-      (s) => s.config.reportPlayback,
+    final reportPlayback = ref.watch(
+      configStateProvider.select((c) => c.reportPlayback),
     );
     // MPRIS is a Linux session-bus interface: on any other host the
     // service reports itself unsupported and the row is dropped rather
@@ -2431,11 +2499,16 @@ class _ConnectionsSegments extends StatelessWidget {
               },
               onSettings: !discord.supported
                   ? null
-                  : () => showDialog(
-                      context: context,
-                      builder: (context) => const _DiscordAppIdDialog(),
-                    ),
+                  : () {
+                      unawaited(
+                        showHapticDialog<void>(
+                          context: context,
+                          builder: (context) => const _DiscordAppIdDialog(),
+                        ),
+                      );
+                    },
             ),
+            const _ShareMessageRow(),
           ],
         ),
       ],
@@ -2445,28 +2518,32 @@ class _ConnectionsSegments extends StatelessWidget {
 
 /// Custom Discord application ID, kept behind the integration row's
 /// cog. Empty means the built-in ID.
-class _DiscordAppIdDialog extends StatefulWidget {
+class _DiscordAppIdDialog extends ConsumerStatefulWidget {
   const _DiscordAppIdDialog();
 
   @override
-  State<_DiscordAppIdDialog> createState() => _DiscordAppIdDialogState();
+  ConsumerState<_DiscordAppIdDialog> createState() =>
+      _DiscordAppIdDialogState();
 }
 
-class _DiscordAppIdDialogState extends State<_DiscordAppIdDialog> {
-  late final TextEditingController _appId;
+class _DiscordAppIdDialogState extends ConsumerState<_DiscordAppIdDialog> {
+  late TextEditingController _appId;
+  bool _appIdReady = false;
 
   @override
-  void initState() {
-    super.initState();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_appIdReady) return;
     _appId = TextEditingController(
-      text: context.read<AppState>().config.discordAppId,
+      text: ref.read(appStateProvider.notifier).config.discordAppId,
     );
+    _appIdReady = true;
   }
 
   @override
   Widget build(BuildContext context) {
-    final state = context.read<AppState>();
-    final discord = context.read<DiscordPresenceBase>();
+    final state = ref.read(appStateProvider.notifier);
+    final discord = ref.read(discordServiceProvider);
 
     return Dialog(
       child: SizedBox(
@@ -2534,19 +2611,255 @@ class _DiscordAppIdDialogState extends State<_DiscordAppIdDialog> {
   }
 }
 
+/// The share-message row: the current template under its title, with
+/// its line breaks shown as middots so it stays readable on one line,
+/// and an Edit button into the template dialog.
+class _ShareMessageRow extends ConsumerWidget {
+  const _ShareMessageRow();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final template = ref.watch(
+      configStateProvider.select((c) => c.shareTemplate),
+    );
+    final scheme = Theme.of(context).colorScheme;
+    final shown = template.replaceAll('\n', ' · ').trim();
+
+    return Row(
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Share message',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              const SizedBox(height: 2),
+              Text(
+                shown.isEmpty ? 'Just the link.' : shown,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 12),
+        M3ETextButton(
+          onPressed: () => unawaited(
+            showHapticDialog<void>(
+              context: context,
+              builder: (context) => const _ShareMessageDialog(),
+            ),
+          ),
+          child: const Text('Edit'),
+        ),
+      ],
+    );
+  }
+}
+
+/// What the share dialog previews with: a song carrying every keyword,
+/// and a record carrying the record ones.
+const _sampleShareTrack = Track(
+  videoId: 'abcdefghijk',
+  title: 'Song title',
+  artists: [ArtistRef('Artist A'), ArtistRef('Artist B')],
+  album: AlbumRef('Album name', kind: ReleaseKind.album, year: '2024'),
+  durationSec: 213,
+);
+
+/// The record the share dialog previews with, beside its link.
+const _sampleRecordTitle = 'Album title';
+const _sampleRecordSubtitle = 'Artist A · Album · 2024';
+const _sampleRecordUrl = 'https://music.youtube.com/browse/MPREb1a2c3d4e5';
+
+/// The share template editor: a text field holding the template, chips
+/// that insert a keyword at the cursor, and a live preview on a sample
+/// song and sample record. Writes through on every change, like the
+/// Discord dialog's fields.
+class _ShareMessageDialog extends ConsumerStatefulWidget {
+  const _ShareMessageDialog();
+
+  @override
+  ConsumerState<_ShareMessageDialog> createState() =>
+      _ShareMessageDialogState();
+}
+
+class _ShareMessageDialogState extends ConsumerState<_ShareMessageDialog> {
+  late final TextEditingController _template;
+  final _focus = FocusNode();
+  bool _templateReady = false;
+
+  void _changed() {
+    final state = ref.read(appStateProvider.notifier);
+    state.config.shareTemplate = _template.text;
+    state.refreshConfig();
+    setState(() {});
+  }
+
+  /// Inserts `<keyword>` where the caret is (replacing any selection),
+  /// and leaves the caret right after it, ready for the next keystroke.
+  void _insert(String keyword) {
+    final inserted = '<$keyword>';
+    final selection = _template.selection;
+    final start = selection.isValid ? selection.start : _template.text.length;
+    final end = selection.isValid ? selection.end : start;
+    _template.value = TextEditingValue(
+      text: _template.text.replaceRange(start, end, inserted),
+      selection: TextSelection.collapsed(offset: start + inserted.length),
+    );
+    _focus.requestFocus();
+  }
+
+  void _reset() {
+    _template.value = const TextEditingValue(
+      text: defaultShareTemplate,
+      selection: TextSelection.collapsed(
+        offset: defaultShareTemplate.length,
+      ),
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_templateReady) return;
+    _template = TextEditingController(
+      text: ref.read(appStateProvider.notifier).config.shareTemplate,
+    )..addListener(_changed);
+    _templateReady = true;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final template = _template.text;
+    final songPreview = shareTextForTrack(
+      _sampleShareTrack,
+      template: template,
+    );
+    final recordPreview = shareTextForRecord(
+      title: _sampleRecordTitle,
+      subtitle: _sampleRecordSubtitle,
+      url: _sampleRecordUrl,
+      kindLabel: ReleaseKind.album.label,
+      template: template,
+    );
+
+    return Dialog(
+      child: SizedBox(
+        width: 560,
+        child: SingleChildScrollView(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text('Share message', style: theme.textTheme.titleLarge),
+                const SizedBox(height: 8),
+                Text(
+                  'What Share sends, with the keywords filled in from '
+                  'the song or record being shared.',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                TextField(
+                  controller: _template,
+                  focusNode: _focus,
+                  minLines: 3,
+                  maxLines: 6,
+                  decoration: const InputDecoration(
+                    labelText: 'Message template',
+                    helperText:
+                        'A line whose keywords are all empty is dropped, '
+                        'with the punctuation around them.',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final keyword in shareTemplateKeywords)
+                      Tooltip(
+                        message: keyword.description,
+                        child: ActionChip(
+                          label: Text('<${keyword.name}>'),
+                          onPressed: Haptics.tapThen(
+                            () => _insert(keyword.name),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 20),
+                Text('Preview', style: theme.textTheme.labelLarge),
+                const SizedBox(height: 8),
+                Text(
+                  'Song',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                Text(songPreview, style: theme.textTheme.bodyMedium),
+                const SizedBox(height: 12),
+                Text(
+                  'Album or playlist',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                Text(recordPreview, style: theme.textTheme.bodyMedium),
+                const SizedBox(height: 16),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    M3ETextButton(
+                      onPressed: Haptics.tapThen(_reset),
+                      child: const Text('Reset to default'),
+                    ),
+                    M3ETextButton(
+                      onPressed: () => Navigator.of(context).pop(),
+                      child: const Text('Close'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  void dispose() {
+    _template.removeListener(_changed);
+    _template.dispose();
+    _focus.dispose();
+    super.dispose();
+  }
+}
+
 /// Status-line choice: app name, song title, song artist or song album.
 ///
 /// Watches the presence rather than reading it once: the dialog itself
 /// only `read`s it, so a read-only pick would keep painting the old
 /// selection until the dialog was reopened.
-class _DiscordStatusLinePicker extends StatelessWidget {
+class _DiscordStatusLinePicker extends ConsumerWidget {
   const _DiscordStatusLinePicker({required this.config});
 
   final SysConfig config;
 
   @override
-  Widget build(BuildContext context) {
-    final discord = context.watch<DiscordPresenceBase>();
+  Widget build(BuildContext context, WidgetRef ref) {
+    final discord = ref.watch(discordServiceProvider);
     final scheme = Theme.of(context).colorScheme;
     const modes = DiscordStatusText.values;
 
@@ -2554,12 +2867,12 @@ class _DiscordStatusLinePicker extends StatelessWidget {
       type: M3EButtonGroupType.connected,
       semanticLabel: 'Discord status line',
       selectedIndex: modes.indexOf(discord.statusText),
-      onSelectedIndexChanged: (i) {
+      onSelectedIndexChanged: Haptics.selectIndexThen((i) {
         if (i == null) return;
         final mode = modes[i];
         config.set('discord.statusText', discordStatusTextKey(mode));
         discord.setStatusText(mode);
-      },
+      }),
       actions: [
         for (final mode in modes)
           M3EToggleButtonGroupAction(label: Text(discordStatusTextLabel(mode))),
@@ -2570,20 +2883,20 @@ class _DiscordStatusLinePicker extends StatelessWidget {
 }
 
 /// The account card: who is signed in, and how to sign in (or out).
-class _AccountCard extends StatefulWidget {
+class _AccountCard extends ConsumerStatefulWidget {
   const _AccountCard();
 
   @override
-  State<_AccountCard> createState() => _AccountCardState();
+  ConsumerState<_AccountCard> createState() => _AccountCardState();
 }
 
-class _AccountCardState extends State<_AccountCard> {
+class _AccountCardState extends ConsumerState<_AccountCard> {
   final TextEditingController _cookie = TextEditingController();
 
   /// Runs the embedded login window, then signs in with the fresh
   /// session it returns (if any).
   Future<void> _loginWithBrowserWindow() async {
-    final state = context.read<AppState>();
+    final state = ref.read(appStateProvider.notifier);
     final cookie = await showBrowserLoginDialog(context);
     if (cookie == null || cookie.isEmpty || !context.mounted) return;
     try {
@@ -2597,23 +2910,36 @@ class _AccountCardState extends State<_AccountCard> {
   /// Opens YouTube Music in the real system browser as a fallback
   /// when the embedded window misbehaves; import afterwards below.
   Future<void> _openSystemBrowser() async {
-    await context.read<AppState>().openUrl('https://music.youtube.com');
+    await ref
+        .read(appStateProvider.notifier)
+        .openUrl(
+          'https://music.youtube.com',
+        );
   }
 
   @override
   Widget build(BuildContext context) {
-    final hasCookieSession = context.select<AppState, bool>(
-      (s) => s.hasCookieSession,
+    final snapshot = ref.watch(
+      accountStateProvider.select(
+        (s) => (
+          hasCookieSession: s.hasCookieSession,
+          loginValid: s.loginValid,
+          loginBusy: s.loginBusy,
+          loginDetail: s.loginDetail,
+          account: s.account,
+        ),
+      ),
     );
-    final loginValid = context.select<AppState, bool>((s) => s.loginValid);
-    final loginBusy = context.select<AppState, bool>((s) => s.loginBusy);
-    final loginDetail = context.select<AppState, String?>((s) => s.loginDetail);
+    final hasCookieSession = snapshot.hasCookieSession;
+    final loginValid = snapshot.loginValid;
+    final loginBusy = snapshot.loginBusy;
+    final loginDetail = snapshot.loginDetail;
     // Whether this host can hand a browser's session to the app: the
     // desktop reads the browser's own cookie store, a phone cannot.
     final desktopHost = isDesktop(currentPlatform());
-    final account = context.select<AppState, String?>((s) => s.account);
+    final account = snapshot.account;
     final scheme = Theme.of(context).colorScheme;
-    final state = context.read<AppState>();
+    final state = ref.read(appStateProvider.notifier);
     final connected = hasCookieSession && loginValid;
 
     return Column(
@@ -2661,7 +2987,7 @@ class _AccountCardState extends State<_AccountCard> {
           Align(
             alignment: Alignment.centerRight,
             child: M3ETextButton(
-              onPressed: state.logoutCookie,
+              onPressed: Haptics.tapThen(state.logoutCookie),
               child: const Text('Sign out'),
             ),
           ),
@@ -2685,7 +3011,9 @@ class _AccountCardState extends State<_AccountCard> {
             ),
             const SizedBox(height: 8),
             M3EFilledButton.icon(
-              onPressed: loginBusy ? null : _loginWithBrowserWindow,
+              onPressed: loginBusy
+                  ? null
+                  : () => unawaited(_loginWithBrowserWindow()),
               icon: const Icon(Icons.login_rounded),
               label: Text(loginBusy ? 'Verifying…' : 'Log in with browser'),
             ),
@@ -2716,7 +3044,7 @@ class _AccountCardState extends State<_AccountCard> {
           if (desktopHost) ...[
             M3EButton.icon(
               style: M3EButtonStyle.outlined,
-              onPressed: loginBusy ? null : _openSystemBrowser,
+              onPressed: loginBusy ? null : Haptics.tapThen(_openSystemBrowser),
               icon: const Icon(Icons.open_in_new_rounded),
               label: const Text('Open YouTube Music in your browser'),
             ),
@@ -2758,7 +3086,9 @@ class _AccountCardState extends State<_AccountCard> {
           ],
           const SizedBox(height: 8),
           M3EFilledButton(
-            onPressed: loginBusy ? null : () => state.login(_cookie.text),
+            onPressed: loginBusy
+                ? null
+                : Haptics.tapThen(() => state.login(_cookie.text)),
             child: Text(loginBusy ? 'Verifying…' : 'Sign in'),
           ),
         ],
@@ -2774,12 +3104,12 @@ class _AccountCardState extends State<_AccountCard> {
 }
 
 /// Runs the first-run setup again.
-class _OnboardingCard extends StatelessWidget {
+class _OnboardingCard extends ConsumerWidget {
   const _OnboardingCard();
 
   @override
-  Widget build(BuildContext context) {
-    final state = context.read<AppState>();
+  Widget build(BuildContext context, WidgetRef ref) {
+    final state = ref.read(appStateProvider.notifier);
     final scheme = Theme.of(context).colorScheme;
 
     return Column(
@@ -2800,7 +3130,7 @@ class _OnboardingCard extends StatelessWidget {
           alignment: Alignment.centerRight,
           child: M3EButton.icon(
             style: M3EButtonStyle.outlined,
-            onPressed: state.restartOnboarding,
+            onPressed: Haptics.tapThen(state.restartOnboarding),
             icon: const Icon(Icons.replay_rounded),
             label: const Text('Run the setup again'),
           ),
@@ -2848,68 +3178,87 @@ class _AuthStatus extends StatelessWidget {
 
 /// Last.fm scrobbling card: enable toggle,
 /// API key/secret fields, browser-approval login, and sign-out.
-class _LastFmCard extends StatefulWidget {
+class _LastFmCard extends ConsumerStatefulWidget {
   const _LastFmCard();
 
   @override
-  State<_LastFmCard> createState() => _LastFmCardState();
+  ConsumerState<_LastFmCard> createState() => _LastFmCardState();
 }
 
-class _LastFmCardState extends State<_LastFmCard> {
-  @override
-  void initState() {
-    super.initState();
-    _enabled = context.read<AppState>().config.lastfmEnabled;
-  }
-
+class _LastFmCardState extends ConsumerState<_LastFmCard> {
   late bool _enabled;
+  bool _enabledLoaded = false;
 
   /// Persists the toggle.
   void _save({bool? enabled}) {
-    final config = context.read<AppState>().config;
+    final config = ref.read(appStateProvider.notifier).config;
     if (enabled != null) {
       _enabled = enabled;
       config.lastfmEnabled = enabled;
     }
-    context.read<LastFmService>().refreshStatus();
+    ref.read(lastfmServiceProvider).refreshStatus();
     setState(() {});
   }
 
   @override
-  Widget build(BuildContext context) {
-    final lastfm = context.watch<LastFmService>();
-    final scheme = Theme.of(context).colorScheme;
-    final status = lastfm.status;
-    final signedIn = status.startsWith('signed in as');
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_enabledLoaded) {
+      _enabled = ref.read(appStateProvider.notifier).config.lastfmEnabled;
+      _enabledLoaded = true;
+    }
+  }
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _ToggleRow(
-          title: 'Scrobble to Last.fm',
-          subtitle: 'Status: $status',
-          subtitleColor: status.startsWith('error') ? scheme.error : null,
-          value: _enabled,
-          onChanged: (v) => _save(enabled: v),
-          onSettings: () => showDialog(
-            context: context,
-            builder: (context) => const _LastFmKeysDialog(),
-          ),
-          action: signedIn
-              ? M3ETextButton(
-                  onPressed: () {
-                    lastfm.logout();
-                    setState(() {});
-                  },
-                  child: const Text('Sign out'),
-                )
-              : null,
-        ),
-        if (!signedIn) ...[
-          const SizedBox(height: 12),
-          const LastFmAuthActions(),
-        ],
-      ],
+  @override
+  Widget build(BuildContext context) {
+    // The service owns the status and notifies when it changes, so the card
+    // listens to it directly: there is no second notifier mirroring the
+    // string, and a sign-in/out refresh rebuilds this card on its own. The
+    // app always provides the client; a scope without one fails loudly,
+    // like the other service providers.
+    final service = ref.watch(lastfmServiceProvider);
+
+    return ListenableBuilder(
+      listenable: service,
+      builder: (context, _) {
+        final status = service.status;
+        final scheme = Theme.of(context).colorScheme;
+        final signedIn = status.startsWith('signed in as');
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _ToggleRow(
+              title: 'Scrobble to Last.fm',
+              subtitle: 'Status: $status',
+              subtitleColor: status.startsWith('error') ? scheme.error : null,
+              value: _enabled,
+              onChanged: (v) => _save(enabled: v),
+              onSettings: () {
+                unawaited(
+                  showHapticDialog<void>(
+                    context: context,
+                    builder: (context) => const _LastFmKeysDialog(),
+                  ),
+                );
+              },
+              action: signedIn
+                  ? M3ETextButton(
+                      onPressed: Haptics.tapThen(() {
+                        service.logout();
+                        setState(() {});
+                      }),
+                      child: const Text('Sign out'),
+                    )
+                  : null,
+            ),
+            if (!signedIn) ...[
+              const SizedBox(height: 12),
+              const LastFmAuthActions(),
+            ],
+          ],
+        );
+      },
     );
   }
 }
@@ -2917,29 +3266,21 @@ class _LastFmCardState extends State<_LastFmCard> {
 /// Custom Last.fm API key/secret, kept behind the card's cog. Empty
 /// means the built-in shared credentials; saving different values
 /// signs out the previous application's session.
-class _LastFmKeysDialog extends StatefulWidget {
+class _LastFmKeysDialog extends ConsumerStatefulWidget {
   const _LastFmKeysDialog();
 
   @override
-  State<_LastFmKeysDialog> createState() => _LastFmKeysDialogState();
+  ConsumerState<_LastFmKeysDialog> createState() => _LastFmKeysDialogState();
 }
 
-class _LastFmKeysDialogState extends State<_LastFmKeysDialog> {
-  late final TextEditingController _apiKey;
-
-  late final TextEditingController _secret;
-
-  @override
-  void initState() {
-    super.initState();
-    final config = context.read<AppState>().config;
-    _apiKey = TextEditingController(text: config.lastfmApiKey);
-    _secret = TextEditingController(text: config.lastfmSecret);
-  }
+class _LastFmKeysDialogState extends ConsumerState<_LastFmKeysDialog> {
+  late TextEditingController _apiKey;
+  late TextEditingController _secret;
+  bool _ready = false;
 
   void _save({String? apiKey, String? secret}) {
-    final config = context.read<AppState>().config;
-    final lastfm = context.read<LastFmService>();
+    final config = ref.read(appStateProvider.notifier).config;
+    final lastfm = ref.read(lastfmServiceProvider);
     final nextKey = apiKey ?? _apiKey.text;
     final nextSecret = secret ?? _secret.text;
     if (nextKey.trim() != config.lastfmApiKey ||
@@ -2949,6 +3290,16 @@ class _LastFmKeysDialogState extends State<_LastFmKeysDialog> {
     config.lastfmApiKey = nextKey.trim();
     config.lastfmSecret = nextSecret.trim();
     lastfm.refreshStatus();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_ready) return;
+    final config = ref.read(appStateProvider.notifier).config;
+    _apiKey = TextEditingController(text: config.lastfmApiKey);
+    _secret = TextEditingController(text: config.lastfmSecret);
+    _ready = true;
   }
 
   @override
@@ -2990,21 +3341,16 @@ class _LastFmKeysDialogState extends State<_LastFmKeysDialog> {
 
 /// ListenBrainz scrobbling card: enable toggle, token status, and a
 /// dialog for the user token from listenbrainz.org/settings.
-class _ListenBrainzCard extends StatefulWidget {
+class _ListenBrainzCard extends ConsumerStatefulWidget {
   const _ListenBrainzCard();
 
   @override
-  State<_ListenBrainzCard> createState() => _ListenBrainzCardState();
+  ConsumerState<_ListenBrainzCard> createState() => _ListenBrainzCardState();
 }
 
-class _ListenBrainzCardState extends State<_ListenBrainzCard> {
-  @override
-  void initState() {
-    super.initState();
-    _enabled = context.read<AppState>().config.listenbrainzEnabled;
-  }
-
+class _ListenBrainzCardState extends ConsumerState<_ListenBrainzCard> {
   late bool _enabled;
+  bool _enabledLoaded = false;
 
   /// The service this row listens to, so saving a token (or a status
   /// refresh) repaints it. Without this the row kept saying "token
@@ -3013,20 +3359,20 @@ class _ListenBrainzCardState extends State<_ListenBrainzCard> {
 
   /// Persists the toggle.
   void _save({bool? enabled}) {
-    final config = context.read<AppState>().config;
+    final config = ref.read(appStateProvider.notifier).config;
     if (enabled != null) {
       _enabled = enabled;
       config.listenbrainzEnabled = enabled;
     }
-    _service(context)?.refreshStatus();
+    _service()?.refreshStatus();
     setState(() {});
   }
 
   /// The service when it is wired; Settings also runs in tests and
   /// previews without it, where the card still edits the config.
-  ListenBrainzService? _service(BuildContext context) {
+  ListenBrainzService? _service() {
     try {
-      return context.read<ListenBrainzService>();
+      return ref.read(listenBrainzServiceProvider);
     } on Object catch (_) {
       return null;
     }
@@ -3039,7 +3385,11 @@ class _ListenBrainzCardState extends State<_ListenBrainzCard> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final service = _service(context);
+    if (!_enabledLoaded) {
+      _enabled = ref.read(appStateProvider.notifier).config.listenbrainzEnabled;
+      _enabledLoaded = true;
+    }
+    final service = _service();
     if (identical(service, _watched)) return;
     _watched?.removeListener(_onServiceChanged);
     _watched = service;
@@ -3048,7 +3398,7 @@ class _ListenBrainzCardState extends State<_ListenBrainzCard> {
 
   @override
   Widget build(BuildContext context) {
-    final config = context.read<AppState>().config;
+    final config = ref.read(appStateProvider.notifier).config;
     final scheme = Theme.of(context).colorScheme;
     final hasToken = config.listenbrainzToken.trim().isNotEmpty;
     final status = !config.listenbrainzEnabled
@@ -3066,17 +3416,25 @@ class _ListenBrainzCardState extends State<_ListenBrainzCard> {
           subtitleColor: status == 'token needed' ? scheme.error : null,
           value: _enabled,
           onChanged: (v) => _save(enabled: v),
-          onSettings: () => showDialog(
-            context: context,
-            builder: (context) => const _ListenBrainzTokenDialog(),
-          ),
+          onSettings: () {
+            unawaited(
+              showHapticDialog<void>(
+                context: context,
+                builder: (context) => const _ListenBrainzTokenDialog(),
+              ),
+            );
+          },
           action: hasToken
               ? M3ETextButton(
-                  onPressed: () {
-                    context.read<AppState>().config.listenbrainzToken = '';
-                    _service(context)?.logout();
+                  onPressed: Haptics.tapThen(() {
+                    ref
+                            .read(appStateProvider.notifier)
+                            .config
+                            .listenbrainzToken =
+                        '';
+                    _service()?.logout();
                     setState(() {});
-                  },
+                  }),
                   child: const Text('Remove token'),
                 )
               : null,
@@ -3094,29 +3452,30 @@ class _ListenBrainzCardState extends State<_ListenBrainzCard> {
 
 /// ListenBrainz user token, kept behind the card's cog. The token lives
 /// in the secret store, not in `config.properties`.
-class _ListenBrainzTokenDialog extends StatefulWidget {
+class _ListenBrainzTokenDialog extends ConsumerStatefulWidget {
   const _ListenBrainzTokenDialog();
 
   @override
-  State<_ListenBrainzTokenDialog> createState() =>
+  ConsumerState<_ListenBrainzTokenDialog> createState() =>
       _ListenBrainzTokenDialogState();
 }
 
-class _ListenBrainzTokenDialogState extends State<_ListenBrainzTokenDialog> {
+class _ListenBrainzTokenDialogState
+    extends ConsumerState<_ListenBrainzTokenDialog> {
   late final TextEditingController _token;
 
   @override
   void initState() {
     super.initState();
-    final config = context.read<AppState>().config;
+    final config = ref.read(appStateProvider.notifier).config;
     _token = TextEditingController(text: config.listenbrainzToken);
   }
 
   void _save(String value) {
-    final config = context.read<AppState>().config;
+    final config = ref.read(appStateProvider.notifier).config;
     config.listenbrainzToken = value.trim();
     try {
-      context.read<ListenBrainzService>().refreshStatus();
+      ref.read(listenBrainzServiceProvider).refreshStatus();
     } on Object catch (_) {
       // Sandbox settings without the service: the config write is enough.
     }
@@ -3155,22 +3514,34 @@ class _ListenBrainzTokenDialogState extends State<_ListenBrainzTokenDialog> {
 /// raised the banner is the same one this card shows: opening Settings
 /// from the banner already lands on the available version instead of
 /// asking for another scan.
-class _AppUpdatesCard extends StatelessWidget {
+class _AppUpdatesCard extends ConsumerWidget {
   const _AppUpdatesCard();
 
   /// Current short version (e.g. "0.4.1").
   String get _currentVersion => appVersion.split('+').first;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final scheme = Theme.of(context).colorScheme;
-    final state = context.read<AppState>();
-    final info = context.select<AppState, UpdateInfo?>((s) => s.updateInfo);
-    final checking = context.select<AppState, bool>((s) => s.updateChecking);
-    final checked = context.select<AppState, bool>((s) => s.updateChecked);
-    final applying = context.select<AppState, bool>((s) => s.updateApplying);
-    final applied = context.select<AppState, bool>((s) => s.updateApplied);
-    final failed = context.select<AppState, bool>((s) => s.updateFailed);
+    final state = ref.read(appStateProvider.notifier);
+    final snapshot = ref.watch(
+      updatesStateProvider.select(
+        (s) => (
+          info: s.info,
+          checking: s.checking,
+          checked: s.checked,
+          applying: s.applying,
+          applied: s.applied,
+          failed: s.failed,
+        ),
+      ),
+    );
+    final info = snapshot.info;
+    final checking = snapshot.checking;
+    final checked = snapshot.checked;
+    final applying = snapshot.applying;
+    final applied = snapshot.applied;
+    final failed = snapshot.failed;
     final canInstall = state.canInstallUpdates;
     final inPlace = state.canInstallUpdatesInPlace;
     final busy = checking || applying;
@@ -3198,7 +3569,9 @@ class _AppUpdatesCard extends StatelessWidget {
           Align(
             alignment: Alignment.centerRight,
             child: M3EOutlinedButton.icon(
-              onPressed: () => unawaited(state.openReleasesPage()),
+              onPressed: Haptics.tapThen(
+                () => unawaited(state.openReleasesPage()),
+              ),
               icon: const Icon(Icons.open_in_new_rounded),
               label: const Text('Open the download page'),
             ),
@@ -3210,7 +3583,11 @@ class _AppUpdatesCard extends StatelessWidget {
                 child: M3EOutlinedButton.icon(
                   onPressed: busy
                       ? null
-                      : () => unawaited(state.checkForUpdates(force: true)),
+                      : Haptics.tapThen(
+                          () => unawaited(
+                            state.checkForUpdates(force: true),
+                          ),
+                        ),
                   icon: const Icon(Icons.refresh_rounded),
                   label: const Text('Check for updates'),
                 ),
@@ -3246,7 +3623,9 @@ class _AppUpdatesCard extends StatelessWidget {
                   Align(
                     alignment: Alignment.centerRight,
                     child: M3EOutlinedButton.icon(
-                      onPressed: () => unawaited(state.openReleasesPage()),
+                      onPressed: Haptics.tapThen(
+                        () => unawaited(state.openReleasesPage()),
+                      ),
                       icon: const Icon(Icons.open_in_new_rounded),
                       label: const Text('Open the download page'),
                     ),
@@ -3263,7 +3642,9 @@ class _AppUpdatesCard extends StatelessWidget {
                 Align(
                   alignment: Alignment.centerRight,
                   child: M3EFilledButton.icon(
-                    onPressed: () => unawaited(state.applyUpdate()),
+                    onPressed: Haptics.tapThen(
+                      () => unawaited(state.applyUpdate()),
+                    ),
                     icon: const Icon(Icons.download_rounded),
                     label: const Text('Install update'),
                   ),
@@ -3296,7 +3677,7 @@ String _buildNumber(String label) {
 }
 
 /// Pause-hide timeout: 5, 10 or 15 minutes.
-class _DiscordPauseHidePicker extends StatelessWidget {
+class _DiscordPauseHidePicker extends ConsumerWidget {
   const _DiscordPauseHidePicker({required this.config});
 
   static const _options = [5, 10, 15];
@@ -3304,20 +3685,20 @@ class _DiscordPauseHidePicker extends StatelessWidget {
   final SysConfig config;
 
   @override
-  Widget build(BuildContext context) {
-    final discord = context.watch<DiscordPresenceBase>();
+  Widget build(BuildContext context, WidgetRef ref) {
+    final discord = ref.watch(discordServiceProvider);
     final scheme = Theme.of(context).colorScheme;
 
     return M3EToggleButtonGroup(
       type: M3EButtonGroupType.connected,
       semanticLabel: 'Discord pause hide timeout',
       selectedIndex: _options.indexOf(discord.pauseHideAfter.inMinutes),
-      onSelectedIndexChanged: (i) {
+      onSelectedIndexChanged: Haptics.selectIndexThen((i) {
         if (i == null) return;
         final minutes = _options[i];
         config.set('discord.pauseHideMinutes', '$minutes');
         discord.setPauseHideMinutes(minutes);
-      },
+      }),
       actions: [
         for (final m in _options)
           M3EToggleButtonGroupAction(label: Text('$m min')),

@@ -7,6 +7,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
@@ -19,14 +20,22 @@ import 'package:nixietube/core/player/downloads.dart';
 import 'package:nixietube/core/player/player_controller.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
+import 'package:nixietube/ui/state/player_providers.dart';
 import 'package:nixietube/ui/widgets/seek_slider.dart';
-import 'package:provider/provider.dart';
 
 import 'fakes.dart';
 
 class _FakeEngine extends FakeEngine {
   int position = 0;
   bool playing = false;
+
+  /// Whether the backend can already report the track's length, as it
+  /// cannot while a stream is still opening.
+  bool durationKnown = true;
+
+  /// Seeks handed to the engine, landed or not.
+  int seekCalls = 0;
 
   @override
   Future<String?> play(String url, {String? nextUrl}) async {
@@ -52,6 +61,7 @@ class _FakeEngine extends FakeEngine {
 
   @override
   Future<void> seekTo(int ms) async {
+    seekCalls++;
     position = ms;
   }
 
@@ -59,7 +69,7 @@ class _FakeEngine extends FakeEngine {
   int positionMs() => position;
 
   @override
-  int durationMs() => _trackDurationMs;
+  int durationMs() => durationKnown ? _trackDurationMs : 0;
 
   @override
   bool isPlaying() => playing;
@@ -125,6 +135,25 @@ const _manualSkipStartFraction = 0.15;
 const _droppedBelowFraction = 0.5;
 const _roseAgainAboveFraction = 0.75;
 const _startFraction = 0.01;
+
+/// Fractions tapped in the seek-sequencing tests: an early position and
+/// the middle of the track.
+const _earlySeekFraction = 0.02;
+const _middleSeekFraction = 0.5;
+
+/// Milliseconds used by the seek-sequencing tests: the mid-track position
+/// they sit on before seeking, the early and late seek targets, and the
+/// tolerance around the early one that counts as dropped (the slider's tap
+/// mapping lands a millimetre off the fraction).
+const _midTrackMs = 60000;
+const _earlySeekMs = 4000;
+const _lateSeekMs = 100000;
+const _droppedSeekToleranceMs = 1000;
+
+/// Pumps: one ticker interval plus margin to let a position land, and the
+/// short gap that leaves the first tap's glide running for the rapid test.
+const _positionSettleMs = 600;
+const _rapidTapGapMs = 120;
 const _startTolerance = 0.02;
 const _quarterDownloaded = 0.25;
 const _halfDownloaded = 0.5;
@@ -138,6 +167,30 @@ const _loadingWindowFrames = 6;
 const _postGateFrames = 24;
 const _progressResumeFrame = 20;
 
+/// A backend that drops a seek to the early position but still takes a
+/// later one, the way a backend still opening its stream drops a seek.
+class _EarlyDroppingEngine extends _FakeEngine {
+  @override
+  Future<void> seekTo(int ms) async {
+    seekCalls++;
+    if (ms >= _earlySeekMs - _droppedSeekToleranceMs &&
+        ms <= _earlySeekMs + _droppedSeekToleranceMs) {
+      return;
+    }
+
+    position = ms;
+  }
+}
+
+/// The engine the slider drives: the test's own when given, else a fresh
+/// one with the track's duration known or not.
+_FakeEngine _resolveEngine(_FakeEngine? engine, bool durationKnown) {
+  final resolved = engine ?? _FakeEngine();
+  if (engine == null) resolved.durationKnown = durationKnown;
+
+  return resolved;
+}
+
 /// Pumps a 400px-wide SeekSlider over a fresh AppState with
 /// one loaded track (200s), returning the state and the
 /// controllable engine.
@@ -146,14 +199,17 @@ _setupSlider(
   WidgetTester tester, {
   Future<void>? gate,
   Downloads? downloads,
+  bool durationKnown = true,
+  Track? track,
+  _FakeEngine? engine,
 }) async {
   final dir = Directory.systemTemp.createTempSync('nt-seek-test');
   addTearDown(() => dir.deleteSync(recursive: true));
   final tube = _QuietTube();
   addTearDown(tube.close);
-  final engine = _FakeEngine();
+  final resolvedEngine = _resolveEngine(engine, durationKnown);
   final player = PlayerController(
-    engine: engine,
+    engine: resolvedEngine,
     tube: tube,
     // `gate` holds the *next* stream's open, so a test can watch the bar
     // while the player reports loading — the window a manual skip creates.
@@ -178,8 +234,11 @@ _setupSlider(
   addTearDown(state.dispose);
 
   await tester.pumpWidget(
-    ChangeNotifierProvider.value(
-      value: state,
+    ProviderScope(
+      overrides: [
+        appStateProvider.overrideWith(() => state),
+        playerControllerProvider.overrideWithValue(player),
+      ],
       child: MaterialApp(
         home: Scaffold(
           body: Center(
@@ -188,12 +247,15 @@ _setupSlider(
               height: 100,
               // Rebuilt with the state, like the player bar it stands in
               // for: the loading flag changes while the slider stays mounted.
-              child: ListenableBuilder(
-                listenable: state,
-                builder: (context, _) => SeekSlider(
-                  state: state,
-                  loading: state.player.state.loading,
-                ),
+              child: Consumer(
+                builder: (context, ref, _) {
+                  ref.watch(appStateProvider);
+
+                  return SeekSlider(
+                    state: state,
+                    loading: state.player.state.loading,
+                  );
+                },
               ),
             ),
           ),
@@ -201,11 +263,11 @@ _setupSlider(
       ),
     ),
   );
-  state.playSongs([_t1], 0);
+  state.playSongs([track ?? _t1], 0);
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 100));
 
-  return (state: state, engine: engine, player: player);
+  return (state: state, engine: resolvedEngine, player: player);
 }
 
 double _sliderValue(WidgetTester tester) =>
@@ -403,6 +465,160 @@ void main() {
     await tester.pump();
   });
 
+  testWidgets('a second seek after an early one is accepted', (tester) async {
+    final r = await _setupSlider(tester);
+    // Let the fresh-start hold clear the way real playback does, then
+    // sit mid-track before the first tap.
+    r.engine.position = _startedMs;
+    await tester.pump(const Duration(milliseconds: _positionSettleMs));
+    expect(_sliderValue(tester), _startedMs);
+    r.engine.position = _midTrackMs;
+    await tester.pump(const Duration(milliseconds: _positionSettleMs));
+    expect(_sliderValue(tester), _midTrackMs);
+
+    final rect = tester.getRect(find.byType(M3ESlider));
+    const margin = M3ESliderDefaults.thumbRadius;
+    Offset atFraction(double f) => Offset(
+      rect.left + margin + (rect.width - 2 * margin) * f,
+      rect.center.dy,
+    );
+
+    // An early seek first, then a later one: the early tap must not leave
+    // the bar (or the controller) stuck at the start.
+    await tester.tapAt(atFraction(_earlySeekFraction));
+    await tester.pumpAndSettle();
+    expect(
+      r.state.player.state.positionMs,
+      closeTo(_earlySeekFraction * _trackDurationMs, _positionToleranceMs),
+    );
+
+    await tester.tapAt(atFraction(_middleSeekFraction));
+    await tester.pumpAndSettle();
+    expect(
+      r.state.player.state.positionMs,
+      closeTo(_middleSeekFraction * _trackDurationMs, _positionToleranceMs),
+    );
+    expect(
+      _sliderValue(tester),
+      closeTo(_middleSeekFraction * _trackDurationMs, _positionToleranceMs),
+    );
+    r.player.dispose();
+    await tester.pump();
+  });
+
+  testWidgets('a later seek is accepted when the early seek never lands', (
+    tester,
+  ) async {
+    final r = await _setupSlider(tester, engine: _EarlyDroppingEngine());
+    r.engine.position = _startedMs;
+    await tester.pump(const Duration(milliseconds: _positionSettleMs));
+    r.engine.position = _midTrackMs;
+    await tester.pump(const Duration(milliseconds: _positionSettleMs));
+    expect(_sliderValue(tester), _midTrackMs);
+
+    final rect = tester.getRect(find.byType(M3ESlider));
+    const margin = M3ESliderDefaults.thumbRadius;
+    Offset atFraction(double f) => Offset(
+      rect.left + margin + (rect.width - 2 * margin) * f,
+      rect.center.dy,
+    );
+
+    // The early seek is dropped by the backend; the bar keeps the target
+    // while the audio stays put. The next seek must still take effect.
+    await tester.tapAt(atFraction(_earlySeekFraction));
+    await tester.pumpAndSettle();
+    expect(
+      r.state.player.state.positionMs,
+      closeTo(_earlySeekMs, _positionToleranceMs),
+    );
+    expect(
+      r.engine.position,
+      _midTrackMs,
+      reason: 'the early seek was dropped',
+    );
+
+    await tester.tapAt(atFraction(_middleSeekFraction));
+    await tester.pumpAndSettle();
+    expect(
+      r.state.player.state.positionMs,
+      closeTo(_lateSeekMs, _positionToleranceMs),
+    );
+    expect(_sliderValue(tester), closeTo(_lateSeekMs, _positionToleranceMs));
+    r.player.dispose();
+    await tester.pump();
+  });
+
+  testWidgets('a rapid second tap after an early seek is accepted', (
+    tester,
+  ) async {
+    final r = await _setupSlider(tester);
+    r.engine.position = _startedMs;
+    await tester.pump(const Duration(milliseconds: _positionSettleMs));
+    r.engine.position = _midTrackMs;
+    await tester.pump(const Duration(milliseconds: _positionSettleMs));
+
+    final rect = tester.getRect(find.byType(M3ESlider));
+    const margin = M3ESliderDefaults.thumbRadius;
+    Offset atFraction(double f) => Offset(
+      rect.left + margin + (rect.width - 2 * margin) * f,
+      rect.center.dy,
+    );
+
+    // The second tap lands while the first tap's glide is still running.
+    await tester.tapAt(atFraction(_earlySeekFraction));
+    await tester.pump(const Duration(milliseconds: _rapidTapGapMs));
+    await tester.tapAt(atFraction(_middleSeekFraction));
+    await tester.pumpAndSettle();
+    expect(
+      r.state.player.state.positionMs,
+      closeTo(_lateSeekMs, _positionToleranceMs),
+    );
+    expect(_sliderValue(tester), closeTo(_lateSeekMs, _positionToleranceMs));
+    r.player.dispose();
+    await tester.pump();
+  });
+
+  testWidgets('a later drag after an early drag is accepted', (tester) async {
+    final r = await _setupSlider(tester);
+    r.engine.position = _startedMs;
+    await tester.pump(const Duration(milliseconds: _positionSettleMs));
+    r.engine.position = _midTrackMs;
+    await tester.pump(const Duration(milliseconds: _positionSettleMs));
+
+    final rect = tester.getRect(find.byType(M3ESlider));
+    const margin = M3ESliderDefaults.thumbRadius;
+    Offset atFraction(double f) => Offset(
+      rect.left + margin + (rect.width - 2 * margin) * f,
+      rect.center.dy,
+    );
+
+    // Drag to the early position, release, then drag across to the middle.
+    final early = await tester.startGesture(atFraction(_earlySeekFraction));
+    await early.moveTo(atFraction(_earlySeekFraction) + const Offset(4, 0));
+    await early.up();
+    await tester.pumpAndSettle();
+    expect(
+      r.state.player.state.positionMs,
+      closeTo(_earlySeekMs, _positionToleranceMs),
+    );
+
+    // Drag from the thumb (where the early seek left it) across to the
+    // middle, then release. A real drag streams updates, so move in steps
+    // rather than one jump.
+    final late = await tester.startGesture(atFraction(_earlySeekFraction));
+    await late.moveTo(atFraction(_earlySeekFraction) + const Offset(40, 0));
+    await late.moveTo(atFraction(_middleSeekFraction) + const Offset(60, 0));
+    await late.up();
+    await tester.pumpAndSettle();
+    // The drag ended past the middle, not on the early target the previous
+    // seek had left in the bar.
+    expect(r.state.player.state.positionMs, greaterThan(_midTrackMs));
+    expect(r.state.player.state.positionMs, lessThan(_trackDurationMs));
+    expect(_sliderValue(tester), r.state.player.state.positionMs);
+    r.player.dispose();
+    await tester.pump();
+  });
+
   testWidgets('dragging snaps to the finger instantly', (tester) async {
     final r = await _setupSlider(tester);
     final rect = tester.getRect(find.byType(M3ESlider));
@@ -428,6 +644,40 @@ void main() {
     r.player.dispose();
     await tester.pump();
   });
+
+  testWidgets(
+    'a drag before the duration is known cannot restart the song',
+    (tester) async {
+      // A track whose row carried no length, while its stream is still
+      // opening: the published duration is 0, the slider's range
+      // collapses to its 1.0 sentinel, and a forward drag used to
+      // commit a seek to ~1 ms — the song restarting under the finger.
+      final r = await _setupSlider(
+        tester,
+        durationKnown: false,
+        track: const Track(videoId: 'v1', title: 'One'),
+      );
+      r.engine.position = _startedMs;
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(r.state.player.state.durationMs, 0);
+      expect(
+        tester.widget<M3ESlider>(find.byType(M3ESlider)).enabled,
+        isFalse,
+      );
+
+      final rect = tester.getRect(find.byType(M3ESlider));
+      final gesture = await tester.startGesture(rect.center);
+      addTearDown(gesture.removePointer);
+      await gesture.moveTo(rect.center + const Offset(120, 0));
+      await gesture.up();
+      await tester.pump();
+
+      expect(r.engine.seekCalls, 0);
+      expect(r.engine.position, _startedMs);
+      r.player.dispose();
+      await tester.pump();
+    },
+  );
 
   testWidgets('a new track travels the bar back to the start', (tester) async {
     final r = await _setupSlider(tester);

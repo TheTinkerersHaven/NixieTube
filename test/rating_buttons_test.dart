@@ -4,6 +4,7 @@
 
 import 'dart:io';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
@@ -14,10 +15,11 @@ import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/core/player/player_controller.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/screens/artist_playlist_detail_screen.dart';
 import 'package:nixietube/ui/screens/now_playing_screen.dart';
+import 'package:nixietube/ui/state/artist_playlist_providers.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/player_bar.dart';
-import 'package:provider/provider.dart';
 
 import 'fakes.dart';
 
@@ -51,7 +53,11 @@ class _QueueStampTube extends FakeTube {
   };
 }
 
-Future<AppState> _boot(WidgetTester tester, FakeTube tube) async {
+Future<AppState> _boot(
+  WidgetTester tester,
+  FakeTube tube, {
+  bool pumpTree = true,
+}) async {
   final dir = Directory.systemTemp.createTempSync('nt-rating-test');
   addTearDown(() => dir.deleteSync(recursive: true));
   addTearDown(tube.close);
@@ -75,24 +81,24 @@ Future<AppState> _boot(WidgetTester tester, FakeTube tube) async {
   addTearDown(state.dispose);
   // Test-only sign-in so the rating buttons render.
   state.testAccount = 'Tester';
-  await tester.pumpWidget(
-    MaterialApp(
-      theme: buildTheme(),
-      home: Scaffold(
-        body: ChangeNotifierProvider.value(
-          value: state,
-          // The window draws the page and the one player bar over it: the
-          // thumbs belong to the bar.
-          child: const Stack(
-            children: [
-              Positioned.fill(child: NowPlayingScreen()),
-              Positioned(left: 0, right: 0, bottom: 0, child: PlayerBar()),
-            ],
+  if (pumpTree) {
+    await tester.pumpWidget(
+      playerScope(
+        state,
+        MaterialApp(
+          theme: buildTheme(),
+          home: const Scaffold(
+            body: Stack(
+              children: [
+                Positioned.fill(child: NowPlayingScreen()),
+                Positioned(left: 0, right: 0, bottom: 0, child: PlayerBar()),
+              ],
+            ),
           ),
         ),
       ),
-    ),
-  );
+    );
+  }
   state.player.playTracks([
     const Track(videoId: 'v1', title: 'One', durationSec: 200),
   ]);
@@ -225,12 +231,29 @@ void main() {
     tester,
   ) async {
     final tube = FakeTube()..rateResult = true;
-    final state = await _boot(tester, tube);
+    final state = await _boot(tester, tube, pumpTree: false);
     await state.openPlaylist(
       const AccountPlaylist(id: '__liked', title: 'Liked songs', itemCount: 0),
     );
+    await tester.pumpWidget(
+      detailPageHost(
+        state: state,
+        tube: tube,
+        child: const ArtistPlaylistDetailScreen(),
+      ),
+    );
     await tester.pump();
-    PlaylistDetail? page() => state.detailOf(state.detailItem).playlist;
+    await tester.pump(const Duration(milliseconds: 20));
+    PlaylistDetail? page() {
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(ArtistPlaylistDetailScreen)),
+      );
+      final item = state.detailItem;
+      if (item == null) return null;
+
+      return container.read(playlistDetailProvider(item)).value;
+    }
+
     expect(page()?.tracks, isEmpty);
 
     // The track is neither playing nor queued: the old code only looked
@@ -246,6 +269,7 @@ void main() {
       track: railTrack,
     );
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 20));
 
     expect(ok, isTrue);
     expect(state.liked.map((t) => t.videoId), contains('r1'));
@@ -260,6 +284,7 @@ void main() {
       track: railTrack,
     );
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 20));
 
     expect(state.liked, isEmpty);
     expect(page()?.tracks, isEmpty);

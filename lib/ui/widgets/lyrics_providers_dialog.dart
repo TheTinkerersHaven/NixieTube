@@ -4,11 +4,15 @@
 
 import 'dart:async';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
-
 import 'package:nixietube/core/innertube/lyrics.dart'
     show LyricsOffer, LyricsSource;
+import 'package:nixietube/sys/haptics.dart';
 import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart'
+    show appStateProvider, lyricsUiProvider;
+import 'package:nixietube/ui/widgets/haptic_dialog.dart';
 
 /// Opens the providers sheet over [context], asking every provider what it
 /// has for the current track as it opens.
@@ -17,7 +21,7 @@ Future<void> showLyricsProvidersDialog(
   required AppState state,
 }) async {
   unawaited(state.collectLyricsOffers());
-  await showDialog<void>(
+  await showHapticDialog<void>(
     context: context,
     builder: (_) => LyricsProvidersDialog(state: state),
   );
@@ -28,7 +32,7 @@ Future<void> showLyricsProvidersDialog(
 /// The rows fill in as the answers land: the sheet is usable while it is
 /// still asking, and a provider that has answered is never asked again for
 /// the same track.
-class LyricsProvidersDialog extends StatefulWidget {
+class LyricsProvidersDialog extends ConsumerStatefulWidget {
   /// Creates the sheet over the app state that holds the answers and the
   /// current pick.
   const LyricsProvidersDialog({super.key, required this.state});
@@ -37,10 +41,11 @@ class LyricsProvidersDialog extends StatefulWidget {
   final AppState state;
 
   @override
-  State<LyricsProvidersDialog> createState() => _LyricsProvidersDialogState();
+  ConsumerState<LyricsProvidersDialog> createState() =>
+      _LyricsProvidersDialogState();
 }
 
-class _LyricsProvidersDialogState extends State<LyricsProvidersDialog> {
+class _LyricsProvidersDialogState extends ConsumerState<LyricsProvidersDialog> {
   @override
   void initState() {
     super.initState();
@@ -57,6 +62,14 @@ class _LyricsProvidersDialogState extends State<LyricsProvidersDialog> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    // The offers and the pick live in their own value object, rebuilt only
+    // when the chain changes: a progress tick does not rebuild the sheet.
+    final ui = ref.watch(lyricsUiProvider);
+    final state = ref.read(appStateProvider.notifier);
+    final offers = ui.offers;
+    final enabled = ui.providers;
+    final automatic = ui.pinned == null;
+    final auto = offers[ui.autoSource];
 
     return AlertDialog(
       contentPadding: const EdgeInsets.only(top: 20),
@@ -64,91 +77,80 @@ class _LyricsProvidersDialogState extends State<LyricsProvidersDialog> {
         width: 420,
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxHeight: 540),
-          child: ListenableBuilder(
-            listenable: widget.state,
-            builder: (context, _) {
-              final state = widget.state;
-              final offers = state.lyricsOffers;
-              final enabled = state.lyricsProviders;
-              final automatic = state.lyricsPinned == null;
-              final auto = offers[state.lyricsAutoSource];
-
-              return Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 24),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Lyrics for this song',
-                          style: Theme.of(context).textTheme.titleLarge,
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          'What each service has for the track on screen. '
-                          'Pick one to use it instead of the automatic '
-                          'choice — the next song goes back to automatic.',
-                          style: Theme.of(context).textTheme.bodySmall
-                              ?.copyWith(color: scheme.onSurfaceVariant),
-                        ),
-                      ],
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 24),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Lyrics for this song',
+                      style: Theme.of(context).textTheme.titleLarge,
                     ),
-                  ),
-                  const SizedBox(height: 8),
-                  Flexible(
-                    child: ListView(
-                      shrinkWrap: true,
-                      padding: EdgeInsets.zero,
-                      children: [
-                        _OfferRow(
-                          title: 'Automatic',
-                          subtitle: enabled.isEmpty
-                              ? 'No provider is switched on.'
-                              : auto?.label ?? 'Choosing…',
-                          selected: automatic,
-                          enabled: enabled.isNotEmpty,
-                          onTap: state.useAutomaticLyrics,
+                    const SizedBox(height: 4),
+                    Text(
+                      'What each service has for the track on screen. '
+                      'Pick one to use it instead of the automatic '
+                      'choice — the next song goes back to automatic.',
+                      style: Theme.of(context).textTheme.bodySmall
+                          ?.copyWith(color: scheme.onSurfaceVariant),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 8),
+              Flexible(
+                child: ListView(
+                  shrinkWrap: true,
+                  padding: EdgeInsets.zero,
+                  children: [
+                    _OfferRow(
+                      title: 'Automatic',
+                      subtitle: enabled.isEmpty
+                          ? 'No provider is switched on.'
+                          : auto?.label ?? 'Choosing…',
+                      selected: automatic,
+                      enabled: enabled.isNotEmpty,
+                      onTap: state.useAutomaticLyrics,
+                    ),
+                    for (final source in LyricsSource.values)
+                      _ProviderRow(
+                        source: source,
+                        enabled: enabled.contains(source),
+                        selected: ui.pinned == source,
+                        asking: ui.asking.contains(source),
+                        offer: offers[source],
+                        onChoose: () => state.useLyricsSource(source),
+                        onToggle: (on) => state.setLyricsProviders(
+                          on
+                              ? [...enabled, source]
+                              : [
+                                  for (final s in enabled)
+                                    if (s != source) s,
+                                ],
                         ),
-                        for (final source in LyricsSource.values)
-                          _ProviderRow(
-                            source: source,
-                            enabled: enabled.contains(source),
-                            selected: state.lyricsPinned == source,
-                            asking: state.lyricsAsking(source),
-                            offer: offers[source],
-                            onChoose: () => state.useLyricsSource(source),
-                            onToggle: (on) => state.setLyricsProviders(
-                              on
-                                  ? [...enabled, source]
-                                  : [
-                                      for (final s in enabled)
-                                        if (s != source) s,
-                                    ],
-                            ),
-                          ),
-                      ],
-                    ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.only(
-                      left: 16,
-                      right: 16,
-                      bottom: 8,
-                    ),
-                    child: Align(
-                      alignment: Alignment.centerRight,
-                      child: TextButton(
-                        onPressed: () => Navigator.of(context).maybePop(),
-                        child: const Text('Done'),
                       ),
-                    ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.only(
+                  left: 16,
+                  right: 16,
+                  bottom: 8,
+                ),
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton(
+                    onPressed: () => Navigator.of(context).maybePop(),
+                    child: const Text('Done'),
                   ),
-                ],
-              );
-            },
+                ),
+              ),
+            ],
           ),
         ),
       ),
@@ -189,7 +191,7 @@ class _OfferRow extends StatelessWidget {
       ),
       enabled: enabled,
       selected: selected,
-      onTap: enabled ? onTap : null,
+      onTap: enabled ? Haptics.selectThen(onTap) : null,
     );
   }
 }
@@ -245,11 +247,14 @@ class _ProviderRow extends StatelessWidget {
       ),
       selected: selected,
       enabled: enabled && found,
-      onTap: enabled && found ? onChoose : null,
+      onTap: enabled && found ? Haptics.selectThen(onChoose) : null,
       trailing: Semantics(
         toggled: enabled,
         label: '${source.label} lyrics',
-        child: Switch(value: enabled, onChanged: onToggle),
+        child: Switch(
+          value: enabled,
+          onChanged: Haptics.toggleThen(onToggle),
+        ),
       ),
     );
   }

@@ -1,49 +1,35 @@
 import 'dart:io';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/ui/a11y.dart';
-import 'package:provider/provider.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
 
 import 'fakes.dart';
 
 void main() {
-  testWidgets('motionDuration falls back to full duration without AppState', (
-    tester,
-  ) async {
-    const d = Duration(milliseconds: 300);
-    late Duration got;
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Builder(
-          builder: (context) {
-            got = motionDuration(context, d);
+  testWidgets(
+    'readMotionDuration falls back to full duration without AppState',
+    (
+      tester,
+    ) async {
+      const d = Duration(milliseconds: 300);
+      late Duration got;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) {
+              got = readMotionDuration(context, d);
 
-            return const SizedBox.shrink();
-          },
+              return const SizedBox.shrink();
+            },
+          ),
         ),
-      ),
-    );
-    expect(got, d);
-  });
-
-  testWidgets('highContrastOf defaults to false without AppState', (
-    tester,
-  ) async {
-    late bool got;
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Builder(
-          builder: (context) {
-            got = highContrastOf(context);
-
-            return const SizedBox.shrink();
-          },
-        ),
-      ),
-    );
-    expect(got, isFalse);
-  });
+      );
+      expect(got, d);
+    },
+  );
 
   testWidgets('motionDuration collapses to zero when reduced motion is on', (
     tester,
@@ -57,12 +43,12 @@ void main() {
     const d = Duration(milliseconds: 300);
     late Duration got;
     await tester.pumpWidget(
-      MaterialApp(
-        home: ChangeNotifierProvider.value(
-          value: state,
-          child: Builder(
+      ProviderScope(
+        overrides: [appStateProvider.overrideWith(() => state)],
+        child: MaterialApp(
+          home: Builder(
             builder: (context) {
-              got = motionDuration(context, d);
+              got = readMotionDuration(context, d);
 
               return const SizedBox.shrink();
             },

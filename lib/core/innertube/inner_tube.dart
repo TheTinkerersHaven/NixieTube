@@ -6,7 +6,6 @@
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io' show File, FileMode;
 import 'dart:isolate';
 
 import 'package:dio/dio.dart';
@@ -16,10 +15,9 @@ import 'package:nixietube/core/innertube/metadata.dart';
 import 'package:nixietube/core/innertube/parse.dart';
 import 'package:nixietube/core/innertube/track_merge.dart';
 import 'package:nixietube/core/models/models.dart';
-import 'package:nixietube/sys/atomic_io.dart';
+import 'package:nixietube/database/local_cache.dart';
 import 'package:nixietube/sys/http_client.dart';
 import 'package:nixietube/sys/log.dart';
-import 'package:nixietube/sys/paths.dart';
 
 const _base = 'https://music.youtube.com/youtubei/v1';
 const _origin = 'https://music.youtube.com';
@@ -199,9 +197,9 @@ const _log = TaggedLog('inner');
 /// reads behind it.
 class InnerTube {
   /// Talks to YouTube as `auth`, or anonymously when it is null. `dio` is the
-  /// client a test supplies; `squareCoversPath` names the file the square-cover
-  /// verdicts are remembered in.
-  InnerTube({AuthSession? auth, Dio? dio, String? squareCoversPath})
+  /// client a test supplies; [localCache] backs resolved square covers in
+  /// SQLite when supplied.
+  InnerTube({AuthSession? auth, Dio? dio, this.localCache})
     : _auth = auth ?? const AuthSession.anonymous(),
       _dio =
           dio ??
@@ -214,10 +212,7 @@ class InnerTube {
               maxAttempts: 3,
               maxDelay: Duration(seconds: 5),
             ),
-          ),
-      _squareCoversFile = squareCoversPath == null
-          ? null
-          : File(squareCoversPath);
+          );
 
   /// Optional hook consulted before every request (e.g. a token refresh).
   Future<AuthSession?> Function()? authProvider;
@@ -237,36 +232,21 @@ class InnerTube {
   final Map<String, AlbumDetail> _albumDetailsCache = {};
   static const _albumCacheCap = 200;
 
-  // ---------- Square cover resolution (disk-backed) ----------
+  // ---------- Square cover resolution (SQLite-backed) ----------
 
-  /// videoId → resolved square cover URL, persisted to
-  /// `<cache>/square-covers.json` so lists can show the same square album
-  /// art the player does without re-fetching on every launch.
+  /// videoId → resolved square cover URL, persisted in SQLite via
+  /// [localCache] so lists can show the same square album art the player
+  /// does without re-fetching on every launch.
   final Map<String, String> _squareCovers = {};
   final Map<String, Future<String?>> _squareCoverInflight = {};
   final Set<String> _squareCoverMissing = {};
-  File? _squareCoversFile;
 
-  /// Newly resolved covers, appended as one JSON line each.
-  ///
-  /// A scroll resolves a cover at a time, and re-encoding the whole map to
-  /// persist two of them cost a full file write every couple of seconds —
-  /// a megabyte an hour of writes to remember a few hundred URLs. The
-  /// snapshot is written when the log needs compacting (and on quit), and
-  /// the log's lines are replayed over it on load.
-  File? _squareCoversLog;
+  /// Optional SQLite database backing resolved square covers across launches.
+  final LocalCache? localCache;
+  Future<void>? _squareCoversLoad;
+  Future<void> _squareCoverWrites = Future<void>.value();
 
-  /// Lines in [_squareCoversLog], so compaction is a counter rather than a
-  /// read of the file.
-  int _squareCoversLogLines = 0;
-
-  /// Compaction point for the append log. Bounds the replay on load and
-  /// keeps the snapshot reasonably fresh.
-  static const _squareCoversLogLimit = 200;
-
-  bool _squareCoversLoaded = false;
-
-  /// Bound on remembered square covers (one entry per track displayed).
+  /// Bound on remembered square covers in memory (one entry per track).
   static const _squareCoversCap = 2000;
 
   /// Album pages fetched for cover resolution, memoized by album id:
@@ -405,47 +385,47 @@ class InnerTube {
     unawaited(flushSquareCovers());
   }
 
-  /// Flushes the square-cover cache to disk immediately (used on quit and
-  /// in tests instead of waiting for the debounce).
-  Future<void> flushSquareCovers() async {
-    await _writeSquareCovers();
-  }
+  /// Loads persisted square covers from SQLite into memory once.
+  Future<void> loadSquareCovers() => _squareCoversLoad ??= _loadSquareCovers();
 
-  /// Drops every remembered square cover (memory + disk) so they
+  /// Waits for all queued square-cover writes to reach SQLite (used on quit
+  /// and in tests).
+  Future<void> flushSquareCovers() => _squareCoverWrites;
+
+  /// Drops every remembered square cover (memory + SQLite) so they
   /// re-resolve on the next display. Used by "Clear artwork cache".
   void clearSquareCovers() {
     _squareCovers.clear();
     // The skip list goes with the covers: the action promises a full
     // re-resolve, and a condemned track would never be looked up again.
     _squareCoverMissing.clear();
-    // Resolve the path before marking the load done: with a null file the
-    // later writes took their early return and nothing was persisted for
-    // the rest of the session.
-    final file = _squareCoversFile;
-    final log = _squareCoversLog;
-    _squareCoversLoaded = true;
-    _squareCoversLogLines = 0;
-    try {
-      if (file != null && file.existsSync()) file.deleteSync();
-      if (log != null && log.existsSync()) log.deleteSync();
-    } on Object catch (_) {}
+    _squareCoversLoad = Future<void>.value();
+    final db = localCache;
+    if (db != null) {
+      _enqueueSquareCoverWrite(db.clearSquareCovers);
+    }
   }
 
-  /// Remembers a resolved square cover for [videoId] (memory + disk).
+  /// Remembers a resolved square cover for [videoId] (memory + SQLite).
   void noteSquareCover(String videoId, String url) {
     if (videoId.isEmpty || url.isEmpty) return;
-    _loadSquareCovers();
     if (_squareCovers[videoId] == url) return;
     _squareCovers[videoId] = url;
-    _appendSquareCover(videoId, url);
+    if (_squareCovers.length > _squareCoversCap) {
+      final excess = _squareCovers.length - _squareCoversCap;
+      for (final key in _squareCovers.keys.take(excess).toList()) {
+        _squareCovers.remove(key);
+        _squareCoverMissing.removeWhere((m) => m.startsWith('$key|'));
+      }
+    }
+    final db = localCache;
+    if (db != null) {
+      _enqueueSquareCoverWrite(() => db.saveSquareCover(videoId, url));
+    }
   }
 
   /// Synchronous lookup of a previously-resolved square cover, or null.
-  String? cachedSquareCover(String videoId) {
-    _loadSquareCovers();
-
-    return _squareCovers[videoId];
-  }
+  String? cachedSquareCover(String videoId) => _squareCovers[videoId];
 
   /// Resolves and caches the square cover for [videoId] (one album
   /// call on miss when the album id is known, else one `next` call),
@@ -454,7 +434,7 @@ class InnerTube {
   /// so a retry with a newly known album id re-attempts, while
   /// identical repeats never refetch.
   Future<String?> squareCoverOf(String videoId, {String? albumId}) async {
-    _loadSquareCovers();
+    await loadSquareCovers();
     final cached = _squareCovers[videoId];
     if (cached != null) return cached;
     final missingKey = _missingKey(videoId, albumId);
@@ -1887,98 +1867,23 @@ class InnerTube {
     }
   }
 
-  void _loadSquareCovers() {
-    if (_squareCoversLoaded) return;
-    _squareCoversLoaded = true;
-    final snapshot = _squareCoversFile ??= File(
-      '${cacheDir().path}/square-covers.json',
-    );
-    final log = _squareCoversLog ??= File('${snapshot.path}.log');
+  Future<void> _loadSquareCovers() async {
+    final db = localCache;
+    if (db == null) return;
     try {
-      if (snapshot.existsSync()) {
-        final data = jsonDecode(snapshot.readAsStringSync());
-        if (data is Map) {
-          data.forEach((k, v) {
-            if (k is String && v is String && v.isNotEmpty) {
-              _squareCovers[k] = v;
-            }
-          });
-        }
-      }
-    } on Object catch (_) {}
-    // The log is newer than the snapshot it sits beside, so it wins — a line
-    // whose key is already in the snapshot (a crash between the snapshot
-    // write and the truncate) simply names the same URL again.
-    try {
-      if (log.existsSync()) {
-        for (final line in log.readAsLinesSync()) {
-          final entry = _coverLogEntry(line);
-          if (entry == null) continue;
-          _squareCovers[entry.$1] = entry.$2;
-          _squareCoversLogLines++;
-        }
-      }
+      final stored = await db.loadAllSquareCovers();
+      stored.forEach((videoId, url) {
+        _squareCovers.putIfAbsent(videoId, () => url);
+      });
     } on Object catch (_) {}
   }
 
-  /// One `[videoId, url]` line of the cover log, or null for a torn one.
-  static (String, String)? _coverLogEntry(String line) {
-    if (line.isEmpty) return null;
-    try {
-      final data = jsonDecode(line);
-      if (data is List && data.length == 2) {
-        final key = data[0];
-        final url = data[1];
-        if (key is String &&
-            url is String &&
-            key.isNotEmpty &&
-            url.isNotEmpty) {
-          return (key, url);
-        }
-      }
-    } on Object catch (_) {}
-
-    return null;
-  }
-
-  /// Appends one resolved cover instead of rewriting the cache.
-  void _appendSquareCover(String videoId, String url) {
-    final log = _squareCoversLog;
-    if (log == null) return;
-    try {
-      log.writeAsStringSync(
-        '${jsonEncode([videoId, url])}\n',
-        mode: FileMode.append,
-      );
-      _squareCoversLogLines++;
-    } on Object catch (_) {}
-    if (_squareCoversLogLines > _squareCoversLogLimit) {
-      unawaited(flushSquareCovers());
-    }
-  }
-
-  /// Writes the whole cache and empties the log: compaction, not a save.
-  Future<void> _writeSquareCovers() async {
-    final f = _squareCoversFile;
-    if (f == null) return;
-    // Bound the cache: a long-lived profile resolves a cover per track
-    // it ever displayed. Dropping the oldest entries only costs a
-    // re-resolve for a track that comes back.
-    if (_squareCovers.length > _squareCoversCap) {
-      final excess = _squareCovers.length - _squareCoversCap;
-      for (final key in _squareCovers.keys.take(excess).toList()) {
-        _squareCovers.remove(key);
-        _squareCoverMissing.removeWhere((m) => m.startsWith('$key|'));
-      }
-    }
-    try {
-      await writeAtomic(f.path, jsonEncode(_squareCovers));
-      // Only once the snapshot holds every line: a crash in between leaves
-      // lines that replay to the same URLs.
-      final log = _squareCoversLog;
-      if (log != null && log.existsSync()) await log.writeAsString('');
-      _squareCoversLogLines = 0;
-    } on Object catch (_) {}
+  void _enqueueSquareCoverWrite(Future<void> Function() write) {
+    _squareCoverWrites = _squareCoverWrites.then((_) async {
+      try {
+        await write();
+      } on Object catch (_) {}
+    });
   }
 
   Future<String?> _resolveSquareCoverBounded(

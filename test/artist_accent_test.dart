@@ -13,10 +13,9 @@ import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/core/player/player_controller.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
-import 'package:nixietube/ui/screens/detail_screen.dart';
+import 'package:nixietube/ui/screens/artist_playlist_detail_screen.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/palette_backdrop.dart';
-import 'package:provider/provider.dart';
 
 import 'fakes.dart';
 
@@ -122,14 +121,10 @@ Future<AppState> _bootArtist(
     ),
   );
   await tester.pumpWidget(
-    MaterialApp(
-      theme: buildTheme(),
-      home: Scaffold(
-        body: ChangeNotifierProvider.value(
-          value: state,
-          child: const DetailScreen(),
-        ),
-      ),
+    detailPageHost(
+      state: state,
+      tube: tube,
+      child: const ArtistPlaylistDetailScreen(),
     ),
   );
   await tester.pump();

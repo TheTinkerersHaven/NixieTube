@@ -4,13 +4,17 @@
 import 'dart:async' show Timer, unawaited;
 
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/sys/haptics.dart';
 import 'package:nixietube/sys/platform_features.dart'
     show currentPlatform, isMobilePlatform;
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/format.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
+import 'package:nixietube/ui/state/search_providers.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/artwork_image.dart';
 import 'package:nixietube/ui/widgets/browse_menu.dart';
@@ -18,19 +22,18 @@ import 'package:nixietube/ui/widgets/rails.dart';
 import 'package:nixietube/ui/widgets/screen_list.dart';
 import 'package:nixietube/ui/widgets/track_menu_scope.dart';
 import 'package:nixietube/ui/widgets/track_row.dart';
-import 'package:provider/provider.dart';
 
 /// Search songs, releases and artists.
-class SearchScreen extends StatefulWidget {
+class SearchScreen extends ConsumerStatefulWidget {
   /// Creates the search screen, which reads its results and history from the
   /// app state rather than taking them in.
   const SearchScreen({super.key});
 
   @override
-  State<SearchScreen> createState() => _SearchScreenState();
+  ConsumerState<SearchScreen> createState() => _SearchScreenState();
 }
 
-class _SearchScreenState extends State<SearchScreen> {
+class _SearchScreenState extends ConsumerState<SearchScreen> {
   /// Height of one suggestion row; the dropdown highlights and scrolls by it.
   static const double _suggestionExtent = 48.0;
   final TextEditingController _controller = TextEditingController();
@@ -62,7 +65,8 @@ class _SearchScreenState extends State<SearchScreen> {
   Future<ColorScheme?>? _bestMatchColorSchemeFuture;
 
   /// The suggestions currently offered, latest answer from the backend.
-  List<String> _liveSuggestions() => context.read<AppState>().searchSuggestions;
+  List<String> _liveSuggestions() =>
+      ref.read(searchStateProvider).searchSuggestions;
 
   /// Debounced autocomplete: while typing, ask InnerTube for
   /// suggestions (what YTM shows under the search box).
@@ -95,6 +99,7 @@ class _SearchScreenState extends State<SearchScreen> {
   void _submit(AppState state) {
     final q = _controller.text.trim();
     if (q.isEmpty) return;
+    Haptics.tap();
     _suggestTimer?.cancel();
     _setSuggestOpen(false);
     // A search is the end of typing: the keyboard goes away with it, so a
@@ -152,7 +157,11 @@ class _SearchScreenState extends State<SearchScreen> {
     if (key == LogicalKeyboardKey.enter ||
         key == LogicalKeyboardKey.numpadEnter) {
       if (_highlight >= 0 && _highlight < suggestions.length) {
-        _applySuggestion(context.read<AppState>(), suggestions[_highlight]);
+        Haptics.select();
+        _applySuggestion(
+          ref.read(appStateProvider.notifier),
+          suggestions[_highlight],
+        );
 
         return KeyEventResult.handled;
       }
@@ -220,7 +229,9 @@ class _SearchScreenState extends State<SearchScreen> {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
-              onTap: () => _applySuggestion(state, suggestion),
+              onTap: Haptics.selectThen(
+                () => _applySuggestion(state, suggestion),
+              ),
             );
           },
         ),
@@ -255,6 +266,7 @@ class _SearchScreenState extends State<SearchScreen> {
             selected: _filter == key,
             onSelected: (_) {
               if (_filter == key) return;
+              Haptics.select();
               setState(() => _filter = key);
               final q = state.search.query;
               if (q.isNotEmpty) {
@@ -480,7 +492,7 @@ class _SearchScreenState extends State<SearchScreen> {
           ),
           clipBehavior: Clip.antiAlias,
           child: InkWell(
-            onTap: onTap,
+            onTap: Haptics.tapThen(onTap),
             child: Padding(
               padding: const EdgeInsets.all(16),
               child: Row(
@@ -545,7 +557,7 @@ class _SearchScreenState extends State<SearchScreen> {
                         backgroundColor: scheme.primary,
                         foregroundColor: scheme.onPrimary,
                       ),
-                      onPressed: onTap,
+                      onPressed: Haptics.tapThen(onTap),
                     )
                   else
                     Icon(
@@ -578,7 +590,9 @@ class _SearchScreenState extends State<SearchScreen> {
           ),
           if (songs.isNotEmpty)
             M3ETextButton(
-              onPressed: () => state.playSongs(songs, 0, sourceName: 'Search'),
+              onPressed: Haptics.tapThen(
+                () => state.playSongs(songs, 0, sourceName: 'Search'),
+              ),
               child: const Text('Play all'),
             ),
         ],
@@ -607,13 +621,13 @@ class _SearchScreenState extends State<SearchScreen> {
 
     return ListTile(
       contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-      onTap: () {
+      onTap: Haptics.tapThen(() {
         if (b.isPlaylist) {
           state.openPlaylistById(b.browseId, item: b);
         } else {
           state.go(Screen.detail, detail: b);
         }
-      },
+      }),
       leading: ArtworkImage(
         b.thumbnails.isEmpty ? null : b.bestArtwork,
         size: 48,
@@ -668,7 +682,7 @@ class _SearchScreenState extends State<SearchScreen> {
               ),
             ),
             M3ETextButton(
-              onPressed: state.clearSearchHistory,
+              onPressed: Haptics.tapThen(state.clearSearchHistory),
               child: const Text('Clear'),
             ),
           ],
@@ -684,15 +698,17 @@ class _SearchScreenState extends State<SearchScreen> {
             trailing: IconButton(
               icon: const Icon(Icons.close_rounded),
               tooltip: 'Remove',
-              onPressed: () => state.removeSearchHistory(q),
+              onPressed: Haptics.tapThen(
+                () => state.removeSearchHistory(q),
+              ),
             ),
-            onTap: () {
+            onTap: Haptics.tapThen(() {
               _controller.text = q;
               _suggestTimer?.cancel();
               _focus.unfocus();
               _setSuggestOpen(false);
               unawaited(state.searchFor(q));
-            },
+            }),
           ),
       ],
     );
@@ -700,11 +716,11 @@ class _SearchScreenState extends State<SearchScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final search = context.select<AppState, SearchUiState>((s) => s.search);
-    // Rebuild when the history changes (add/remove/clear) so the
-    // recent-searches list and its per-row delete buttons stay live.
-    context.select<AppState, int>((s) => s.searchHistory.length);
-    final state = context.read<AppState>();
+    // The search controller notifies on every query/result/history/suggestion
+    // change, so the screen rebuilds without bumping the app-state revision.
+    final searchController = ref.watch(searchStateProvider);
+    final search = searchController.search;
+    final state = ref.read(appStateProvider.notifier);
     // The controller is local to this screen, but the query lives in
     // AppState: navigating away and back recreates the screen with an
     // empty controller while the results are still there. Keep them in
@@ -720,9 +736,7 @@ class _SearchScreenState extends State<SearchScreen> {
         );
       }
     }
-    final suggestions = context.select<AppState, List<String>>(
-      (s) => s.searchSuggestions,
-    );
+    final suggestions = searchController.searchSuggestions;
     final field = TextField(
       controller: _controller,
       focusNode: _focus,
@@ -743,7 +757,7 @@ class _SearchScreenState extends State<SearchScreen> {
             return IconButton(
               icon: const Icon(Icons.close_rounded),
               tooltip: 'Clear search',
-              onPressed: () {
+              onPressed: Haptics.tapThen(() {
                 _clearAll(state);
                 // Desktop keeps the caret where it was. A phone must not
                 // ask for the focus back — the on-screen keyboard would
@@ -753,7 +767,7 @@ class _SearchScreenState extends State<SearchScreen> {
                 if (!typedOnScreen && !isCompactLayout(context)) {
                   _focus.requestFocus();
                 }
-              },
+              }),
             );
           },
         ),

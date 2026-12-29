@@ -2,10 +2,15 @@
 // the background (readable text), dark palettes keep their tint, and vivid
 // covers are muted so they don't fight the accent.
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
 import 'package:nixietube/ui/widgets/palette_backdrop.dart'
     show ArtworkBackdrop, PaletteBackdrop, tameWashTint, washStop;
+
+import 'fakes.dart';
 
 /// Relative luminance: the Rec. 709 weights, so an assertion about
 /// readability measures what the eye sees rather than the channel average.
@@ -32,6 +37,14 @@ const _washedStopLuma = 0.15;
 
 /// The stops the backdrop's gradient is built from.
 const _washStopCount = 5;
+
+/// Wraps [child] in the root provider scope with the app's state
+/// instance, which the backdrop widgets read the accessibility
+/// settings from.
+Widget withAppState(Widget child, AppState state) => ProviderScope(
+  overrides: [appStateProvider.overrideWith(() => state)],
+  child: child,
+);
 
 double lum(Color c) => _lumaRed * c.r + _lumaGreen * c.g + _lumaBlue * c.b;
 
@@ -91,13 +104,17 @@ void main() {
       // The wash must snap: animating a fullscreen backdrop
       // repaints the whole layer every frame, which is pure
       // raster load.
+      final state = await bootAppState(tube: FakeTube());
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: PaletteBackdrop(
-              palette: List.filled(25, const Color(0xFF5C0E0E)),
+        withAppState(
+          MaterialApp(
+            home: Scaffold(
+              body: PaletteBackdrop(
+                palette: List.filled(25, const Color(0xFF5C0E0E)),
+              ),
             ),
           ),
+          state,
         ),
       );
       expect(
@@ -111,14 +128,18 @@ void main() {
     });
 
     testWidgets('a white cover collapses to the background', (tester) async {
+      final state = await bootAppState(tube: FakeTube());
       await tester.pumpWidget(
-        MaterialApp(
-          theme: ThemeData.dark(),
-          home: Scaffold(
-            body: PaletteBackdrop(
-              palette: List.filled(25, const Color(0xFFFFFFFF)),
+        withAppState(
+          MaterialApp(
+            theme: ThemeData.dark(),
+            home: Scaffold(
+              body: PaletteBackdrop(
+                palette: List.filled(25, const Color(0xFFFFFFFF)),
+              ),
             ),
           ),
+          state,
         ),
       );
       final stops = _embeddedGradient(tester).colors;
@@ -131,14 +152,18 @@ void main() {
     });
 
     testWidgets('a dark cover keeps its tint', (tester) async {
+      final state = await bootAppState(tube: FakeTube());
       await tester.pumpWidget(
-        MaterialApp(
-          theme: ThemeData.dark(),
-          home: Scaffold(
-            body: PaletteBackdrop(
-              palette: List.filled(25, const Color(0xFF5C0E0E)),
+        withAppState(
+          MaterialApp(
+            theme: ThemeData.dark(),
+            home: Scaffold(
+              body: PaletteBackdrop(
+                palette: List.filled(25, const Color(0xFF5C0E0E)),
+              ),
             ),
           ),
+          state,
         ),
       );
       final top = _embeddedGradient(tester).colors.first;
@@ -149,14 +174,18 @@ void main() {
     });
 
     testWidgets('a vivid cover tames the tinted stop', (tester) async {
+      final state = await bootAppState(tube: FakeTube());
       await tester.pumpWidget(
-        MaterialApp(
-          theme: ThemeData.dark(),
-          home: Scaffold(
-            body: PaletteBackdrop(
-              palette: List.filled(25, const Color(0xFFFF0000)),
+        withAppState(
+          MaterialApp(
+            theme: ThemeData.dark(),
+            home: Scaffold(
+              body: PaletteBackdrop(
+                palette: List.filled(25, const Color(0xFFFF0000)),
+              ),
             ),
           ),
+          state,
         ),
       );
       final top = _embeddedGradient(tester).colors.first;
@@ -168,14 +197,18 @@ void main() {
     });
 
     testWidgets('the wash ramps toward the bottom', (tester) async {
+      final state = await bootAppState(tube: FakeTube());
       await tester.pumpWidget(
-        MaterialApp(
-          theme: ThemeData.dark(),
-          home: Scaffold(
-            body: PaletteBackdrop(
-              palette: List.filled(25, const Color(0xFF5C0E0E)),
+        withAppState(
+          MaterialApp(
+            theme: ThemeData.dark(),
+            home: Scaffold(
+              body: PaletteBackdrop(
+                palette: List.filled(25, const Color(0xFF5C0E0E)),
+              ),
             ),
           ),
+          state,
         ),
       );
       final stops = _embeddedGradient(tester).colors;
@@ -190,20 +223,29 @@ void main() {
     testWidgets('crossfades between palettes on a song change', (tester) async {
       const red = Color(0xFF5C0E0E);
       const green = Color(0xFF0E5C2A);
+      final state = await bootAppState(tube: FakeTube());
       await tester.pumpWidget(
-        MaterialApp(
-          theme: ThemeData.dark(),
-          home: Scaffold(body: PaletteBackdrop(palette: List.filled(25, red))),
+        withAppState(
+          MaterialApp(
+            theme: ThemeData.dark(),
+            home: Scaffold(
+              body: PaletteBackdrop(palette: List.filled(25, red)),
+            ),
+          ),
+          state,
         ),
       );
       final start = _embeddedGradient(tester).colors.first;
       // The song changes: the palette becomes a green cover.
       await tester.pumpWidget(
-        MaterialApp(
-          theme: ThemeData.dark(),
-          home: Scaffold(
-            body: PaletteBackdrop(palette: List.filled(25, green)),
+        withAppState(
+          MaterialApp(
+            theme: ThemeData.dark(),
+            home: Scaffold(
+              body: PaletteBackdrop(palette: List.filled(25, green)),
+            ),
           ),
+          state,
         ),
       );
       // Halfway through the 600ms wash the top stop is a
@@ -220,9 +262,13 @@ void main() {
     });
 
     testWidgets('short palettes fall back to a plain surface', (tester) async {
+      final state = await bootAppState(tube: FakeTube());
       await tester.pumpWidget(
-        const MaterialApp(
-          home: Scaffold(body: PaletteBackdrop(palette: [])),
+        withAppState(
+          const MaterialApp(
+            home: Scaffold(body: PaletteBackdrop(palette: [])),
+          ),
+          state,
         ),
       );
       // No gradient is painted…
@@ -254,28 +300,37 @@ void main() {
         final requested = <String?>[];
         final tick = ValueNotifier(0);
         var url = 'https://a/cover.jpg';
+        final state = await bootAppState(tube: FakeTube());
 
-        Widget backdrop() => MaterialApp(
-          theme: ThemeData.dark(),
-          home: Scaffold(
-            body: ArtworkBackdrop(
-              artUrl: url,
-              paletteFor: (u) => cache[u],
-              ensurePalette: (u) async {
-                requested.add(u);
-                if (u != null && !cache.containsKey(u)) {
-                  cache[u] = List<Color>.filled(25, const Color(0xFF5C0E0E));
-                  tick.value++;
-                }
+        Widget backdrop() => ValueListenableBuilder<int>(
+          valueListenable: tick,
+          builder: (context, value, _) => MaterialApp(
+            theme: ThemeData.dark(),
+            home: Scaffold(
+              body: ArtworkBackdrop(
+                artUrl: url,
+                paletteFor: (u) => cache[u],
+                ensurePalette: (u) async {
+                  requested.add(u);
+                  if (u != null && !cache.containsKey(u)) {
+                    cache[u] = List<Color>.filled(25, const Color(0xFF5C0E0E));
+                    // Defer the tick: the palette is computed during the
+                    // first build, and rebuilding the backdrop from inside
+                    // that build would mark it dirty mid-frame.
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      tick.value++;
+                    });
+                  }
 
-                return cache[u];
-              },
-              tick: tick,
+                  return cache[u];
+                },
+                tick: value,
+              ),
             ),
           ),
         );
 
-        await tester.pumpWidget(backdrop());
+        await tester.pumpWidget(withAppState(backdrop(), state));
         await tester.pump();
         // Missing palette requested for the mount-time URL.
         expect(requested, ['https://a/cover.jpg']);
@@ -297,7 +352,7 @@ void main() {
         // arrive): the backdrop must request the NEW URL instead of
         // going solid black.
         url = 'https://b/cover.jpg';
-        await tester.pumpWidget(backdrop());
+        await tester.pumpWidget(withAppState(backdrop(), state));
         await tester.pump();
         expect(requested, ['https://a/cover.jpg', 'https://b/cover.jpg']);
         expect(
@@ -314,7 +369,7 @@ void main() {
         );
 
         // A cached palette is not re-requested on rebuild.
-        await tester.pumpWidget(backdrop());
+        await tester.pumpWidget(withAppState(backdrop(), state));
         await tester.pump();
         expect(requested, ['https://a/cover.jpg', 'https://b/cover.jpg']);
       },

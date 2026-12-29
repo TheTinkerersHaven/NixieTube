@@ -4,9 +4,10 @@
 import 'dart:async' show unawaited;
 
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:nixietube/sys/updater.dart' show UpdateInfo;
+import 'package:nixietube/sys/haptics.dart';
 import 'package:nixietube/ui/app_shell_desktop.dart';
 import 'package:nixietube/ui/app_shell_mobile.dart';
 import 'package:nixietube/ui/app_state.dart';
@@ -14,32 +15,32 @@ import 'package:nixietube/ui/navigation.dart';
 import 'package:nixietube/ui/screens/now_playing_screen.dart';
 import 'package:nixietube/ui/screens/onboarding_screen.dart';
 import 'package:nixietube/ui/state/app_messages.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
+import 'package:nixietube/ui/state/navigation_providers.dart';
+import 'package:nixietube/ui/state/player_providers.dart'
+    show playerStateProvider;
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/app_message.dart' show reportAppMessage;
 import 'package:nixietube/ui/widgets/app_message_host.dart';
+import 'package:nixietube/ui/widgets/haptic_dialog.dart';
 import 'package:nixietube/ui/widgets/player_bar.dart';
 import 'package:nixietube/ui/widgets/playlist_dialog.dart';
-import 'package:provider/provider.dart';
 
 /// Single-window shell with rail navigation and overlays.
-class AppShell extends StatefulWidget {
+class AppShell extends ConsumerStatefulWidget {
   /// Builds the shell: the rail, the tab body and the overlays that sit over
   /// both.
   const AppShell({super.key});
 
   @override
-  State<AppShell> createState() => _AppShellState();
+  ConsumerState<AppShell> createState() => _AppShellState();
 }
 
-class _AppShellState extends State<AppShell> {
+class _AppShellState extends ConsumerState<AppShell> {
   /// The shell's navigator. The system back press is forwarded to it, and
   /// each page in it is a real route, so the platform's predictive-back
   /// gesture can drive a pop itself.
   final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
-
-  /// The message bar's state, provided to the whole shell so any page can
-  /// report news and the host can spring it in.
-  final AppMessages _messages = AppMessages();
 
   /// What a back press does, in the order the user sees it: close what
   /// covers the page, then step back a page, then leave the app.
@@ -48,7 +49,7 @@ class _AppShellState extends State<AppShell> {
     // field holds it, the press only puts it away and the step the user
     // aimed at (a page, or leaving) stays for the next press.
     if (_dismissKeyboard()) return;
-    final state = context.read<AppState>();
+    final state = ref.read(appStateProvider.notifier);
     if (state.lyricsFull) {
       state.collapseLyrics();
 
@@ -74,15 +75,18 @@ class _AppShellState extends State<AppShell> {
   Widget build(BuildContext context) {
     // The first-run setup takes over the window until it is done: no
     // rail, no player bar, just the setup.
-    if (context.select<AppState, bool>((s) => s.needsOnboarding)) {
+    if (ref.watch(appShellStateProvider.select((s) => s.needsOnboarding))) {
       return const OnboardingScreen();
     }
     final compact = isCompactLayout(context);
-    final screen = context.select<AppState, Screen>((s) => s.screen);
+    // The stack is watched as one value: a tick or a library refresh does
+    // not move the rail or the page.
+    final nav = ref.watch(navigationProvider);
+    final screen = nav.screen;
     // On phones the bar keeps the section the pushed screen belongs to
     // highlighted; on desktop a pushed screen leaves the rail unselected.
     final navIndex = compact
-        ? _mobileNavIndex(screen, context.read<AppState>().parentScreen)
+        ? _mobileNavIndex(screen, nav.parentScreen)
         : _navIndex(screen);
     final body = _ScreenWithBanners(navigatorKey: _navigatorKey);
     final shell = compact
@@ -107,58 +111,49 @@ class _AppShellState extends State<AppShell> {
       ],
     );
 
-    return ChangeNotifierProvider<AppMessages>.value(
-      value: _messages,
-      child: PopScope(
-        // The shell owns the platform's back press, because the screens
-        // below live in a nested navigator the system cannot address. It
-        // closes a covering overlay, steps the navigator back a page, and
-        // leaves the app only when both are exhausted. The *gesture*
-        // never reaches here: the Android predictive-back transition on
-        // the top page drives that pop, preview included.
-        canPop: false,
-        onPopInvokedWithResult: (didPop, _) {
-          if (didPop) return;
-          _handleBack();
-        },
-        child: Focus(
-          autofocus: true,
-          onKeyEvent: (node, event) {
-            if (event is KeyDownEvent &&
-                event.logicalKey == LogicalKeyboardKey.escape) {
-              final state = context.read<AppState>();
-              if (state.lyricsFull) {
-                state.collapseLyrics();
+    return PopScope(
+      // The shell owns the platform's back press, because the screens
+      // below live in a nested navigator the system cannot address. It
+      // closes a covering overlay, steps the navigator back a page, and
+      // leaves the app only when both are exhausted. The *gesture*
+      // never reaches here: the Android predictive-back transition on
+      // the top page drives that pop, preview included.
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        _handleBack();
+      },
+      child: Focus(
+        autofocus: true,
+        onKeyEvent: (node, event) {
+          if (event is KeyDownEvent &&
+              event.logicalKey == LogicalKeyboardKey.escape) {
+            final state = ref.read(appStateProvider.notifier);
+            if (state.lyricsFull) {
+              state.collapseLyrics();
+
+              return KeyEventResult.handled;
+            }
+          }
+          if (event is KeyDownEvent &&
+              event.logicalKey == LogicalKeyboardKey.space) {
+            final focused = FocusManager.instance.primaryFocus;
+            final editing = focused != null && _isTextField(focused);
+            if (!editing) {
+              final state = ref.read(appStateProvider.notifier);
+              if (state.playerState.current != null) {
+                state.player.togglePlayPause();
 
                 return KeyEventResult.handled;
               }
             }
-            if (event is KeyDownEvent &&
-                event.logicalKey == LogicalKeyboardKey.space) {
-              final focused = FocusManager.instance.primaryFocus;
-              final editing = focused != null && _isTextField(focused);
-              if (!editing) {
-                final state = context.read<AppState>();
-                if (state.playerState.current != null) {
-                  state.player.togglePlayPause();
+          }
 
-                  return KeyEventResult.handled;
-                }
-              }
-            }
-
-            return KeyEventResult.ignored;
-          },
-          child: window,
-        ),
+          return KeyEventResult.ignored;
+        },
+        child: window,
       ),
     );
-  }
-
-  @override
-  void dispose() {
-    _messages.dispose();
-    super.dispose();
   }
 }
 
@@ -215,7 +210,10 @@ int _mobileNavIndex(Screen screen, Screen? parent) {
 }
 
 void _onNavTap(BuildContext context, int index) {
-  final state = context.read<AppState>();
+  Haptics.select();
+  final state = ProviderScope.containerOf(context, listen: false).read(
+    appStateProvider.notifier,
+  );
   switch (index) {
     case 0:
       state.go(Screen.home);
@@ -276,15 +274,16 @@ class _ScreenWithBanners extends StatelessWidget {
 
 /// The navigation stack as routes: one page per entry, so back pops the
 /// top one and the page under it is still the page the user left.
-class _NavBody extends StatelessWidget {
+class _NavBody extends ConsumerWidget {
   const _NavBody({required this.navigatorKey});
 
   final GlobalKey<NavigatorState> navigatorKey;
 
   @override
-  Widget build(BuildContext context) {
-    final pages = context.select<AppState, List<NavEntry>>((s) => s.navPages);
-    final state = context.read<AppState>();
+  Widget build(BuildContext context, WidgetRef ref) {
+    final nav = ref.watch(navigationProvider);
+    final pages = nav.pages;
+    final state = ref.read(appStateProvider.notifier);
 
     return Navigator(
       key: navigatorKey,
@@ -309,18 +308,18 @@ class _NavBody extends StatelessWidget {
 /// recording. The banner only shows for a saved cookie session
 /// (a token-only session has no cookie to expire) and is hidden
 /// on the settings page, where the account card states it inline.
-class _SessionBanner extends StatelessWidget {
+class _SessionBanner extends ConsumerWidget {
   const _SessionBanner();
 
   @override
-  Widget build(BuildContext context) {
-    final state = context.read<AppState>();
-    final screen = context.select<AppState, Screen>((s) => s.screen);
-    final expired = context.select<AppState, bool>(
-      (s) => s.hasCookieSession && !s.loginValid,
+  Widget build(BuildContext context, WidgetRef ref) {
+    final state = ref.read(appStateProvider.notifier);
+    final screen = ref.watch(navigationProvider.select((s) => s.screen));
+    final expired = ref.watch(
+      accountStateProvider.select((s) => s.hasCookieSession && !s.loginValid),
     );
-    final dismissed = context.select<AppState, bool>(
-      (s) => s.sessionBannerDismissed,
+    final dismissed = ref.watch(
+      appShellStateProvider.select((s) => s.sessionBannerDismissed),
     );
     if (screen == Screen.settings || !expired || dismissed) {
       return const SizedBox.shrink();
@@ -348,7 +347,7 @@ class _SessionBanner extends StatelessWidget {
             ),
           ),
           M3ETextButton(
-            onPressed: () => state.go(Screen.settings),
+            onPressed: Haptics.tapThen(() => state.go(Screen.settings)),
             child: Text(
               'Sign in',
               style: TextStyle(color: scheme.onErrorContainer),
@@ -361,7 +360,7 @@ class _SessionBanner extends StatelessWidget {
             iconSize: 20,
             visualDensity: VisualDensity.compact,
             tooltip: 'Dismiss',
-            onPressed: state.dismissSessionBanner,
+            onPressed: Haptics.tapThen(state.dismissSessionBanner),
           ),
         ],
       ),
@@ -373,13 +372,13 @@ class _SessionBanner extends StatelessWidget {
 /// probe (missing mpv): playback refuses to start with this
 /// explanation instead of hanging. Overlays the content like
 /// [_SessionBanner].
-class _AudioBackendBanner extends StatelessWidget {
+class _AudioBackendBanner extends ConsumerWidget {
   const _AudioBackendBanner();
 
   @override
-  Widget build(BuildContext context) {
-    final unavailable = context.select<AppState, bool>(
-      (s) => s.audioBackendUnavailable,
+  Widget build(BuildContext context, WidgetRef ref) {
+    final unavailable = ref.watch(
+      appShellStateProvider.select((s) => s.audioBackendUnavailable),
     );
     if (!unavailable) return const SizedBox.shrink();
     final scheme = Theme.of(context).colorScheme;
@@ -417,20 +416,28 @@ class _AudioBackendBanner extends StatelessWidget {
 /// in flight, when nothing is available, and once an install is under
 /// way. Tapping "Install" opens Settings scrolled to the App updates
 /// section, which already shows the version found at startup.
-class _UpdateBanner extends StatelessWidget {
+class _UpdateBanner extends ConsumerWidget {
   const _UpdateBanner();
 
   @override
-  Widget build(BuildContext context) {
-    final state = context.read<AppState>();
-    final info = context.select<AppState, UpdateInfo?>((s) => s.updateInfo);
-    final checking = context.select<AppState, bool>((s) => s.updateChecking);
-    final checked = context.select<AppState, bool>((s) => s.updateChecked);
-    final applying = context.select<AppState, bool>((s) => s.updateApplying);
-    final applied = context.select<AppState, bool>((s) => s.updateApplied);
-    final screen = context.select<AppState, Screen>((s) => s.screen);
-    final dismissed = context.select<AppState, bool>(
-      (s) => s.updateBannerDismissed,
+  Widget build(BuildContext context, WidgetRef ref) {
+    final state = ref.read(appStateProvider.notifier);
+    final info = ref.watch(updatesStateProvider.select((s) => s.info));
+    final checking = ref.watch(
+      updatesStateProvider.select((s) => s.checking),
+    );
+    final checked = ref.watch(
+      updatesStateProvider.select((s) => s.checked),
+    );
+    final applying = ref.watch(
+      updatesStateProvider.select((s) => s.applying),
+    );
+    final applied = ref.watch(
+      updatesStateProvider.select((s) => s.applied),
+    );
+    final screen = ref.watch(navigationProvider.select((s) => s.screen));
+    final dismissed = ref.watch(
+      updatesStateProvider.select((s) => s.bannerDismissed),
     );
     if (checking ||
         applying ||
@@ -463,7 +470,7 @@ class _UpdateBanner extends StatelessWidget {
             ),
           ),
           M3ETextButton(
-            onPressed: () {
+            onPressed: Haptics.tapThen(() {
               // AppImage and Android builds both install from Settings;
               // a build with no install flow goes straight to the release page.
               if (state.canInstallUpdates) {
@@ -471,7 +478,7 @@ class _UpdateBanner extends StatelessWidget {
               } else {
                 unawaited(state.openReleasesPage());
               }
-            },
+            }),
             child: Text(
               state.canInstallUpdates ? 'Install' : 'Download',
               style: TextStyle(color: scheme.onPrimaryContainer),
@@ -484,7 +491,7 @@ class _UpdateBanner extends StatelessWidget {
             iconSize: 20,
             visualDensity: VisualDensity.compact,
             tooltip: 'Dismiss',
-            onPressed: state.dismissUpdateBanner,
+            onPressed: Haptics.tapThen(state.dismissUpdateBanner),
           ),
         ],
       ),
@@ -497,12 +504,12 @@ class _UpdateBanner extends StatelessWidget {
 /// paint-only — no first build, layout, or cover decode runs inside
 /// the 250ms slide. Track switches pre-warm it in the background
 /// through the same narrow selects the visible view uses.
-class _NowPlayingOverlay extends StatefulWidget {
+class _NowPlayingOverlay extends ConsumerStatefulWidget {
   @override
-  State<_NowPlayingOverlay> createState() => _NowPlayingOverlayState();
+  ConsumerState<_NowPlayingOverlay> createState() => _NowPlayingOverlayState();
 }
 
-class _NowPlayingOverlayState extends State<_NowPlayingOverlay>
+class _NowPlayingOverlayState extends ConsumerState<_NowPlayingOverlay>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
   late final Animation<Offset> _slide;
@@ -532,13 +539,17 @@ class _NowPlayingOverlayState extends State<_NowPlayingOverlay>
 
   @override
   Widget build(BuildContext context) {
-    final open = context.select<AppState, bool>((s) => s.nowOpen);
+    final open = ref.watch(
+      nowPlayingUiStateProvider.select((s) => s.nowOpen),
+    );
     // Follow the reduced-motion setting: this selector joins the
     // one above, so a flip rebuilds the wrapper and the controller
     // adopts the collapsed duration — the next forward/reverse
     // (and the mirrored palette hold) is then instant.
-    _controller.duration = context.select<AppState, Duration>(
-      (s) => s.nowPlayingTransitionDuration,
+    _controller.duration = ref.watch(
+      nowPlayingUiStateProvider.select(
+        (s) => s.nowPlayingTransitionDuration,
+      ),
     );
     // Drive the transition on flag flips only: steady-state opens
     // rebuild nothing but this wrapper — the content tree is already
@@ -581,33 +592,35 @@ class _NowPlayingOverlayState extends State<_NowPlayingOverlay>
 }
 
 /// Shows the playlist dialog while a dialog track is set.
-class _DialogWatcher extends StatefulWidget {
+class _DialogWatcher extends ConsumerStatefulWidget {
   const _DialogWatcher();
 
   @override
-  State<_DialogWatcher> createState() => _DialogWatcherState();
+  ConsumerState<_DialogWatcher> createState() => _DialogWatcherState();
 }
 
-class _DialogWatcherState extends State<_DialogWatcher> {
+class _DialogWatcherState extends ConsumerState<_DialogWatcher> {
   String? _shownFor;
   bool _dialogOpen = false;
 
   @override
   Widget build(BuildContext context) {
-    final track = context.select<AppState, TrackRef?>((s) {
-      final dialogTrack = s.playlistDialogTrack;
+    final track = ref.watch(
+      playlistDialogStateProvider.select((s) {
+        final dialogTrack = s.track;
 
-      return dialogTrack == null ? null : TrackRef(dialogTrack.videoId);
-    });
+        return dialogTrack == null ? null : TrackRef(dialogTrack.videoId);
+      }),
+    );
     final id = track?.videoId;
     if (id != _shownFor) {
       _shownFor = id;
       if (id != null && !_dialogOpen) {
         _dialogOpen = true;
-        final appState = context.read<AppState>();
+        final appState = ref.read(appStateProvider.notifier);
         WidgetsBinding.instance.addPostFrameCallback((_) async {
           if (!mounted) return;
-          await showDialog(
+          await showHapticDialog(
             context: context,
             builder: (_) => const PlaylistPickerDialog(),
           );
@@ -627,23 +640,25 @@ class _DialogWatcherState extends State<_DialogWatcher> {
 /// Shows a SnackBar on fresh playback errors so a dead stream is
 /// noticeable (and actionable) instead of a silent spinner or a tiny
 /// inline line. Benign MPV cache noise is skipped.
-class _ErrorWatcher extends StatefulWidget {
+class _ErrorWatcher extends ConsumerStatefulWidget {
   const _ErrorWatcher();
 
   @override
-  State<_ErrorWatcher> createState() => _ErrorWatcherState();
+  ConsumerState<_ErrorWatcher> createState() => _ErrorWatcherState();
 }
 
-class _ErrorWatcherState extends State<_ErrorWatcher> {
+class _ErrorWatcherState extends ConsumerState<_ErrorWatcher> {
   String? _shownFor;
 
   @override
   Widget build(BuildContext context) {
-    final error = context.select<AppState, String?>((s) => s.playerState.error);
+    final error = ref.watch(
+      playerStateProvider.select((s) => s.error),
+    );
     // A one-shot message from a failed user action (a "load more" that
     // could not reach YouTube) rides the same SnackBar.
-    final transient = context.select<AppState, String?>(
-      (s) => s.transientMessage,
+    final transient = ref.watch(
+      appShellStateProvider.select((s) => s.transientMessage),
     );
     final shown = transient ?? error;
     if (shown != _shownFor) {
@@ -651,7 +666,7 @@ class _ErrorWatcherState extends State<_ErrorWatcher> {
       // The engine reports MPV's benign file-cache notice as an error;
       // it resolves on its own and must not page the user.
       if (shown != null && !shown.contains('Failed to create file cache')) {
-        final action = context.read<AppState>().transientAction;
+        final action = ref.read(appStateProvider.notifier).transientAction;
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted) return;
           // An alert on a phone, the suspended bar elsewhere; either way the
@@ -661,6 +676,7 @@ class _ErrorWatcherState extends State<_ErrorWatcher> {
             shown,
             actionLabel: action == null ? null : 'Retry',
             onAction: action,
+            kind: AppMessageKind.failure,
           );
         });
       }
@@ -668,7 +684,7 @@ class _ErrorWatcherState extends State<_ErrorWatcher> {
     if (transient != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
-        context.read<AppState>().clearTransientMessage();
+        ref.read(appStateProvider.notifier).clearTransientMessage();
       });
     }
 

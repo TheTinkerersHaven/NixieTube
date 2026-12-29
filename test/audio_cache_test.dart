@@ -185,6 +185,93 @@ class _HlsEdge {
   }
 }
 
+/// Payload bytes of the synthetic ID3 timestamp tags the packed-audio
+/// fixtures put at segment starts.
+const _id3TagPayloadBytes = 16;
+
+/// An ID3v2.3 tag of [_id3TagPayloadBytes] bytes after its ten-byte header.
+Uint8List _id3Tag() {
+  final bytes = Uint8List(10 + _id3TagPayloadBytes);
+  bytes[0] = 0x49; // I
+  bytes[1] = 0x44; // D
+  bytes[2] = 0x33; // 3
+  bytes[3] = 3;
+  bytes[9] = _id3TagPayloadBytes;
+  bytes.fillRange(10, bytes.length, 0x54);
+
+  return bytes;
+}
+
+/// A valid ADTS frame of [length] bytes, filled with [fill] after the
+/// seven-byte header.
+Uint8List _adtsFrame(int length, int fill) {
+  final bytes = Uint8List(length)..fillRange(7, length, fill);
+  bytes[0] = 0xFF;
+  bytes[1] = 0xF1;
+  bytes[2] = 0x50;
+  bytes[3] = (length >> 11) & 0x03;
+  bytes[4] = (length >> 3) & 0xFF;
+  bytes[5] = ((length & 0x07) << 5) | 0x1F;
+  bytes[6] = 0xFC;
+
+  return bytes;
+}
+
+/// Concatenates [parts] into one buffer.
+Uint8List _concat(List<List<int>> parts) {
+  final out = <int>[];
+  for (final part in parts) {
+    out.addAll(part);
+  }
+
+  return Uint8List.fromList(out);
+}
+
+/// An HLS edge serving packed audio: a media playlist whose segments are
+/// exactly the byte lists given.
+class _AdtsHlsEdge {
+  _AdtsHlsEdge(this.segments);
+
+  final List<Uint8List> segments;
+
+  late final HttpServer server;
+
+  String get manifestUrl => 'http://127.0.0.1:${server.port}/master.m3u8';
+
+  Future<void> start() async {
+    server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    server.listen(_handle);
+  }
+
+  Future<void> _handle(HttpRequest request) async {
+    final response = request.response;
+    final path = request.uri.path;
+    final match = RegExp(r'^/seg(\d+)\.aac$').firstMatch(path);
+    if (path == '/master.m3u8') {
+      response.headers.contentType = ContentType(
+        'application',
+        'vnd.apple.mpegurl',
+      );
+      final playlist = StringBuffer('#EXTM3U\n#EXT-X-TARGETDURATION:10\n');
+      for (var i = 0; i < segments.length; i++) {
+        playlist.write('#EXTINF:5,\nseg$i.aac\n');
+      }
+      playlist.write('#EXT-X-ENDLIST\n');
+      response.write(playlist);
+    } else if (match != null) {
+      final index = int.tryParse(match.group(1) ?? '');
+      if (index == null || index >= segments.length) {
+        response.statusCode = HttpStatus.notFound;
+      } else {
+        response.add(segments[index]);
+      }
+    } else {
+      response.statusCode = HttpStatus.notFound;
+    }
+    await response.close();
+  }
+}
+
 /// A media edge that serves [body] the way the signed URLs do: `clen` in
 /// the query, and ranges honored one request at a time.
 class _Edge {
@@ -386,6 +473,35 @@ void main() {
         reason: 'init plus three segments report their completed parts',
       );
       expect(cache.fractionOf('track1'), isNull);
+    });
+
+    test('an HLS packed-audio download drops segment timestamp tags', () async {
+      final dir = await Directory.systemTemp.createTemp('nt-cache-hls-adts');
+      addTearDown(() => dir.delete(recursive: true));
+      final frameA = _adtsFrame(120, 1);
+      final frameB = _adtsFrame(130, 2);
+      final frameC = _adtsFrame(110, 3);
+      final edge = _AdtsHlsEdge([
+        _concat([_id3Tag(), frameA, frameB]),
+        _concat([_id3Tag(), frameC]),
+      ]);
+      await edge.start();
+      addTearDown(() => edge.server.close(force: true));
+      final cache = AudioCache(
+        dirPath: dir.path,
+        resolveUrl: (_) async => null,
+        resolveHlsUrl: (_) async => edge.manifestUrl,
+      );
+
+      await cache.download('aac1');
+
+      final file = cache.completeFile('aac1');
+      if (file == null) fail('aac1 never reached disk');
+      expect(
+        await file.readAsBytes(),
+        _concat([frameA, frameB, frameC]),
+        reason: 'tags at segment starts never enter the stored stream',
+      );
     });
 
     test('no manifest falls back to the progressive download', () async {
@@ -769,6 +885,74 @@ void main() {
         (all, chunk) => all..addAll(chunk),
       );
       expect(received, body.sublist(100, _rangeEndExclusive));
+    });
+
+    test(
+      'a legacy HLS stream is stripped before the proxy serves it',
+      () async {
+        final dir = await Directory.systemTemp.createTemp('nt-cache-legacy');
+        addTearDown(() => dir.delete(recursive: true));
+        final frameA = _adtsFrame(120, 1);
+        final frameB = _adtsFrame(130, 2);
+        final expected = _concat([frameA, frameB]);
+        final file = File('${dir.path}/legacy1.audio')
+          ..writeAsBytesSync(_concat([_id3Tag(), frameA, _id3Tag(), frameB]));
+        final cache = AudioCache(
+          dirPath: dir.path,
+          resolveUrl: (_) async => null,
+        );
+        StreamProxy.instance.cache = cache;
+        final client = HttpClient();
+        addTearDown(() => client.close(force: true));
+        final url = await StreamProxy.instance.cachedUrl('legacy1');
+
+        final response = await (await client.getUrl(Uri.parse(url))).close();
+        final body = await response.fold<List<int>>(
+          <int>[],
+          (all, chunk) => all..addAll(chunk),
+        );
+        expect(body, expected);
+        expect(await file.readAsBytes(), expected);
+
+        final request = await client.getUrl(Uri.parse(url));
+        request.headers.set(HttpHeaders.rangeHeader, 'bytes=0-9');
+        final ranged = await request.close();
+        expect(
+          ranged.headers.value(HttpHeaders.contentRangeHeader),
+          'bytes 0-9/${expected.length}',
+        );
+        final slice = await ranged.fold<List<int>>(
+          <int>[],
+          (all, chunk) => all..addAll(chunk),
+        );
+        expect(slice, expected.sublist(0, 10));
+      },
+    );
+
+    test('a tagged file that is not ADTS is left alone', () async {
+      final dir = await Directory.systemTemp.createTemp('nt-cache-not-adts');
+      addTearDown(() => dir.delete(recursive: true));
+      final body = _concat([
+        _id3Tag(),
+        List<int>.filled(32, 0x42),
+      ]);
+      final file = File('${dir.path}/other1.audio')..writeAsBytesSync(body);
+      final cache = AudioCache(
+        dirPath: dir.path,
+        resolveUrl: (_) async => null,
+      );
+      StreamProxy.instance.cache = cache;
+      final client = HttpClient();
+      addTearDown(() => client.close(force: true));
+      final url = await StreamProxy.instance.cachedUrl('other1');
+
+      final response = await (await client.getUrl(Uri.parse(url))).close();
+      final served = await response.fold<List<int>>(
+        <int>[],
+        (all, chunk) => all..addAll(chunk),
+      );
+      expect(served, body);
+      expect(await file.readAsBytes(), body);
     });
 
     test('HEAD reports the cached file length, not the source URL', () async {

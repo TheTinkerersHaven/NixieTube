@@ -4,6 +4,7 @@
 
 import 'dart:io';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/artwork/artwork_store.dart';
@@ -15,7 +16,8 @@ import 'package:nixietube/sys/mpris.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/screens/settings_screen.dart';
-import 'package:provider/provider.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
+import 'package:nixietube/ui/state/service_providers.dart';
 
 import 'fakes.dart';
 
@@ -54,13 +56,13 @@ void main() {
     final lastfm = LastFmService(config: config);
     addTearDown(lastfm.dispose);
     await tester.pumpWidget(
-      MultiProvider(
-        providers: [
-          ChangeNotifierProvider.value(value: state),
-          ChangeNotifierProvider.value(value: mpris),
+      ProviderScope(
+        overrides: [
+          appStateProvider.overrideWith(() => state),
+          mprisServiceProvider.overrideWithValue(mpris),
           // The row reads it by its interface, as the app provides it.
-          ChangeNotifierProvider<DiscordPresenceBase>.value(value: discord),
-          ChangeNotifierProvider.value(value: lastfm),
+          discordServiceProvider.overrideWithValue(discord),
+          lastfmServiceProvider.overrideWithValue(lastfm),
         ],
         child: const MaterialApp(home: Scaffold(body: SettingsScreen())),
       ),

@@ -66,6 +66,22 @@ class WikipediaSummary {
   /// Tuesday…".
   static final _timeSpanExtract = RegExp(r'\bwas a (common|leap) year\b');
 
+  /// Descriptions a page about a name carries: "Name list", "German
+  /// masculine given name", "surname".
+  static final _nameDescription = RegExp(
+    r'\b(given name|first name|middle name|family name|surname|last name|'
+    r'name list|personal name)\b',
+    caseSensitive: false,
+  );
+
+  /// Leads that introduce a name rather than a person: "Conrad is a German
+  /// masculine given name and a surname."
+  static final _nameExtract = RegExp(
+    r'\bis a .{0,40}\b(given name|first name|family name|surname|'
+    r'last name)\b',
+    caseSensitive: false,
+  );
+
   /// True when the article describes a stretch of time rather than a
   /// subject: a calendar year, a decade, a century.
   ///
@@ -74,6 +90,14 @@ class WikipediaSummary {
   bool get isAboutATimeSpan =>
       _timeSpanDescription.hasMatch(description.toLowerCase()) ||
       _timeSpanExtract.hasMatch(extract);
+
+  /// True when the article describes a name rather than a subject: a
+  /// given-name list or a surname page.
+  ///
+  /// An artist named after a common first name ("Conrad") would otherwise
+  /// be handed the name's etymology as their biography.
+  bool get isAboutAName =>
+      _nameDescription.hasMatch(description) || _nameExtract.hasMatch(extract);
 }
 
 /// Wikipedia client: article summaries and the searches that find them.
@@ -94,6 +118,11 @@ class WikipediaService {
   static const _searchLimit = 5;
   static const _cacheCap = 100;
 
+  /// A page that lists many subjects instead of being about one. The summary
+  /// endpoint follows redirects silently, so a title can land on a list of
+  /// artists/records and hand back that list's lead as if it were a biography.
+  static final _listTitle = RegExp(r'^lists? of\b', caseSensitive: false);
+
   /// The status a page that exists answers with.
   static const _okStatus = 200;
 
@@ -107,6 +136,17 @@ class WikipediaService {
       '$wikipediaSummaryUrl${Uri.encodeComponent(clean.replaceAll(' ', '_'))}',
     );
     final summary = _parseSummary(body);
+    if (summary != null &&
+        !_sameTitle(clean, summary.title) &&
+        _isListTitle(summary.title)) {
+      // The endpoint followed a redirect to a list of subjects ("Bad
+      // Computer" redirects to the list of Monstercat artists). That lead
+      // is not an article about the requested title, so answer nothing and
+      // let the caller search or fall back to the database.
+      _remember(clean, null);
+
+      return null;
+    }
     _remember(clean, summary);
 
     return summary;
@@ -271,6 +311,14 @@ class WikipediaService {
 
     return Uri.decodeComponent(slug).replaceAll('_', ' ');
   }
+
+  /// True when [title] names a list page rather than a subject.
+  static bool _isListTitle(String title) => _listTitle.hasMatch(title.trim());
+
+  /// True when [requested] and [actual] are the same article, ignoring case
+  /// and punctuation the way the rest of the lookup does.
+  static bool _sameTitle(String requested, String actual) =>
+      normalizeTitle(requested) == normalizeTitle(actual);
 
   /// Reads one summary answer, or null when it holds no text.
   static WikipediaSummary? _parseSummary(Map<String, dynamic>? body) {

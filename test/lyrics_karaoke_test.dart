@@ -7,7 +7,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/ui/widgets/lyrics_list.dart';
-import 'package:provider/provider.dart';
 
 import 'fakes.dart';
 
@@ -124,9 +123,9 @@ void main() {
     final ctrl = ScrollController();
     addTearDown(ctrl.dispose);
     await tester.pumpWidget(
-      ChangeNotifierProvider.value(
-        value: state,
-        child: MaterialApp(
+      playerScope(
+        state,
+        MaterialApp(
           home: Scaffold(
             body: LyricsList(
               ctrl: ctrl,
@@ -197,9 +196,9 @@ void main() {
     final ctrl = ScrollController();
     addTearDown(ctrl.dispose);
     await tester.pumpWidget(
-      ChangeNotifierProvider.value(
-        value: state,
-        child: MaterialApp(
+      playerScope(
+        state,
+        MaterialApp(
           home: Scaffold(
             body: LyricsList(
               ctrl: ctrl,
@@ -247,9 +246,9 @@ void main() {
     final ctrl = ScrollController();
     addTearDown(ctrl.dispose);
     await tester.pumpWidget(
-      ChangeNotifierProvider.value(
-        value: state,
-        child: MaterialApp(
+      playerScope(
+        state,
+        MaterialApp(
           home: Scaffold(
             body: LyricsList(
               ctrl: ctrl,
@@ -315,9 +314,9 @@ void main() {
     addTearDown(ctrl.dispose);
     Future<Size> sizeAt(int positionMs) async {
       await tester.pumpWidget(
-        ChangeNotifierProvider.value(
-          value: state,
-          child: MaterialApp(
+        playerScope(
+          state,
+          MaterialApp(
             home: Scaffold(
               body: LyricsList(
                 ctrl: ctrl,
@@ -353,9 +352,9 @@ void main() {
     final ctrl = ScrollController();
     addTearDown(ctrl.dispose);
     await tester.pumpWidget(
-      ChangeNotifierProvider.value(
-        value: state,
-        child: MaterialApp(
+      playerScope(
+        state,
+        MaterialApp(
           home: Scaffold(
             body: LyricsList(
               ctrl: ctrl,
@@ -390,15 +389,19 @@ void main() {
     final ctrl = ScrollController();
     addTearDown(ctrl.dispose);
     await tester.pumpWidget(
-      ChangeNotifierProvider.value(
-        value: state,
-        child: MaterialApp(
+      playerScope(
+        state,
+        MaterialApp(
           home: Scaffold(
             body: LyricsList(
               ctrl: ctrl,
               lyrics: const [
                 LyricLine(timeMs: 0, text: 'verse a', singerName: 'Eminem'),
-                LyricLine(timeMs: 1000, text: 'verse b', singerName: 'Eminem'),
+                LyricLine(
+                  timeMs: 1000,
+                  text: 'verse b',
+                  singerName: 'Eminem',
+                ),
                 LyricLine(
                   timeMs: 2000,
                   text: 'hook a',
@@ -451,9 +454,9 @@ void main() {
         .first
         .textAlign;
 
-    Widget host(int positionMs) => ChangeNotifierProvider.value(
-      value: state,
-      child: MaterialApp(
+    Widget host(int positionMs) => playerScope(
+      state,
+      MaterialApp(
         home: Scaffold(
           body: LyricsList(
             ctrl: ctrl,
@@ -512,9 +515,9 @@ void main() {
       LyricLine(timeMs: 5000, text: 'lead four', singerName: 'Robin'),
     ];
     await tester.pumpWidget(
-      ChangeNotifierProvider.value(
-        value: state,
-        child: MaterialApp(
+      playerScope(
+        state,
+        MaterialApp(
           home: Scaffold(
             body: LyricsList(
               ctrl: ctrl,
@@ -576,9 +579,9 @@ void main() {
     final ctrl = ScrollController();
     addTearDown(ctrl.dispose);
     await tester.pumpWidget(
-      ChangeNotifierProvider.value(
-        value: state,
-        child: MaterialApp(
+      playerScope(
+        state,
+        MaterialApp(
           home: Scaffold(
             body: LyricsList(
               ctrl: ctrl,
@@ -620,9 +623,9 @@ void main() {
     final ctrl = ScrollController();
     addTearDown(ctrl.dispose);
     await tester.pumpWidget(
-      ChangeNotifierProvider.value(
-        value: state,
-        child: MaterialApp(
+      playerScope(
+        state,
+        MaterialApp(
           home: Scaffold(
             body: LyricsList(
               ctrl: ctrl,
@@ -633,7 +636,11 @@ void main() {
                   text: 'hook a',
                   singerName: 'Juice WRLD',
                 ),
-                LyricLine(timeMs: 2000, text: 'verse b', singerName: 'Eminem'),
+                LyricLine(
+                  timeMs: 2000,
+                  text: 'verse b',
+                  singerName: 'Eminem',
+                ),
               ],
               positionMs: 0,
               state: state,
@@ -671,9 +678,9 @@ void main() {
 
     // The second voice takes over: its hue is now the full-strength one.
     await tester.pumpWidget(
-      ChangeNotifierProvider.value(
-        value: state,
-        child: MaterialApp(
+      playerScope(
+        state,
+        MaterialApp(
           home: Scaffold(
             body: LyricsList(
               ctrl: ctrl,
@@ -684,7 +691,11 @@ void main() {
                   text: 'hook a',
                   singerName: 'Juice WRLD',
                 ),
-                LyricLine(timeMs: 2000, text: 'verse b', singerName: 'Eminem'),
+                LyricLine(
+                  timeMs: 2000,
+                  text: 'verse b',
+                  singerName: 'Eminem',
+                ),
               ],
               positionMs: 1000,
               state: state,
@@ -711,9 +722,9 @@ void main() {
     final ctrl = ScrollController();
     addTearDown(ctrl.dispose);
     await tester.pumpWidget(
-      ChangeNotifierProvider.value(
-        value: state,
-        child: MaterialApp(
+      playerScope(
+        state,
+        MaterialApp(
           home: Scaffold(
             body: LyricsList(
               ctrl: ctrl,
@@ -761,9 +772,9 @@ void main() {
     final ctrl = ScrollController();
     addTearDown(ctrl.dispose);
     await tester.pumpWidget(
-      ChangeNotifierProvider.value(
-        value: state,
-        child: MaterialApp(
+      playerScope(
+        state,
+        MaterialApp(
           home: Scaffold(
             body: LyricsList(
               ctrl: ctrl,
@@ -797,9 +808,9 @@ void main() {
     final ctrl = ScrollController();
     addTearDown(ctrl.dispose);
     await tester.pumpWidget(
-      ChangeNotifierProvider.value(
-        value: state,
-        child: MaterialApp(
+      playerScope(
+        state,
+        MaterialApp(
           home: Scaffold(
             body: LyricsList(
               ctrl: ctrl,
@@ -835,9 +846,9 @@ void main() {
     final ctrl = ScrollController();
     addTearDown(ctrl.dispose);
     await tester.pumpWidget(
-      ChangeNotifierProvider.value(
-        value: state,
-        child: MaterialApp(
+      playerScope(
+        state,
+        MaterialApp(
           home: Scaffold(
             body: LyricsList(
               ctrl: ctrl,

@@ -30,7 +30,7 @@
     <uses-permission android:name="android.permission.BLUETOOTH" tools:node="remove"/>
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" tools:node="remove"/>
     <application
-        android:label="NixieTube"
+        android:label="${appLabel}"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher_hue0"
         android:enableOnBackInvokedCallback="true"
@@ -63,6 +63,68 @@
               android:name="io.flutter.embedding.android.NormalTheme"
               android:resource="@style/NormalTheme"
               />
+            <!-- Links to YouTube / YouTube Music videos and playlists open
+                 the app instead of the browser. Verification (autoVerify)
+                 would need an assetlinks file on Google's domains, which
+                 the app does not host, so the system offers the app and
+                 the user can choose it (the YouTube app may still claim
+                 some links first). Paths are limited to watch/playlist and
+                 youtu.be so other YouTube URLs stay with the browser. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="https"
+                    android:host="music.youtube.com"
+                    android:pathPattern="/watch"
+                    />
+                <data
+                    android:scheme="https"
+                    android:host="music.youtube.com"
+                    android:pathPattern="/playlist"
+                    />
+                <data
+                    android:scheme="https"
+                    android:host="youtube.com"
+                    android:pathPattern="/watch"
+                    />
+                <data
+                    android:scheme="https"
+                    android:host="youtube.com"
+                    android:pathPattern="/playlist"
+                    />
+                <data
+                    android:scheme="https"
+                    android:host="m.youtube.com"
+                    android:pathPattern="/watch"
+                    />
+                <data
+                    android:scheme="https"
+                    android:host="m.youtube.com"
+                    android:pathPattern="/playlist"
+                    />
+                <data
+                    android:scheme="https"
+                    android:host="www.youtube.com"
+                    android:pathPattern="/watch"
+                    />
+                <data
+                    android:scheme="https"
+                    android:host="www.youtube.com"
+                    android:pathPattern="/playlist"
+                    />
+                <data
+                    android:scheme="https"
+                    android:host="youtu.be"
+                    android:pathPattern="/.*"
+                    />
+                <data
+                    android:scheme="https"
+                    android:host="www.youtu.be"
+                    android:pathPattern="/.*"
+                    />
+            </intent-filter>
         </activity>
         <!-- Media session: the notification, the lock-screen card,
              Bluetooth and wired headset buttons, Android Auto and Wear
@@ -129,7 +191,7 @@
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher"
-            android:label="NixieTube">
+            android:label="${appLabel}">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
@@ -142,7 +204,7 @@
             android:enabled="true"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_hue0"
-            android:label="NixieTube">
+            android:label="${appLabel}">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
@@ -155,7 +217,7 @@
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_hue1"
-            android:label="NixieTube">
+            android:label="${appLabel}">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
@@ -168,7 +230,7 @@
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_hue2"
-            android:label="NixieTube">
+            android:label="${appLabel}">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
@@ -181,7 +243,7 @@
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_hue3"
-            android:label="NixieTube">
+            android:label="${appLabel}">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
@@ -194,7 +256,7 @@
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_hue4"
-            android:label="NixieTube">
+            android:label="${appLabel}">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
@@ -207,7 +269,7 @@
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_hue5"
-            android:label="NixieTube">
+            android:label="${appLabel}">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
@@ -220,7 +282,7 @@
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_hue6"
-            android:label="NixieTube">
+            android:label="${appLabel}">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
@@ -233,7 +295,7 @@
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_hue7"
-            android:label="NixieTube">
+            android:label="${appLabel}">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>

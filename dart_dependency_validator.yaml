@@ -11,3 +11,6 @@ ignore:
   - media_kit_libs_linux
   # Kept for the integration_test/ suite, which has no test in it yet.
   - integration_test
+  # Bundles the native SQLite library for Drift on mobile/desktop; it is a
+  # plugin dependency, not imported directly.
+  - sqlite3_flutter_libs

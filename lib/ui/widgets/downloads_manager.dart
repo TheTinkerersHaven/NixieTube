@@ -10,6 +10,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/core/player/downloads.dart';
+import 'package:nixietube/sys/haptics.dart';
 import 'package:nixietube/ui/widgets/artwork_image.dart';
 
 /// Side of the square cover each row shows, and the radius it is rounded to.
@@ -119,8 +120,10 @@ class _DownloadRow extends StatelessWidget {
             tooltip: 'Download again',
             onPressed: progress != null
                 ? null
-                : () => unawaited(
-                    downloads.redownload(item.videoId, info: info),
+                : Haptics.tapThen(
+                    () => unawaited(
+                      downloads.redownload(item.videoId, info: info),
+                    ),
                   ),
           ),
           IconButton(
@@ -128,7 +131,7 @@ class _DownloadRow extends StatelessWidget {
             tooltip: 'Delete download',
             onPressed: progress != null
                 ? null
-                : () => downloads.remove(item.videoId),
+                : Haptics.tapThen(() => downloads.remove(item.videoId)),
           ),
         ],
       ),

@@ -9,7 +9,6 @@ import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/core/player/player_state.dart';
 import 'package:nixietube/ui/screens/now_playing_desktop.dart';
 import 'package:nixietube/ui/theme.dart';
-import 'package:provider/provider.dart';
 
 import 'fakes.dart';
 
@@ -37,11 +36,11 @@ void main() {
     final state = await bootAppState(tube: FakeTube());
 
     await tester.pumpWidget(
-      MaterialApp(
-        theme: buildTheme(),
-        home: MultiProvider(
-          providers: [ChangeNotifierProvider.value(value: state)],
-          child: const Scaffold(
+      playerScope(
+        state,
+        MaterialApp(
+          theme: buildTheme(),
+          home: const Scaffold(
             body: NowPlayingDesktop(
               track: _track,
               signedIn: false,

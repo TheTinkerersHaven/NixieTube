@@ -4,7 +4,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/core/player/player_state.dart';
-import 'package:nixietube/ui/app_state.dart'
+import 'package:nixietube/ui/state/player_state_compare.dart'
     show isProgressOnlyUpdate, queueSignature;
 
 const _t1 = Track(videoId: 'v1', title: 'One');

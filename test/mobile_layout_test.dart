@@ -2,6 +2,7 @@
 
 import 'dart:io';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
@@ -19,16 +20,22 @@ import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_shell_desktop.dart';
 import 'package:nixietube/ui/app_shell_mobile.dart';
 import 'package:nixietube/ui/app_state.dart';
-import 'package:nixietube/ui/screens/detail_screen.dart';
+import 'package:nixietube/ui/screens/artist_playlist_detail_screen.dart';
 import 'package:nixietube/ui/screens/now_playing_desktop.dart';
 import 'package:nixietube/ui/screens/now_playing_mobile.dart';
 import 'package:nixietube/ui/screens/now_playing_screen.dart';
+import 'package:nixietube/ui/state/album_detail_providers.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
+import 'package:nixietube/ui/state/artist_playlist_providers.dart';
+import 'package:nixietube/ui/state/player_providers.dart'
+    show playerControllerProvider;
+import 'package:nixietube/ui/state/service_providers.dart'
+    show artistLogoServiceProvider;
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/album_panel.dart';
 import 'package:nixietube/ui/widgets/album_panel_desktop.dart';
 import 'package:nixietube/ui/widgets/album_panel_mobile.dart';
 import 'package:nixietube/ui/widgets/player_bar_mobile.dart';
-import 'package:provider/provider.dart';
 
 import 'fakes.dart';
 
@@ -77,11 +84,13 @@ void main() {
       addTearDown(lastfm.dispose);
 
       await tester.pumpWidget(
-        NixieTubeApp(
-          state: state,
-          mpris: mpris,
-          discord: discord,
-          lastfm: lastfm,
+        playerScope(
+          state,
+          NixieTubeApp(
+            mpris: mpris,
+            discord: discord,
+            lastfm: lastfm,
+          ),
         ),
       );
       await tester.pump();
@@ -136,11 +145,11 @@ void main() {
     addTearDown(state.dispose);
 
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: ChangeNotifierProvider.value(
-            value: state,
-            child: const AlbumPlaylistView(
+      playerScope(
+        state,
+        const MaterialApp(
+          home: Scaffold(
+            body: AlbumPlaylistView(
               title: 'Test Album',
               subtitle: '2026',
               description: 'A test album description.',
@@ -206,11 +215,11 @@ void main() {
       );
       addTearDown(state.dispose);
 
-      Widget panel() => MaterialApp(
-        home: Scaffold(
-          body: ChangeNotifierProvider.value(
-            value: state,
-            child: const AlbumPlaylistView(
+      Widget panel() => playerScope(
+        state,
+        const MaterialApp(
+          home: Scaffold(
+            body: AlbumPlaylistView(
               title: 'My Playlist',
               subtitle: '',
               description: '',
@@ -297,11 +306,11 @@ void main() {
     ]);
 
     await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: ChangeNotifierProvider.value(
-            value: state,
-            child: const NowPlayingScreen(),
+      playerScope(
+        state,
+        const MaterialApp(
+          home: Scaffold(
+            body: NowPlayingScreen(),
           ),
         ),
       ),
@@ -360,12 +369,13 @@ void main() {
     ]);
     state.openNow();
 
-    // The provider wraps the app, as it does in main: a sheet is a route
-    // of the root navigator, outside the home subtree that hosts it.
+    // The player scope wraps the app, as it does in main: a sheet is a
+    // route of the root navigator, outside the home subtree that hosts it,
+    // and the mobile page's seek bar reads the player providers.
     await tester.pumpWidget(
-      ChangeNotifierProvider.value(
-        value: state,
-        child: const MaterialApp(home: Scaffold(body: NowPlayingScreen())),
+      playerScope(
+        state,
+        const MaterialApp(home: Scaffold(body: NowPlayingScreen())),
       ),
     );
     await tester.pump();
@@ -429,11 +439,13 @@ void main() {
       addTearDown(lastfm.dispose);
 
       await tester.pumpWidget(
-        NixieTubeApp(
-          state: state,
-          mpris: mpris,
-          discord: discord,
-          lastfm: lastfm,
+        playerScope(
+          state,
+          NixieTubeApp(
+            mpris: mpris,
+            discord: discord,
+            lastfm: lastfm,
+          ),
         ),
       );
       await tester.pump();
@@ -541,11 +553,13 @@ void main() {
     addTearDown(lastfm.dispose);
 
     await tester.pumpWidget(
-      NixieTubeApp(
-        state: state,
-        mpris: mpris,
-        discord: discord,
-        lastfm: lastfm,
+      playerScope(
+        state,
+        NixieTubeApp(
+          mpris: mpris,
+          discord: discord,
+          lastfm: lastfm,
+        ),
       ),
     );
     await tester.pump();
@@ -588,35 +602,62 @@ void main() {
       openUrl: (_) async {},
     );
     addTearDown(state.dispose);
-    state.detail = DetailUiState(
-      loading: false,
-      artist: const ArtistDetail(
-        name: 'Test Artist',
-        description: '',
-        thumbnails: [],
-        topSongs: [],
-        albums: [],
-      ),
+    const item = BrowseItem(
+      title: 'Test Artist',
+      subtitle: 'Artist',
+      browseId: 'UCtest',
+      thumbnails: [],
+    );
+    const artist = ArtistDetail(
+      name: 'Test Artist',
+      description: '',
+      thumbnails: [],
+      topSongs: [],
+      albums: [],
+    );
+    final artistRepository = ArtistDetailRepository(
+      tube: tube,
+      loader: (_, _) async => artist,
+    );
+    final playlistRepository = PlaylistDetailRepository(
+      tube: tube,
+      library: state.api,
+      likedDetail: state.likedPlaylistDetail,
+      playlistRow: state.playlistRow,
     );
 
     await tester.pumpWidget(
-      MaterialApp(
-        theme: buildTheme(),
-        home: MediaQuery(
-          data: const MediaQueryData(
-            size: Size(400, 800),
-            padding: EdgeInsets.only(top: 24),
-            viewPadding: EdgeInsets.only(top: 24),
+      ProviderScope(
+        overrides: [
+          appStateProvider.overrideWith(() => state),
+          playerControllerProvider.overrideWithValue(state.player),
+          artistDetailRepositoryProvider.overrideWithValue(
+            artistRepository,
           ),
-          child: Scaffold(
-            body: ChangeNotifierProvider.value(
-              value: state,
-              child: const DetailScreen(),
+          playlistDetailRepositoryProvider.overrideWithValue(
+            playlistRepository,
+          ),
+          artistLogoServiceProvider.overrideWithValue(
+            SilentArtistLogoService(),
+          ),
+          ratingsServiceProvider.overrideWithValue(state.rating),
+        ],
+        child: MaterialApp(
+          theme: buildTheme(),
+          home: const MediaQuery(
+            data: MediaQueryData(
+              size: Size(400, 800),
+              padding: EdgeInsets.only(top: 24),
+              viewPadding: EdgeInsets.only(top: 24),
+            ),
+            child: Scaffold(
+              body: ArtistPlaylistDetailScreen(item: item),
             ),
           ),
         ),
       ),
     );
+    await tester.pump();
     await tester.pump();
 
     // The artist hero spans the status bar, so its back button has to be

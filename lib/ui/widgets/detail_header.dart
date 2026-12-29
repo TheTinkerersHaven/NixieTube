@@ -4,6 +4,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'package:nixietube/sys/haptics.dart';
 import 'package:nixietube/ui/theme.dart';
 
 /// The top sliver: a back button when [onBack] is given, the page title,
@@ -64,7 +65,7 @@ class DetailHeader extends StatelessWidget {
           IconButton(
             icon: const Icon(Icons.arrow_back_rounded),
             tooltip: 'Back',
-            onPressed: onBack,
+            onPressed: Haptics.tapThen(onBack),
           ),
         Expanded(child: titleWidget),
         ?trailing,

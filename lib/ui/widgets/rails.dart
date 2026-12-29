@@ -4,6 +4,7 @@
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/sys/haptics.dart';
 import 'package:nixietube/ui/a11y.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/cards.dart';
@@ -106,12 +107,12 @@ class RailHeader extends StatelessWidget {
               IconButton(
                 icon: const Icon(Icons.chevron_left_rounded),
                 tooltip: 'Scroll left',
-                onPressed: () => _scroll(context, -1),
+                onPressed: Haptics.tapThen(() => _scroll(context, -1)),
               ),
               IconButton(
                 icon: const Icon(Icons.chevron_right_rounded),
                 tooltip: 'Scroll right',
-                onPressed: () => _scroll(context, 1),
+                onPressed: Haptics.tapThen(() => _scroll(context, 1)),
               ),
             ],
             if (trailing case final build?) build(height),
@@ -159,7 +160,10 @@ class SectionHeader extends StatelessWidget {
           ),
         ),
         if (onSeeAll != null)
-          M3ETextButton(onPressed: onSeeAll, child: const Text('See all')),
+          M3ETextButton(
+            onPressed: Haptics.tapThen(onSeeAll),
+            child: const Text('See all'),
+          ),
         if (trailing != null) ...[
           if (onSeeAll != null) const SizedBox(width: spaceSm),
           trailing,
@@ -564,7 +568,7 @@ class ErrorBox extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           M3EFilledButton.icon(
-            onPressed: onRetry,
+            onPressed: Haptics.tapThen(onRetry),
             icon: const Icon(Icons.refresh_rounded),
             label: const Text('Retry'),
           ),

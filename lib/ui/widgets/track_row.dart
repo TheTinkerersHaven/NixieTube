@@ -6,19 +6,23 @@
 import 'dart:async' show unawaited;
 
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/sys/haptics.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/format.dart';
+import 'package:nixietube/ui/state/album_detail_providers.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/app_message.dart';
 import 'package:nixietube/ui/widgets/artwork_image.dart';
 import 'package:nixietube/ui/widgets/downloaded_mark.dart';
+import 'package:nixietube/ui/widgets/more_menu_button.dart';
 import 'package:nixietube/ui/widgets/share_action.dart';
-import 'package:nixietube/ui/widgets/song_info.dart';
+import 'package:nixietube/ui/widgets/song_card.dart';
 import 'package:nixietube/ui/widgets/track_menu_scope.dart';
-import 'package:provider/provider.dart';
 
 /// Actions in a track row's overflow menu.
 enum TrackRowAction {
@@ -46,7 +50,7 @@ enum TrackRowAction {
 /// One track row. Rating buttons appear when [rateable] and signed in;
 /// [showPlaylists] adds the dialog entry to the overflow menu, and
 /// [removable] (with [onRemove]) adds the remove entry there.
-class TrackRow extends StatefulWidget {
+class TrackRow extends ConsumerStatefulWidget {
   /// Creates a row for [track] that calls [onPlay] when the user picks it.
   const TrackRow({
     super.key,
@@ -134,10 +138,11 @@ class TrackRow extends StatefulWidget {
   /// revealed alongside the ⋮ button.
   final ValueChanged<bool>? onMenuOpenChanged;
   @override
-  State<TrackRow> createState() => _TrackRowState();
+  ConsumerState<TrackRow> createState() => _TrackRowState();
 }
 
-class _TrackRowState extends State<TrackRow> with TrackMenuHost<TrackRow> {
+class _TrackRowState extends ConsumerState<TrackRow>
+    with TrackMenuHost<TrackRow> {
   final GlobalKey _anchorKey = GlobalKey();
   final GlobalKey _moreKey = GlobalKey();
 
@@ -193,9 +198,13 @@ class _TrackRowState extends State<TrackRow> with TrackMenuHost<TrackRow> {
     final onPlay = widget.onPlay;
     final rateable = widget.rateable;
     final contextMenu = widget.contextMenu;
-    final signedIn = context.select<AppState, bool>((s) => s.account != null);
-    final liked = context.select<AppState, bool>(
-      (s) => s.isLiked(track.videoId),
+    final signedIn = ref.watch(
+      accountStateProvider.select((s) => s.account != null),
+    );
+    final liked = ref.watch(
+      ratingsSnapshotProvider.select(
+        (s) => s.ratings[track.videoId] == RatingStatus.like,
+      ),
     );
     // A host that wraps the row and a sibling control shares one hover
     // state with it, so both reveal together.
@@ -228,7 +237,7 @@ class _TrackRowState extends State<TrackRow> with TrackMenuHost<TrackRow> {
           ? (widget.flush ? EdgeInsets.zero : const EdgeInsets.only(left: 12))
           : const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
       visualDensity: compact ? VisualDensity.compact : null,
-      onTap: onPlay,
+      onTap: Haptics.tapThen(onPlay),
       leading: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -349,12 +358,20 @@ class _TrackRowState extends State<TrackRow> with TrackMenuHost<TrackRow> {
               ),
               tooltip: liked ? 'Remove like' : 'Like',
               color: liked ? scheme.primary : scheme.onSurface,
-              onPressed: () => context.read<AppState>().rateTrackFeedback(
-                context,
-                track.videoId,
-                liked ? RatingStatus.indifferent : RatingStatus.like,
-                track: track,
-              ),
+              onPressed: () {
+                final next = !liked;
+                Haptics.toggle(next);
+                unawaited(
+                  ref
+                      .read(appStateProvider.notifier)
+                      .rateTrackFeedback(
+                        context,
+                        track.videoId,
+                        next ? RatingStatus.like : RatingStatus.indifferent,
+                        track: track,
+                      ),
+                );
+              },
             ),
             IconButton(
               icon: Icon(
@@ -368,14 +385,20 @@ class _TrackRowState extends State<TrackRow> with TrackMenuHost<TrackRow> {
               color: track.rating == RatingStatus.dislike
                   ? scheme.primary
                   : scheme.onSurface,
-              onPressed: () => context.read<AppState>().rateTrackFeedback(
-                context,
-                track.videoId,
-                track.rating == RatingStatus.dislike
-                    ? RatingStatus.indifferent
-                    : RatingStatus.dislike,
-                track: track,
-              ),
+              onPressed: () {
+                final next = track.rating != RatingStatus.dislike;
+                Haptics.toggle(next);
+                unawaited(
+                  ref
+                      .read(appStateProvider.notifier)
+                      .rateTrackFeedback(
+                        context,
+                        track.videoId,
+                        next ? RatingStatus.dislike : RatingStatus.indifferent,
+                        track: track,
+                      ),
+                );
+              },
             ),
           ] else if (!viewsAsTrailing) ...[
             if (track.rating == RatingStatus.like ||
@@ -399,11 +422,10 @@ class _TrackRowState extends State<TrackRow> with TrackMenuHost<TrackRow> {
             duration: const Duration(milliseconds: 220),
             curve: Curves.easeOutBack,
             child: hovering
-                ? IconButton(
-                    icon: const Icon(Icons.more_vert_rounded),
-                    tooltip: 'More actions',
+                ? moreMenuIcon(
                     key: _moreKey,
-                    onPressed: _openMoreMenu,
+                    color: scheme.onSurfaceVariant,
+                    onPressed: Haptics.tapThen(_openMoreMenu),
                   )
                 : const SizedBox.shrink(),
           ),
@@ -489,18 +511,24 @@ class _TrackRowState extends State<TrackRow> with TrackMenuHost<TrackRow> {
     // opens the menu there at any width, and a narrow window keeps it too.
     return GestureDetector(
       onSecondaryTapDown: contextMenu
-          ? (details) => openTrackMenu(
-              context,
-              menuController,
-              position: details.localPosition,
-            )
+          ? (details) {
+              Haptics.contextClick();
+              openTrackMenu(
+                context,
+                menuController,
+                position: details.localPosition,
+              );
+            }
           : null,
       onLongPressStart: holdOpensMenu(context)
-          ? (details) => openTrackMenu(
-              context,
-              menuController,
-              position: details.localPosition,
-            )
+          ? (details) {
+              Haptics.longPress();
+              openTrackMenu(
+                context,
+                menuController,
+                position: details.localPosition,
+              );
+            }
           : null,
       child: anchored,
     );
@@ -516,7 +544,9 @@ List<Widget> trackMenuItems(
   bool showRating = false,
   VoidCallback? onRemove,
 }) {
-  final state = context.read<AppState>();
+  final state = ProviderScope.containerOf(context, listen: false).read(
+    appStateProvider.notifier,
+  );
 
   /// Rates [track] the way the row's thumb buttons do.
   M3EMenuItemButton rating(
@@ -525,8 +555,12 @@ List<Widget> trackMenuItems(
     required String label,
   }) {
     return M3EMenuItemButton(
-      onPressed: () =>
+      onPressed: () {
+        Haptics.toggle(target != RatingStatus.indifferent);
+        unawaited(
           state.rateTrackFeedback(context, track.videoId, target, track: track),
+        );
+      },
       leadingIcon: Icon(icon),
       child: Text(label),
     );
@@ -536,8 +570,9 @@ List<Widget> trackMenuItems(
 
   return [
     M3EMenuItemButton(
-      onPressed: () =>
-          runTrackAction(context, state, TrackRowAction.playNext, track),
+      onPressed: Haptics.tapThen(
+        () => runTrackAction(context, state, TrackRowAction.playNext, track),
+      ),
       leadingIcon: const Icon(Icons.playlist_play_rounded),
       child: const Text('Play next'),
     ),
@@ -569,22 +604,28 @@ List<Widget> trackMenuItems(
     ],
     if (showPlaylists)
       M3EMenuItemButton(
-        onPressed: () =>
-            runTrackAction(context, state, TrackRowAction.addToPlaylist, track),
+        onPressed: () => runTrackAction(
+          context,
+          state,
+          TrackRowAction.addToPlaylist,
+          track,
+        ),
         leadingIcon: const Icon(Icons.playlist_add_rounded),
         child: const Text('Add to playlist'),
       ),
     ...downloadMenuItems(state, track),
     if (shareEntryAvailable())
       M3EMenuItemButton(
-        onPressed: () =>
-            runTrackAction(context, state, TrackRowAction.share, track),
+        onPressed: Haptics.tapThen(
+          () => runTrackAction(context, state, TrackRowAction.share, track),
+        ),
         leadingIcon: const Icon(Icons.share_rounded),
         child: const Text('Share'),
       ),
     M3EMenuItemButton(
-      onPressed: () =>
-          runTrackAction(context, state, TrackRowAction.copyLink, track),
+      onPressed: Haptics.tapThen(
+        () => runTrackAction(context, state, TrackRowAction.copyLink, track),
+      ),
       leadingIcon: const Icon(Icons.link_rounded),
       child: const Text('Copy link'),
     ),
@@ -596,12 +637,14 @@ List<Widget> trackMenuItems(
     ),
     if (onRemove != null)
       M3EMenuItemButton(
-        onPressed: () => runTrackAction(
-          context,
-          state,
-          TrackRowAction.removeFromPlaylist,
-          track,
-          onRemove: onRemove,
+        onPressed: Haptics.tapThen(
+          () => runTrackAction(
+            context,
+            state,
+            TrackRowAction.removeFromPlaylist,
+            track,
+            onRemove: onRemove,
+          ),
         ),
         leadingIcon: const Icon(Icons.remove_circle_outline_rounded),
         child: const Text('Remove from playlist'),
@@ -654,7 +697,7 @@ List<Widget> downloadMenuItems(AppState state, Track track) {
 
   return [
     M3EMenuItemButton(
-      onPressed: entry.onTap,
+      onPressed: Haptics.tapThen(entry.onTap),
       leadingIcon: Icon(entry.icon),
       child: Text(entry.label),
     ),
@@ -677,7 +720,11 @@ void runTrackAction(
       } else {
         state.player.enqueueNext(track);
         if (context.mounted) {
-          reportAppMessage(context, 'Queued next');
+          reportAppMessage(
+            context,
+            'Queued next',
+            kind: AppMessageKind.success,
+          );
         }
       }
     case TrackRowAction.addToPlaylist:
@@ -689,38 +736,23 @@ void runTrackAction(
         ),
       );
       if (context.mounted) {
-        reportAppMessage(context, 'Link copied to clipboard.');
+        reportAppMessage(
+          context,
+          'Link copied to clipboard.',
+          kind: AppMessageKind.success,
+        );
       }
     case TrackRowAction.share:
       unawaited(
-        shareOrCopy(context, shareTextForTrack(track), subject: track.title),
+        shareOrCopy(
+          context,
+          shareTextForTrack(track, template: shareTemplateOf(context)),
+          subject: track.title,
+        ),
       );
     case TrackRowAction.songInfo:
       if (!context.mounted) return;
-      final theme = Theme.of(context);
-      showDialog<void>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: Text(track.title),
-          content: SizedBox(
-            width: 420,
-            height: 520,
-            child: SongInfoView(
-              track: track,
-              theme: theme,
-              // Opening an artist or album from the info dialog must
-              // not leave the dialog covering the page it opens.
-              onNavigate: () => Navigator.of(ctx).pop(),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('Close'),
-            ),
-          ],
-        ),
-      );
+      unawaited(showSongCard(context, track));
     case TrackRowAction.removeFromPlaylist:
       onRemove?.call();
   }

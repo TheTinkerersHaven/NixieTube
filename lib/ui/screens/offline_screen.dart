@@ -10,17 +10,20 @@
 
 import 'dart:math' show Random;
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/models/models.dart';
-import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/sys/haptics.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
 import 'package:nixietube/ui/state/offline_library.dart';
+import 'package:nixietube/ui/state/player_providers.dart'
+    show playerStateProvider;
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/cards.dart';
 import 'package:nixietube/ui/widgets/rails.dart';
 import 'package:nixietube/ui/widgets/screen_list.dart';
 import 'package:nixietube/ui/widgets/track_row.dart';
-import 'package:provider/provider.dart';
 import 'package:silky_scroll/silky_scroll.dart';
 
 /// Which of the three offline views a page shows.
@@ -49,7 +52,7 @@ const double _headerIconSize = 26;
 ///
 /// One widget for all three: the shell still switches between the pages,
 /// and each shows the downloaded library in its own shape.
-class OfflineBrowser extends StatefulWidget {
+class OfflineBrowser extends ConsumerStatefulWidget {
   /// Shows [tab]'s view of the downloaded library.
   const OfflineBrowser({super.key, required this.tab});
 
@@ -57,10 +60,10 @@ class OfflineBrowser extends StatefulWidget {
   final OfflineTab tab;
 
   @override
-  State<OfflineBrowser> createState() => _OfflineBrowserState();
+  ConsumerState<OfflineBrowser> createState() => _OfflineBrowserState();
 }
 
-class _OfflineBrowserState extends State<OfflineBrowser> {
+class _OfflineBrowserState extends ConsumerState<OfflineBrowser> {
   final TextEditingController _search = TextEditingController();
 
   /// The query the search page is filtered by.
@@ -70,11 +73,14 @@ class _OfflineBrowserState extends State<OfflineBrowser> {
   OfflineCollection? _open;
 
   /// Plays [tracks] from [index], straight through the player: a single
-  /// downloaded song must not turn into a radio station (the online
-  /// [AppState.playSongs] does that), because a radio needs the network.
+  /// downloaded song must not turn into a radio station (the online app's
+  /// playSongs does that), because a radio needs the network.
   void _play(List<Track> tracks, int index, {String? source}) {
     if (tracks.isEmpty) return;
-    context.read<AppState>().player.playTracks(tracks, index, source);
+    ref
+        .read(appStateProvider.notifier)
+        .player
+        .playTracks(tracks, index, source);
   }
 
   void _shuffle(List<Track> tracks, {String? source}) {
@@ -98,13 +104,13 @@ class _OfflineBrowserState extends State<OfflineBrowser> {
   /// The same rows the online lists use, so a downloaded song keeps its
   /// menus (copy, share, download) and its playing highlight.
   Widget _rows(
-    BuildContext context,
+    WidgetRef ref,
     List<Track> tracks, {
     String? source,
     required List<Track> queue,
   }) {
-    final playing = context.select<AppState, String?>(
-      (s) => s.playerState.current?.videoId,
+    final playing = ref.watch(
+      playerStateProvider.select((s) => s.current?.videoId),
     );
 
     return Column(
@@ -152,7 +158,9 @@ class _OfflineBrowserState extends State<OfflineBrowser> {
 
   Widget _home(BuildContext context, OfflineLibrary library) {
     if (library.isEmpty) {
-      return _EmptyOffline(onOnline: context.read<AppState>().goOnline);
+      return _EmptyOffline(
+        onOnline: ref.read(appStateProvider.notifier).goOnline,
+      );
     }
     final recent = library.songs.take(_recentCount).toList();
 
@@ -161,13 +169,17 @@ class _OfflineBrowserState extends State<OfflineBrowser> {
         Row(
           children: [
             M3EFilledButton.icon(
-              onPressed: () => _play(library.songs, 0, source: 'Downloads'),
+              onPressed: Haptics.tapThen(
+                () => _play(library.songs, 0, source: 'Downloads'),
+              ),
               icon: const Icon(Icons.play_arrow_rounded),
               label: const Text('Play all'),
             ),
             const SizedBox(width: spaceSm),
             M3EFilledButton.tonal(
-              onPressed: () => _shuffle(library.songs, source: 'Downloads'),
+              onPressed: Haptics.tapThen(
+                () => _shuffle(library.songs, source: 'Downloads'),
+              ),
               child: const Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -183,7 +195,7 @@ class _OfflineBrowserState extends State<OfflineBrowser> {
         _section(
           'Recently saved',
           _rows(
-            context,
+            ref,
             recent,
             source: 'Downloads',
             queue: library.songs,
@@ -223,10 +235,10 @@ class _OfflineBrowserState extends State<OfflineBrowser> {
                 : IconButton(
                     icon: const Icon(Icons.close_rounded),
                     tooltip: 'Clear search',
-                    onPressed: () {
+                    onPressed: Haptics.tapThen(() {
                       _search.clear();
                       setState(() => _query = '');
-                    },
+                    }),
                   ),
           ),
         ),
@@ -245,7 +257,7 @@ class _OfflineBrowserState extends State<OfflineBrowser> {
             _section(
               'Songs',
               _rows(
-                context,
+                ref,
                 results.songs,
                 source: 'Search',
                 queue: results.songs,
@@ -274,7 +286,7 @@ class _OfflineBrowserState extends State<OfflineBrowser> {
           view: screenList(
             children: [
               _rows(
-                context,
+                ref,
                 library.songs,
                 source: 'Downloads',
                 queue: library.songs,
@@ -359,7 +371,7 @@ class _OfflineBrowserState extends State<OfflineBrowser> {
               IconButton(
                 icon: const Icon(Icons.arrow_back_rounded),
                 tooltip: 'Back',
-                onPressed: () => setState(() => _open = null),
+                onPressed: Haptics.tapThen(() => setState(() => _open = null)),
               ),
               const SizedBox(width: spaceXs),
               Expanded(
@@ -371,10 +383,12 @@ class _OfflineBrowserState extends State<OfflineBrowser> {
                 ),
               ),
               M3EFilledButton.icon(
-                onPressed: () => _play(
-                  collection.tracks,
-                  0,
-                  source: collection.title,
+                onPressed: Haptics.tapThen(
+                  () => _play(
+                    collection.tracks,
+                    0,
+                    source: collection.title,
+                  ),
                 ),
                 icon: const Icon(Icons.play_arrow_rounded),
                 label: const Text('Play'),
@@ -386,7 +400,7 @@ class _OfflineBrowserState extends State<OfflineBrowser> {
           child: screenList(
             children: [
               _rows(
-                context,
+                ref,
                 collection.tracks,
                 source: collection.title,
                 queue: collection.tracks,
@@ -400,8 +414,13 @@ class _OfflineBrowserState extends State<OfflineBrowser> {
 
   @override
   Widget build(BuildContext context) {
-    final state = context.read<AppState>();
-    final downloads = state.downloads;
+    final downloads = ref.watch(
+      appShellStateProvider.select((s) => s.downloads),
+    );
+    final playlists = ref.watch(
+      libraryStateProvider.select((s) => s.playlists),
+    );
+    final state = ref.read(appStateProvider.notifier);
     if (downloads == null) {
       return _Frame(
         child: _EmptyOffline(onOnline: state.goOnline, playable: false),
@@ -413,7 +432,7 @@ class _OfflineBrowserState extends State<OfflineBrowser> {
       builder: (context, _) {
         final library = OfflineLibrary.from(
           downloads.downloaded(),
-          playlistTitles: {for (final p in state.playlists) p.id: p.title},
+          playlistTitles: {for (final p in playlists) p.id: p.title},
         );
         final open = _open;
         if (open != null) return _collectionView(context, open);
@@ -435,14 +454,14 @@ class _OfflineBrowserState extends State<OfflineBrowser> {
 }
 
 /// One page's frame: the offline header over the content.
-class _Frame extends StatelessWidget {
+class _Frame extends ConsumerWidget {
   const _Frame({required this.child});
 
   final Widget child;
 
   @override
-  Widget build(BuildContext context) {
-    final state = context.read<AppState>();
+  Widget build(BuildContext context, WidgetRef ref) {
+    final state = ref.read(appStateProvider.notifier);
     final theme = Theme.of(context);
     // The header clears the status bar on a phone and shares the page's own
     // gutter on a desktop, so it lines up with the rows and rails below it.
@@ -474,7 +493,7 @@ class _Frame extends StatelessWidget {
               ),
               const SizedBox(width: spaceSm),
               M3ETextButton(
-                onPressed: state.goOnline,
+                onPressed: Haptics.tapThen(state.goOnline),
                 child: const Text('Go online'),
               ),
             ],
@@ -523,7 +542,7 @@ class _EmptyOffline extends StatelessWidget {
             ),
             const SizedBox(height: spaceMd),
             M3EFilledButton.tonal(
-              onPressed: onOnline,
+              onPressed: Haptics.tapThen(onOnline),
               child: const Text('Go online'),
             ),
           ],

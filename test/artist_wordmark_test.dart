@@ -5,15 +5,16 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/artwork/artwork_store.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/artist_wordmark.dart';
-import 'package:provider/provider.dart';
 
 import 'fakes.dart';
 
@@ -89,9 +90,16 @@ LogoCutout _cutout({
   luminance: luminance,
 );
 
-Widget _host(Widget wordmark) => MaterialApp(
-  home: Scaffold(body: Center(child: wordmark)),
-);
+Future<Widget> _host(Widget wordmark, {AppState? state}) async {
+  final resolved = state ?? await bootAppState(tube: FakeTube());
+
+  return ProviderScope(
+    overrides: [appStateProvider.overrideWith(() => resolved)],
+    child: MaterialApp(
+      home: Scaffold(body: Center(child: wordmark)),
+    ),
+  );
+}
 
 /// Pumps until the swap has finished.
 Future<void> _settle(WidgetTester tester) async {
@@ -103,7 +111,7 @@ void main() {
   testWidgets('the name holds the hero until a logo lands', (tester) async {
     final pending = Completer<LogoCutout>();
     await tester.pumpWidget(
-      _host(
+      await _host(
         ArtistWordmark(
           name: _artist,
           compact: false,
@@ -124,7 +132,7 @@ void main() {
 
   testWidgets("a wordmark takes the name's place", (tester) async {
     await tester.pumpWidget(
-      _host(
+      await _host(
         ArtistWordmark(
           name: _artist,
           compact: false,
@@ -147,7 +155,7 @@ void main() {
     'the wordmark gets two and a half lines down, seven and a half across',
     (tester) async {
       await tester.pumpWidget(
-        _host(
+        await _host(
           ArtistWordmark(
             name: _artist,
             compact: false,
@@ -179,7 +187,7 @@ void main() {
     tester,
   ) async {
     await tester.pumpWidget(
-      _host(
+      await _host(
         SizedBox(
           width: _narrowHostWidth,
           child: ArtistWordmark(
@@ -202,7 +210,7 @@ void main() {
 
   testWidgets('a phone layout keeps the wordmark centred', (tester) async {
     await tester.pumpWidget(
-      _host(
+      await _host(
         ArtistWordmark(
           name: _artist,
           compact: true,
@@ -222,25 +230,29 @@ void main() {
   testWidgets('a monochrome mark is shaded only when it would vanish', (
     tester,
   ) async {
+    final state = await bootAppState(tube: FakeTube());
     Future<void> show(
       LogoCutout cutout, {
       required bool dark,
       required String name,
     }) async {
       await tester.pumpWidget(
-        MaterialApp(
-          theme: ThemeData(
-            brightness: dark ? Brightness.dark : Brightness.light,
-          ),
-          home: Scaffold(
-            body: Center(
-              // A fresh widget each case, so the previous mark's state is not
-              // reused and each case resolves its own.
-              child: ArtistWordmark(
-                key: ValueKey(name),
-                name: _artist,
-                compact: false,
-                loadWordmark: (_) => Future.value(cutout),
+        ProviderScope(
+          overrides: [appStateProvider.overrideWith(() => state)],
+          child: MaterialApp(
+            theme: ThemeData(
+              brightness: dark ? Brightness.dark : Brightness.light,
+            ),
+            home: Scaffold(
+              body: Center(
+                // A fresh widget each case, so the previous mark's state is not
+                // reused and each case resolves its own.
+                child: ArtistWordmark(
+                  key: ValueKey(name),
+                  name: _artist,
+                  compact: false,
+                  loadWordmark: (_) => Future.value(cutout),
+                ),
               ),
             ),
           ),
@@ -276,7 +288,7 @@ void main() {
 
   testWidgets('without a service or a loader the name stays', (tester) async {
     await tester.pumpWidget(
-      _host(const ArtistWordmark(name: _artist, compact: false)),
+      await _host(const ArtistWordmark(name: _artist, compact: false)),
     );
     await _settle(tester);
 
@@ -293,19 +305,17 @@ void main() {
     state.config.showArtistLogos = false;
     var loads = 0;
     await tester.pumpWidget(
-      ChangeNotifierProvider<AppState>.value(
-        value: state,
-        child: _host(
-          ArtistWordmark(
-            name: _artist,
-            compact: false,
-            loadWordmark: (_) {
-              loads++;
+      await _host(
+        ArtistWordmark(
+          name: _artist,
+          compact: false,
+          loadWordmark: (_) {
+            loads++;
 
-              return Future.value(_cutout());
-            },
-          ),
+            return Future.value(_cutout());
+          },
         ),
+        state: state,
       ),
     );
     await _settle(tester);

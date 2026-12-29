@@ -15,6 +15,7 @@
 import 'dart:async' show unawaited;
 import 'dart:math' as math;
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:nixietube/ui/a11y.dart';
@@ -283,7 +284,7 @@ ColorScheme coverAccentScheme(ColorScheme base, Color accent) {
 /// for the same reason the wash does: separation must not depend on
 /// artwork luminance. The accent crossfades when the artwork changes,
 /// over the wash's own [PaletteBackdrop.paletteWash].
-class CoverAccent extends StatelessWidget {
+class CoverAccent extends ConsumerWidget {
   /// Wraps [child] in the accent [palette] yields, when there is one.
   const CoverAccent({super.key, required this.palette, required this.child});
 
@@ -294,14 +295,14 @@ class CoverAccent extends StatelessWidget {
   final Widget child;
 
   @override
-  Widget build(BuildContext context) {
-    if (highContrastOf(context)) return child;
+  Widget build(BuildContext context, WidgetRef ref) {
+    if (highContrastOf(ref)) return child;
     final accent = coverAccent(palette);
     if (accent == null) return child;
 
     return SchemeFade(
       scheme: coverAccentScheme(Theme.of(context).colorScheme, accent),
-      duration: motionDuration(context, PaletteBackdrop.paletteWash),
+      duration: motionDuration(ref, PaletteBackdrop.paletteWash),
       child: child,
     );
   }
@@ -435,8 +436,9 @@ class ArtworkAccent extends StatefulWidget {
   /// Computes and caches the palette for [artUrl] when missing.
   final Future<List<Color>?> Function(String? url) ensurePalette;
 
-  /// Bumped when any palette is computed; drives the accent rebuild.
-  final Listenable? tick;
+  /// Bumped when any palette is computed; the page watches it, so a new
+  /// value rebuilds this widget with a fresh palette read.
+  final int? tick;
 
   /// The subtree that wears the accent.
   final Widget child;
@@ -476,20 +478,14 @@ class _ArtworkAccentState extends State<ArtworkAccent> {
 
   @override
   Widget build(BuildContext context) {
-    final tick = widget.tick;
-    if (tick == null) return _accented();
-
-    return ListenableBuilder(
-      listenable: tick,
-      builder: (context, _) => _accented(),
-    );
+    return _accented();
   }
 }
 
 /// Backdrop built from a cover-art [palette] (5x5 grid
 /// from `coverBands`, row-major TL→BR). Renders a plain
 /// surface color when no palette is available yet.
-class PaletteBackdrop extends StatelessWidget {
+class PaletteBackdrop extends ConsumerWidget {
   /// Creates the wash; [palette] is a 5x5 cover grid, row-major.
   const PaletteBackdrop({super.key, required this.palette});
 
@@ -502,13 +498,13 @@ class PaletteBackdrop extends StatelessWidget {
   final List<Color> palette;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final backdrop = Theme.of(context).colorScheme.surface;
     // High contrast drops the cover-tinted wash for a solid
     // surface: text separation must never depend on artwork
     // luminance. The select rebuilds the backdrop when the
     // setting flips, swapping gradient and solid live.
-    if (highContrastOf(context) || palette.length < _paletteCells) {
+    if (highContrastOf(ref) || palette.length < _paletteCells) {
       return ColoredBox(color: backdrop);
     }
     final gradient = _gradient(palette, backdrop);
@@ -518,7 +514,7 @@ class PaletteBackdrop extends StatelessWidget {
     // change TweenAnimationBuilder crossfades from the
     // currently displayed gradient to the new one.
     return TweenAnimationBuilder<Decoration?>(
-      duration: motionDuration(context, paletteWash),
+      duration: motionDuration(ref, paletteWash),
       tween: DecorationTween(
         begin: BoxDecoration(gradient: gradient),
         end: BoxDecoration(gradient: gradient),
@@ -557,8 +553,9 @@ class ArtworkBackdrop extends StatefulWidget {
   /// Computes and caches the palette for [artUrl] when missing.
   final Future<List<Color>?> Function(String? url) ensurePalette;
 
-  /// Bumped when any palette is computed; drives the repaint.
-  final Listenable? tick;
+  /// Bumped when any palette is computed; the page watches it, so a new
+  /// value rebuilds this widget with a fresh palette read.
+  final int? tick;
 
   @override
   State<ArtworkBackdrop> createState() => _ArtworkBackdropState();
@@ -590,18 +587,8 @@ class _ArtworkBackdropState extends State<ArtworkBackdrop> {
 
   @override
   Widget build(BuildContext context) {
-    final tick = widget.tick;
-    if (tick == null) {
-      return PaletteBackdrop(
-        palette: widget.paletteFor(widget.artUrl) ?? const <Color>[],
-      );
-    }
-
-    return ListenableBuilder(
-      listenable: tick,
-      builder: (context, _) => PaletteBackdrop(
-        palette: widget.paletteFor(widget.artUrl) ?? const <Color>[],
-      ),
+    return PaletteBackdrop(
+      palette: widget.paletteFor(widget.artUrl) ?? const <Color>[],
     );
   }
 }

@@ -2,27 +2,28 @@
 // the player bar's fullscreen layout and the Now Playing title menu, so the
 // two never offer different choices.
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/player/player_state.dart';
-import 'package:nixietube/ui/app_state.dart';
-import 'package:provider/provider.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
+import 'package:nixietube/ui/state/player_providers.dart'
+    show playerStateProvider;
+import 'package:nixietube/ui/widgets/haptic_dialog.dart';
 
 /// Moon button opening the sleep timer sheet.
 ///
 /// Static indicator only (active colour) — the live remaining time lives in
 /// the title menu's label, so no ticking timers exist anywhere in this UI.
-class SleepTimerButton extends StatelessWidget {
-  /// Creates the button for the timer mode of [state]'s player.
-  const SleepTimerButton({super.key, required this.state});
-
-  /// The app state the current sleep timer mode is read from.
-  final AppState state;
+class SleepTimerButton extends ConsumerWidget {
+  /// Creates the button; the current sleep timer mode comes from the
+  /// app state above.
+  const SleepTimerButton({super.key});
 
   @override
-  Widget build(BuildContext context) {
-    final mode = context.select<AppState, SleepTimerMode>(
-      (s) => s.playerState.sleepTimerMode,
+  Widget build(BuildContext context, WidgetRef ref) {
+    final mode = ref.watch(
+      playerStateProvider.select((s) => s.sleepTimerMode),
     );
     final scheme = Theme.of(context).colorScheme;
     final active = mode != SleepTimerMode.off;
@@ -45,7 +46,10 @@ enum _SleepChoice { off, m15, m30, m45, m60, endOfTrack, endOfQueue }
 /// The future completes when the sheet closes, whether or not a timer was
 /// set, so a caller can await the decision.
 Future<void> showSleepTimerSheet(BuildContext context) async {
-  final mode = context.read<AppState>().playerState.sleepTimerMode;
+  final appState = ProviderScope.containerOf(context, listen: false).read(
+    appStateProvider.notifier,
+  );
+  final mode = appState.playerState.sleepTimerMode;
   String label(_SleepChoice c) => switch (c) {
     _SleepChoice.off => 'Cancel timer',
     _SleepChoice.m15 => 'In 15 minutes',
@@ -64,7 +68,7 @@ Future<void> showSleepTimerSheet(BuildContext context) async {
     _SleepChoice.endOfTrack,
     _SleepChoice.endOfQueue,
   ];
-  final choice = await showDialog<_SleepChoice>(
+  final choice = await showHapticDialog<_SleepChoice>(
     context: context,
     builder: (context) => AlertDialog(
       title: const Text('Sleep timer'),
@@ -90,7 +94,11 @@ Future<void> showSleepTimerSheet(BuildContext context) async {
     ),
   );
   if (choice == null || !context.mounted) return;
-  final player = context.read<AppState>().player;
+  final player = ProviderScope.containerOf(context, listen: false)
+      .read(
+        appStateProvider.notifier,
+      )
+      .player;
   switch (choice) {
     case _SleepChoice.off:
       player.cancelSleepTimer();

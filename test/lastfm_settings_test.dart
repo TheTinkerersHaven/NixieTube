@@ -5,6 +5,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
@@ -17,7 +18,8 @@ import 'package:nixietube/sys/mpris.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/screens/settings_screen.dart';
-import 'package:provider/provider.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
+import 'package:nixietube/ui/state/service_providers.dart';
 
 import 'fakes.dart';
 import 'mock_dio.dart';
@@ -80,12 +82,12 @@ void main() {
     );
     addTearDown(lastfm.dispose);
     await tester.pumpWidget(
-      MultiProvider(
-        providers: [
-          ChangeNotifierProvider.value(value: state),
-          ChangeNotifierProvider.value(value: mpris),
-          ChangeNotifierProvider.value(value: discord),
-          ChangeNotifierProvider.value(value: lastfm),
+      ProviderScope(
+        overrides: [
+          appStateProvider.overrideWith(() => state),
+          mprisServiceProvider.overrideWithValue(mpris),
+          discordServiceProvider.overrideWithValue(discord),
+          lastfmServiceProvider.overrideWithValue(lastfm),
         ],
         child: const MaterialApp(home: Scaffold(body: SettingsScreen())),
       ),
@@ -280,6 +282,51 @@ void main() {
     expect(opened, isNotNull);
     expect(opened, contains('api_key=$defaultLastfmApiKey'));
     expect(opened, contains('token=tok123'));
+  });
+
+  testWidgets('the card follows the service status directly', (tester) async {
+    await pumpSettings(tester);
+    await tester.pump();
+    await reveal(tester, find.text('Connections'));
+
+    expect(find.text('Scrobble to Last.fm'), findsOneWidget);
+    final card = find.ancestor(
+      of: find.text('Scrobble to Last.fm'),
+      matching: find.byType(M3ESegmentedItem),
+    );
+    expect(
+      find.descendant(
+        of: card,
+        matching: find.textContaining('Status: disabled'),
+      ),
+      findsOneWidget,
+    );
+
+    // Enable scrobbling, attach a session, and let the service publish the
+    // new status: the card must repaint from the service, with no provider
+    // mirror in between.
+    final switchFinder = find.descendant(
+      of: find.ancestor(
+        of: find.text('Scrobble to Last.fm'),
+        matching: find.byType(M3ESegmentedItem),
+      ),
+      matching: find.byType(Switch),
+    );
+    await tester.tap(switchFinder);
+    await tester.pump();
+
+    config.lastfmSessionKey = 'newsk';
+    config.lastfmUsername = 'bob';
+    lastfm.refreshStatus();
+    await tester.pump();
+
+    expect(
+      find.descendant(
+        of: card,
+        matching: find.textContaining('Status: signed in as bob'),
+      ),
+      findsOneWidget,
+    );
   });
 
   testWidgets('cog opens the custom-credentials modal', (tester) async {

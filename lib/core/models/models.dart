@@ -762,6 +762,19 @@ class AlbumDetail {
 
     return null;
   }
+
+  /// Copy with a different track list, used to paint known likes onto a
+  /// cached album without replacing it in the repository.
+  AlbumDetail copyWith({List<Track>? tracks}) => AlbumDetail(
+    title: title,
+    subtitle: subtitle,
+    description: description,
+    thumbnails: thumbnails,
+    tracks: tracks ?? this.tracks,
+    kind: kind,
+    year: year,
+    artist: artist,
+  );
 }
 
 /// Full artist page.

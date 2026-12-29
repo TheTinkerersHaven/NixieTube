@@ -56,7 +56,14 @@ Future<AppState> _boot(WidgetTester tester) async {
   tester.view.devicePixelRatio = 1.0;
   addTearDown(tester.view.resetPhysicalSize);
   await tester.pumpWidget(
-    NixieTubeApp(state: state, mpris: mpris, discord: discord, lastfm: lastfm),
+    playerScope(
+      state,
+      NixieTubeApp(
+        mpris: mpris,
+        discord: discord,
+        lastfm: lastfm,
+      ),
+    ),
   );
   await tester.pump();
   await tester.pump(const Duration(milliseconds: 100));
@@ -148,5 +155,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     state.player.dispose();
     await tester.pump();
+    // Let a message the error watcher showed leave on its own timer so
+    // the test does not end with one pending.
+    await tester.pump(const Duration(seconds: 5));
   });
 }

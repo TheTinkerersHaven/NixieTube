@@ -8,6 +8,8 @@
 
 import 'dart:io';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart' show ProviderScope;
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/artwork/artwork_store.dart';
@@ -24,6 +26,9 @@ import 'package:nixietube/ui/navigation.dart';
 import 'package:nixietube/ui/screens/home_screen.dart';
 import 'package:nixietube/ui/screens/offline_screen.dart';
 import 'package:nixietube/ui/screens/search_screen.dart';
+import 'package:nixietube/ui/state/album_detail_providers.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
+import 'package:nixietube/ui/state/player_providers.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/page_swap.dart';
 
@@ -60,7 +65,21 @@ Future<AppState> _bootShell(WidgetTester tester) async {
   final lastfm = LastFmService(config: config);
 
   await tester.pumpWidget(
-    NixieTubeApp(state: state, mpris: mpris, discord: discord, lastfm: lastfm),
+    ProviderScope(
+      overrides: [
+        appStateProvider.overrideWith(() => state),
+        playerControllerProvider.overrideWithValue(player),
+        albumDetailRepositoryProvider.overrideWithValue(
+          AlbumDetailRepository(tube: tube),
+        ),
+        ratingsServiceProvider.overrideWithValue(state.rating),
+      ],
+      child: NixieTubeApp(
+        mpris: mpris,
+        discord: discord,
+        lastfm: lastfm,
+      ),
+    ),
   );
   // Bounded pumps only: the loading home shimmers forever, so the
   // tree never settles while skeletons show.

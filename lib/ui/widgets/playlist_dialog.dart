@@ -1,25 +1,28 @@
 // Add-to-playlist dialog: play-next shortcut plus one toggle row per
 // account playlist.
 
+import 'dart:async' show unawaited;
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:nixietube/core/models/models.dart';
-import 'package:nixietube/ui/app_state.dart';
-import 'package:provider/provider.dart';
+import 'package:nixietube/sys/haptics.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
 
 /// Centered add-to-playlist dialog for the dialog track.
-class PlaylistPickerDialog extends StatelessWidget {
+class PlaylistPickerDialog extends ConsumerWidget {
   /// Builds the dialog; the track it adds and the playlists it offers are read
   /// from the app state above it.
   const PlaylistPickerDialog({super.key});
 
   @override
-  Widget build(BuildContext context) {
-    final track = context.select<AppState, Track?>(
-      (s) => s.playlistDialogTrack,
+  Widget build(BuildContext context, WidgetRef ref) {
+    final state = ref.read(appStateProvider.notifier);
+    final track = ref.watch(
+      playlistDialogStateProvider.select((s) => s.track),
     );
-    final playlists = context.select<AppState, List<AccountPlaylist>>(
-      (s) => s.playlists,
+    final playlists = ref.watch(
+      libraryStateProvider.select((s) => s.playlists),
     );
     // Render state, not just data: the loading flag flips
     // and the membership map is replaced when the
@@ -27,18 +30,17 @@ class PlaylistPickerDialog extends StatelessWidget {
     // playlist list above stay identical — without these
     // selects the dialog never rebuilds and the spinner
     // stays up forever.
-    final libraryAvailable = context.select<AppState, bool>(
-      (s) => s.libraryAvailable,
+    final libraryAvailable = ref.watch(
+      accountStateProvider.select((s) => s.libraryAvailable),
     );
-    final state = context.read<AppState>();
-    final loading = context.select<AppState, bool>(
-      (s) => s.playlistDialogLoading,
+    final loading = ref.watch(
+      playlistDialogStateProvider.select((s) => s.loading),
     );
-    final membership = context.select<AppState, Map<String, bool>>(
-      (s) => s.playlistMembership,
+    final membership = ref.watch(
+      playlistDialogStateProvider.select((s) => s.membership),
     );
-    final dialogError = context.select<AppState, String?>(
-      (s) => s.playlistDialogError,
+    final dialogError = ref.watch(
+      playlistDialogStateProvider.select((s) => s.error),
     );
     if (track == null) return const SizedBox.shrink();
     final mine = playlists.where((p) => p.id != '__liked').toList();
@@ -118,15 +120,22 @@ class PlaylistPickerDialog extends StatelessWidget {
                     final member = membership[pl.id] == true;
 
                     return InkWell(
-                      onTap: () => state.toggleTrackPlaylist(pl.id, track),
+                      onTap: () {
+                        final next = !member;
+                        Haptics.toggle(next);
+                        unawaited(state.toggleTrackPlaylist(pl.id, track));
+                      },
                       child: Padding(
                         padding: const EdgeInsets.symmetric(vertical: 4),
                         child: Row(
                           children: [
                             Checkbox(
                               value: member,
-                              onChanged: (_) =>
+                              onChanged: Haptics.toggleNullableThen(
+                                (on) => unawaited(
                                   state.toggleTrackPlaylist(pl.id, track),
+                                ),
+                              ),
                             ),
                             const SizedBox(width: 8),
                             Expanded(

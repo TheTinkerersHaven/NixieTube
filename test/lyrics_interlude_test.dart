@@ -12,7 +12,6 @@ import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/lyrics_list.dart';
 import 'package:nixietube/ui/widgets/player_bar.dart';
-import 'package:provider/provider.dart';
 
 import 'fakes.dart';
 
@@ -43,11 +42,11 @@ Future<void> _pump(
 }) async {
   final state = await bootAppState(tube: InnerTube(), lyricFetchers: const {});
   await tester.pumpWidget(
-    MaterialApp(
-      theme: buildTheme(),
-      home: ChangeNotifierProvider.value(
-        value: state,
-        child: Scaffold(
+    playerScope(
+      state,
+      MaterialApp(
+        theme: buildTheme(),
+        home: Scaffold(
           body: SizedBox(
             height: 600,
             child: LyricsList(
@@ -430,11 +429,11 @@ void main() {
       lyricFetchers: const {},
     );
     await tester.pumpWidget(
-      MaterialApp(
-        theme: buildTheme(),
-        home: ChangeNotifierProvider.value(
-          value: state,
-          child: Scaffold(
+      playerScope(
+        state,
+        MaterialApp(
+          theme: buildTheme(),
+          home: Scaffold(
             body: Column(
               children: [
                 Expanded(
@@ -553,11 +552,11 @@ void main() {
     );
     final ctrl = ScrollController();
     addTearDown(ctrl.dispose);
-    Widget build(int positionMs) => MaterialApp(
-      theme: buildTheme(),
-      home: ChangeNotifierProvider.value(
-        value: state,
-        child: Scaffold(
+    Widget build(int positionMs) => playerScope(
+      state,
+      MaterialApp(
+        theme: buildTheme(),
+        home: Scaffold(
           body: SizedBox(
             height: 600,
             child: LyricsList(

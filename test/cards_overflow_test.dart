@@ -3,6 +3,7 @@
 
 import 'dart:io';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/artwork/artwork_store.dart';
@@ -10,10 +11,10 @@ import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/core/player/player_controller.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
 import 'package:nixietube/ui/widgets/artwork_image.dart';
 import 'package:nixietube/ui/widgets/cards.dart';
 import 'package:nixietube/ui/widgets/rails.dart';
-import 'package:provider/provider.dart';
 
 import 'fakes.dart';
 
@@ -57,13 +58,13 @@ void main() {
     );
 
     await tester.pumpWidget(
-      MaterialApp(
-        home: MediaQuery(
-          data: _compactMedia,
-          child: Scaffold(
-            body: ChangeNotifierProvider.value(
-              value: state,
-              child: Center(
+      ProviderScope(
+        overrides: [appStateProvider.overrideWith(() => state)],
+        child: MaterialApp(
+          home: MediaQuery(
+            data: _compactMedia,
+            child: Scaffold(
+              body: Center(
                 // The compact rail's fixed box: 160dp card in a 206dp rail.
                 child: SizedBox(
                   height: compactRailHeight,
@@ -112,13 +113,13 @@ void main() {
     );
 
     await tester.pumpWidget(
-      MaterialApp(
-        home: MediaQuery(
-          data: _compactMedia,
-          child: Scaffold(
-            body: ChangeNotifierProvider.value(
-              value: state,
-              child: Center(
+      ProviderScope(
+        overrides: [appStateProvider.overrideWith(() => state)],
+        child: MaterialApp(
+          home: MediaQuery(
+            data: _compactMedia,
+            child: Scaffold(
+              body: Center(
                 child: SizedBox(
                   height: compactRailHeight,
                   child: BrowseCard(
@@ -177,13 +178,13 @@ void main() {
     );
 
     await tester.pumpWidget(
-      MaterialApp(
-        home: MediaQuery(
-          data: const MediaQueryData(size: Size(400, 800)),
-          child: Scaffold(
-            body: ChangeNotifierProvider.value(
-              value: state,
-              child: Center(
+      ProviderScope(
+        overrides: [appStateProvider.overrideWith(() => state)],
+        child: MaterialApp(
+          home: MediaQuery(
+            data: const MediaQueryData(size: Size(400, 800)),
+            child: Scaffold(
+              body: Center(
                 child: SizedBox(
                   height: compactRailHeight,
                   child: Row(
@@ -265,13 +266,13 @@ void main() {
     addTearDown(state.dispose);
 
     await tester.pumpWidget(
-      MaterialApp(
-        home: MediaQuery(
-          data: _compactMedia,
-          child: Scaffold(
-            body: ChangeNotifierProvider.value(
-              value: state,
-              child: CardRail(
+      ProviderScope(
+        overrides: [appStateProvider.overrideWith(() => state)],
+        child: MaterialApp(
+          home: MediaQuery(
+            data: _compactMedia,
+            child: Scaffold(
+              body: CardRail(
                 title: 'Albums',
                 itemCount: 3,
                 itemBuilder: (context, i, width) => BrowseCard(

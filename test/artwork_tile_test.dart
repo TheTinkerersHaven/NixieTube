@@ -6,6 +6,7 @@
 import 'dart:io';
 
 import 'package:dio/dio.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 import 'package:material_ui/material_ui.dart';
@@ -17,10 +18,10 @@ import 'package:nixietube/core/player/player_controller.dart';
 import 'package:nixietube/core/player/player_engine.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/artwork_image.dart';
 import 'package:nixietube/ui/widgets/cards.dart';
-import 'package:provider/provider.dart';
 import 'package:skeletonizer/skeletonizer.dart';
 
 import 'mock_dio.dart';
@@ -192,10 +193,7 @@ img.Image _solid(int w, int h, int r, int g, int b) {
 ({AppState state, InnerTube tube}) _harness({ArtworkStore? art, Dio? dio}) {
   final dir = Directory.systemTemp.createTempSync('nt-tile-test');
   addTearDown(() => dir.deleteSync(recursive: true));
-  final tube = InnerTube(
-    dio: dio,
-    squareCoversPath: '${dir.path}/square-covers.json',
-  );
+  final tube = InnerTube(dio: dio);
   addTearDown(tube.close);
   final player = PlayerController(
     engine: _FakeEngine(),
@@ -222,8 +220,8 @@ Future<void> _pumpTile(WidgetTester tester, AppState state, Widget tile) async {
     MaterialApp(
       theme: buildTheme(),
       home: Scaffold(
-        body: MultiProvider(
-          providers: [ChangeNotifierProvider.value(value: state)],
+        body: ProviderScope(
+          overrides: [appStateProvider.overrideWith(() => state)],
           child: tile,
         ),
       ),
@@ -492,7 +490,6 @@ void main() {
 
           return (404, '');
         }),
-        squareCoversPath: '${dir.path}/square-covers.json',
       );
       addTearDown(tube.close);
       final player = PlayerController(

@@ -1,91 +1,80 @@
-// The square-cover cache is written as an append log plus a snapshot.
-//
-// A scroll resolves one cover at a time, so re-encoding the whole map every
-// couple of seconds to persist two of them meant a full file write per few
-// covers. Each resolution appends one line instead; the snapshot is written
-// when the log is compacted (or on quit), and the lines replay over it.
+// Square-cover persistence over SQLite: resolved covers are stored via
+// [LocalCache], survive restarts, deduplicate across Google resize variants,
+// and clear cleanly with orphan cover garbage collection.
 
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-
 import 'package:nixietube/core/innertube/inner_tube.dart';
+import 'package:nixietube/database/local_cache.dart';
 
 void main() {
   late Directory dir;
-  late String path;
+  late String dbPath;
 
   setUp(() {
-    dir = Directory.systemTemp.createTempSync('nt-cover-log');
-    path = '${dir.path}/square-covers.json';
+    dir = Directory.systemTemp.createTempSync('nt-cover-db');
+    dbPath = '${dir.path}/nixietube.db';
   });
 
   tearDown(() {
     if (dir.existsSync()) dir.deleteSync(recursive: true);
   });
 
-  test('a resolved cover is appended, not rewritten', () async {
-    final tube = InnerTube(squareCoversPath: path);
+  test('resolved covers persist to SQLite and reload on restart', () async {
+    final cache1 = await LocalCache.open(path: dbPath);
+    final tube1 = InnerTube(localCache: cache1);
+    tube1.noteSquareCover('v1', 'https://x/1.jpg');
+    tube1.noteSquareCover('v2', 'https://x/2.jpg');
+    await tube1.flushSquareCovers();
+    tube1.close();
+    await cache1.close();
+
+    final cache2 = await LocalCache.open(path: dbPath);
+    addTearDown(cache2.close);
+    final tube2 = InnerTube(localCache: cache2);
+    addTearDown(tube2.close);
+    await tube2.loadSquareCovers();
+
+    expect(tube2.cachedSquareCover('v1'), 'https://x/1.jpg');
+    expect(tube2.cachedSquareCover('v2'), 'https://x/2.jpg');
+  });
+
+  test('updating a cover overwrites the older URL in SQLite', () async {
+    final cache = await LocalCache.openInMemory();
+    addTearDown(cache.close);
+    final tube = InnerTube(localCache: cache);
     addTearDown(tube.close);
-    tube.noteSquareCover('v1', 'https://x/1.jpg');
-    tube.noteSquareCover('v2', 'https://x/2.jpg');
 
-    final log = File('$path.log');
-    expect(log.existsSync(), isTrue);
-    expect(log.readAsLinesSync(), [
-      jsonEncode(['v1', 'https://x/1.jpg']),
-      jsonEncode(['v2', 'https://x/2.jpg']),
-    ]);
-    // Nothing was re-encoded: the snapshot does not exist until compaction.
-    expect(File(path).existsSync(), isFalse);
-
+    tube.noteSquareCover('v1', 'https://x/stale.jpg');
+    tube.noteSquareCover('v1', 'https://x/fresh.jpg');
     await tube.flushSquareCovers();
-    final snapshot = jsonDecode(File(path).readAsStringSync()) as Map;
-    expect(snapshot, {'v1': 'https://x/1.jpg', 'v2': 'https://x/2.jpg'});
-    // The snapshot holds every line now, so the log starts over.
-    expect(log.readAsStringSync(), isEmpty);
+
+    final reloaded = InnerTube(localCache: cache);
+    addTearDown(reloaded.close);
+    await reloaded.loadSquareCovers();
+    expect(reloaded.cachedSquareCover('v1'), 'https://x/fresh.jpg');
   });
 
-  test('an uncompacted log is read back over the snapshot', () async {
-    File(path).writeAsStringSync(
-      jsonEncode({'old': 'https://x/old.jpg', 'v1': 'https://x/stale.jpg'}),
-    );
-    File(
-      '$path.log',
-    ).writeAsStringSync('${jsonEncode(['v1', 'https://x/1.jpg'])}\n');
+  test(
+    'clearing square covers detaches links and cleans orphan covers',
+    () async {
+      final cache = await LocalCache.openInMemory();
+      addTearDown(cache.close);
+      final tube = InnerTube(localCache: cache);
+      addTearDown(tube.close);
 
-    final tube = InnerTube(squareCoversPath: path);
-    addTearDown(tube.close);
-    // The snapshot's own entries survive...
-    expect(tube.cachedSquareCover('old'), 'https://x/old.jpg');
-    // ...and a line logged after it wins, because it is newer.
-    expect(tube.cachedSquareCover('v1'), 'https://x/1.jpg');
-  });
+      tube.noteSquareCover('v1', 'https://x/1.jpg');
+      tube.noteSquareCover('v2', 'https://x/2.jpg');
+      await tube.flushSquareCovers();
 
-  test('a torn last line is skipped, not fatal', () async {
-    File(path).writeAsStringSync(jsonEncode({'v1': 'https://x/1.jpg'}));
-    File('$path.log').writeAsStringSync(
-      '${jsonEncode(['v2', 'https://x/2.jpg'])}\n{"v3": "trunc',
-    );
+      tube.clearSquareCovers();
+      await tube.flushSquareCovers();
 
-    final tube = InnerTube(squareCoversPath: path);
-    addTearDown(tube.close);
-    expect(tube.cachedSquareCover('v1'), 'https://x/1.jpg');
-    expect(tube.cachedSquareCover('v2'), 'https://x/2.jpg');
-    expect(tube.cachedSquareCover('v3'), isNull);
-  });
-
-  test('clearing the covers drops the log too', () async {
-    final tube = InnerTube(squareCoversPath: path);
-    addTearDown(tube.close);
-    tube.noteSquareCover('v1', 'https://x/1.jpg');
-    await tube.flushSquareCovers();
-    tube.noteSquareCover('v2', 'https://x/2.jpg');
-
-    tube.clearSquareCovers();
-    expect(File(path).existsSync(), isFalse);
-    expect(File('$path.log').existsSync(), isFalse);
-    expect(tube.cachedSquareCover('v2'), isNull);
-  });
+      expect(tube.cachedSquareCover('v1'), isNull);
+      expect(tube.cachedSquareCover('v2'), isNull);
+      expect(await cache.loadAllSquareCovers(), isEmpty);
+      expect(await cache.coverByKey('https://x/1.jpg'), isNull);
+    },
+  );
 }

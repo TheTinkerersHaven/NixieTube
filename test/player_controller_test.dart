@@ -13,6 +13,7 @@ import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/core/player/player_controller.dart';
 import 'package:nixietube/core/player/player_engine.dart';
 import 'package:nixietube/core/player/player_state.dart';
+import 'package:nixietube/sys/platform_features.dart';
 
 // Fixture numbers, named: each test reads as intent rather than raw
 // milliseconds and decibels.
@@ -49,6 +50,11 @@ const _overMaxVolume = 150;
 
 /// The seek the retry and restart tests resume from, in milliseconds.
 const _seekTargetMs = 42000;
+
+/// How many seeks a still-opening backend drops before one lands, and
+/// how many retry windows the test waits through for the landing one.
+const _droppedSeeks = 3;
+const _retryWindowFactor = 4;
 
 /// The year stamped on the queue file to prove it is never rewritten.
 const _queueFileYear = 2001;
@@ -134,8 +140,19 @@ const _veryLoudLoudnessDb = 30.0;
 /// A master far enough below the reference to ask for more than the cap.
 const _veryQuietLoudnessDb = -30.0;
 
+/// The correction the cap allows, in dB, either way.
+const _cappedGainDb = 12.0;
+
 /// Slack for comparing the decibel corrections, which go through a `pow`.
 const _exactTolerance = 1e-9;
+
+/// The volume a 6 dB boost from [_defaultVolume] reaches: 80 × 10^(6/20) =
+/// 159.6, past full scale and taken up by the engine where the host allows.
+const _boostedVolume = 160;
+
+/// What a full slider under the whole 12 dB correction asks for:
+/// 100 × 10^(12/20) = 398, which the engine then bounds to the host.
+const _cappedBoostVolume = 398;
 
 /// The unattenuated volume the slider sits at.
 const _defaultVolume = 80;
@@ -152,43 +169,29 @@ const _unityCeilingPercent = 100;
 /// mpv's amplitude ceiling: (130/100)³ ≈ 2.19, as a percentage.
 const _mpvCeilingPercent = 219;
 
-/// The fixed headroom the normaliser holds below full scale, in dB.
-/// Mirrors `_normalizationReserveDb` in the controller.
-const _reserveDb = 6.0;
+/// The boost mpv's ceiling admits above unity, in dB: 20·log10(2.19) ≈ 6.8.
+const _mpvBoostDb = 6.8;
 
-/// The normalisation cap on a unity-ceiling host: the reserve alone, since
-/// the ceiling admits no boost above unity.
-const _unityCapDb = 6.0;
+/// Tolerance for comparisons against the rounded [_mpvBoostDb].
+const _mpvBoostTolerance = 0.01;
 
-/// The normalisation cap on mpv: reserve + the ceiling's own +6.8 dB,
-/// clamped to the absolute 12 dB maximum.
-const _mpvCapDb = 12.0;
+/// Positions and timings used by the deferred-seek tests: the seek parked
+/// while the stream opens, the one that arrives while it is applied, the
+/// pause that lets the open reach each step, and the short settle after.
+const _parkedSeekMs = 4000;
+const _earlyDropSeekMs = 2000;
+const _veryEarlySeekMs = 500;
+const _midTrackMs = 60000;
+const _lateSeekMs = 100000;
+const _gateHoldMs = 50;
+const _stepSettleMs = 100;
 
-/// The effective reserve on mpv: cap minus the ceiling's own boost.
-const _mpvReserveDb = 5.2;
-
-/// Tolerance for comparisons against the rounded [_mpvReserveDb].
-const _mpvReserveTolerance = 0.01;
-
-// Expected engine volumes at [_defaultVolume] (80), rounded.
-//
-// Mobile (ceiling 100, cap 6, reserve 6):
-//   reference (loudnessDb=0):   80 × 10^((0-6)/20)    = 40
-//   loud (loudnessDb=+6):       80 × 10^((-6-6)/20)   = 20
-//   quiet (loudnessDb=-6):      80 × 10^((+6-6)/20)   = 80
-//   unknown loudness:           80 × 10^(-6/20)       = 40
-//
-// Desktop (ceiling 219, cap 12, reserve 5.2):
-//   reference:                  80 × 10^(-5.2/20)     = 44
-//   widest boost (capped +12):  80 × 10^((12-5.2)/20) = 175
-//   widest cut (capped -12):    80 × 10^((-12-5.2)/20) = 11
-
-const _mobileReferenceVolume = 40;
-const _mobileLoudVolume = 20;
-const _mobileQuietVolume = 80;
-const _desktopReferenceVolume = 44;
-const _desktopMaxBoostVolume = 175;
-const _desktopMaxCutVolume = 11;
+/// Headroom a unity player leaves at the default 80 % slider, in dB, and
+/// the volume that leaves it (20·log10(100/80) ≈ 1.938 dB).
+const _unityHeadroomBoostDb = 1.938;
+const _unityVolumeAtHeadroom = 99;
+const _gainTolerance = 0.01;
+const _volumeTolerance = 1;
 
 class FakeEngine implements PlayerEngine {
   final List<PlayerEngineListener> listeners = [];
@@ -355,6 +358,41 @@ Track _track(String id, {int secs = 200, String artist = 'A'}) => Track(
   artists: [ArtistRef(artist)],
   durationSec: secs,
 );
+
+/// A backend that holds a seek until [gate] completes, so a test can seek
+/// again while a parked seek is still being applied to the engine.
+class _BlockingSeekEngine extends FakeEngine {
+  final Completer<void> gate = Completer<void>();
+
+  @override
+  Future<void> seekTo(int ms) async {
+    if (ms == _parkedSeekMs) await gate.future;
+    pos = ms;
+  }
+}
+
+class _VeryEarlyDroppingEngine extends FakeEngine {
+  @override
+  Future<void> seekTo(int ms) async {
+    seekCalls++;
+    if (ms == _veryEarlySeekMs) return;
+
+    pos = ms;
+  }
+}
+
+/// A backend that drops every seek to the early position, the way one
+/// that has not finished opening its stream does, but still takes a later
+/// seek. The early seek must not pin the bar or swallow the next one.
+class _EarlyDroppingEngine extends FakeEngine {
+  @override
+  Future<void> seekTo(int ms) async {
+    seekCalls++;
+    if (ms == _earlyDropSeekMs) return;
+
+    pos = ms;
+  }
+}
 
 PlayerController _controller(
   FakeEngine engine, {
@@ -1169,6 +1207,165 @@ void main() {
       expect(c.state.volume, 0);
     });
 
+    test('a seek to the start followed by a later seek is accepted', () async {
+      final engine = FakeEngine();
+      final c = _controller(engine);
+      c.playTracks([_track('v1')]);
+      await _settle();
+      c.seekTo(0);
+      await _settle();
+      expect(c.state.positionMs, 0);
+      c.seekTo(_midTrackMs);
+      await _settle();
+      expect(c.state.positionMs, _midTrackMs);
+      expect(engine.pos, _midTrackMs);
+    });
+
+    test('a later seek after an early one is accepted', () async {
+      final engine = FakeEngine();
+      final c = _controller(engine);
+      c.playTracks([_track('v1')]);
+      await _settle();
+      c.seekTo(_earlyDropSeekMs);
+      await _settle();
+      expect(c.state.positionMs, _earlyDropSeekMs);
+      expect(engine.pos, _earlyDropSeekMs);
+      c.seekTo(_midTrackMs);
+      await _settle();
+      expect(c.state.positionMs, _midTrackMs);
+      expect(engine.pos, _midTrackMs);
+    });
+
+    test('a later seek is accepted when an early seek never lands', () async {
+      final engine = _EarlyDroppingEngine();
+      final c = _controller(engine);
+      c.playTracks([_track('v1')]);
+      await _settle();
+      c.seekTo(_earlyDropSeekMs);
+      await _settle();
+      expect(c.state.positionMs, _earlyDropSeekMs);
+      expect(engine.pos, isZero, reason: 'the early seek was dropped');
+
+      c.seekTo(_midTrackMs);
+      await _settle();
+      expect(c.state.positionMs, _midTrackMs);
+      expect(engine.pos, _midTrackMs);
+    });
+
+    test(
+      'a seek parked while the stream opens is applied when it lands',
+      () async {
+        final engine = FakeEngine();
+        final gate = Completer<ResolvedStream>();
+        final c = PlayerController(
+          engine: engine,
+          tube: FakeTube(),
+          resolveStream: (id) => gate.future,
+          configDirPath: Directory.systemTemp
+              .createTempSync('nt-player-deferred-seek')
+              .path,
+        );
+        addTearDown(c.dispose);
+        c.playTracks([_track('v1')]);
+        await Future<void>.delayed(const Duration(milliseconds: _gateHoldMs));
+        expect(c.state.loading, isTrue);
+
+        // Asked for while the open is still in flight: it is parked, not lost.
+        c.seekTo(_parkedSeekMs);
+        expect(c.state.positionMs, _parkedSeekMs);
+
+        gate.complete(
+          const ResolvedStream(url: 'https://x/v1', bitrate: _opusBitrateBps),
+        );
+        await _settle();
+        await Future<void>.delayed(const Duration(milliseconds: _stepSettleMs));
+        expect(c.state.loading, isFalse);
+        expect(c.state.positionMs, _parkedSeekMs);
+        expect(engine.pos, _parkedSeekMs);
+      },
+    );
+
+    test(
+      'a seek that arrives while a parked seek is applied is not lost',
+      () async {
+        final engine = _BlockingSeekEngine();
+        final gate = Completer<ResolvedStream>();
+        final c = PlayerController(
+          engine: engine,
+          tube: FakeTube(),
+          resolveStream: (id) => gate.future,
+          configDirPath: Directory.systemTemp
+              .createTempSync('nt-player-deferred-seek')
+              .path,
+        );
+        addTearDown(c.dispose);
+        c.playTracks([_track('v1')]);
+        await Future<void>.delayed(const Duration(milliseconds: _gateHoldMs));
+        expect(c.state.loading, isTrue);
+
+        // Parked while the open is still resolving, then applied when it lands.
+        c.seekTo(_parkedSeekMs);
+        expect(c.state.positionMs, _parkedSeekMs);
+        gate.complete(
+          const ResolvedStream(url: 'https://x/v1', bitrate: _opusBitrateBps),
+        );
+        await Future<void>.delayed(const Duration(milliseconds: _gateHoldMs));
+        expect(c.state.loading, isTrue);
+
+        // The engine holds the parked seek; a second seek now arrives in the
+        // window between applying it and closing the open. It must be applied
+        // too, not left sitting in the deferred slot behind the first one.
+        c.seekTo(_lateSeekMs);
+        expect(c.state.positionMs, _lateSeekMs);
+
+        engine.gate.complete();
+        await _settle();
+        await Future<void>.delayed(const Duration(milliseconds: _stepSettleMs));
+        expect(c.state.loading, isFalse);
+        expect(c.state.positionMs, _lateSeekMs);
+        expect(engine.pos, _lateSeekMs);
+      },
+    );
+
+    test(
+      'a very early seek that never lands does not block the next seek',
+      () async {
+        // A target inside the arrival window looks landed while the engine
+        // is still at the start; the next seek must not inherit that state.
+        final engine = _VeryEarlyDroppingEngine();
+        final c = _controller(engine);
+        c.playTracks([_track('v1')]);
+        await _settle();
+        c.seekTo(_veryEarlySeekMs);
+        await _settle();
+        expect(c.state.positionMs, _veryEarlySeekMs);
+        expect(engine.pos, isZero, reason: 'the early seek was dropped');
+
+        c.seekTo(_midTrackMs);
+        await _settle();
+        expect(c.state.positionMs, _midTrackMs);
+        expect(engine.pos, _midTrackMs);
+      },
+    );
+
+    test(
+      'a later seek after an early seek that lands only on retry is accepted',
+      () async {
+        final engine = FakeEngine();
+        final c = _controller(engine);
+        c.playTracks([_track('v1')]);
+        await _settle();
+        engine.dropSeeks = 1;
+        c.seekTo(_earlyDropSeekMs);
+        await Future<void>.delayed(seekRetryAfter * 2);
+        expect(engine.pos, _earlyDropSeekMs);
+        c.seekTo(_midTrackMs);
+        await _settle();
+        expect(c.state.positionMs, _midTrackMs);
+        expect(engine.pos, _midTrackMs);
+      },
+    );
+
     test('a seek dropped while the song starts is asked for again', () async {
       // Seeking as a song comes up hands the seek to a player that is still
       // opening its stream, and that one throws it away: the bar showed the
@@ -1189,6 +1386,27 @@ void main() {
       expect(engine.pos, _seekTargetMs);
       expect(c.state.positionMs, _seekTargetMs);
     });
+
+    test(
+      'a seek dropped through a long open is still asked for again',
+      () async {
+        // A backend still opening its stream drops every seek handed to
+        // it meanwhile, and a slow open (HLS manifest, deciphered song)
+        // can outlast a couple of retries: the seek then expired while
+        // the bar showed the target, and the song played from its start.
+        final engine = FakeEngine();
+        final c = _controller(engine);
+        c.playTracks([_track('v1')]);
+        await _settle();
+        engine.dropSeeks = _droppedSeeks;
+        c.seekTo(_seekTargetMs);
+
+        await Future<void>.delayed(seekRetryAfter * _retryWindowFactor);
+        expect(engine.seekCalls, _droppedSeeks + 1);
+        expect(engine.pos, _seekTargetMs);
+        expect(c.state.positionMs, _seekTargetMs);
+      },
+    );
 
     test('a seek that lands is only asked for once', () async {
       final engine = FakeEngine();
@@ -2348,206 +2566,180 @@ void main() {
       expect(c.state.volume, _defaultVolume);
     });
 
-    test('on a unity-ceiling host a loud track comes down and a quiet one comes up', () async {
-      // Mobile: cap 6 dB, reserve 6 dB. The reference sits at the reserve
-      // baseline; a loud master is cut below it and a quiet one lifted to
-      // the slider's own level.
-      final loudEngine = FakeEngine();
-      final loud = gainController(
-        loudEngine,
+    test('a loud track comes down and a quiet one comes up', () async {
+      final engine = FakeEngine();
+      final c = gainController(
+        engine,
         normalize: () => true,
-        ceilingPercent: () => _unityCeilingPercent,
         loudnessDb: _loudLoudnessDb,
       );
-      loud.playTracks([_track('v1')]);
+      c.playTracks([_track('v1')]);
       await _settle();
-      // Correction −6 dB, reserve −6 dB: net −12 dB → 80 × 10^(−12/20) = 20.
-      expect(loudEngine.volume, _mobileLoudVolume);
-      expect(
-        loud.normalizationGainDb,
-        closeTo(-_loudLoudnessDb - _reserveDb, _exactTolerance),
-      );
+      expect(engine.volume, _attenuatedVolume);
+      expect(c.normalizationGainDb, closeTo(-_loudLoudnessDb, _exactTolerance));
 
+      // The other direction: a master below the reference is lifted towards
+      // it, so the toggle no longer only ever takes level away.
       final quietEngine = FakeEngine();
-      final quiet = gainController(
+      final quietC = gainController(
         quietEngine,
         normalize: () => true,
-        ceilingPercent: () => _unityCeilingPercent,
         loudnessDb: _quietLoudnessDb,
       );
-      quiet.playTracks([_track('v2')]);
+      quietC.playTracks([_track('v2')]);
       await _settle();
-      // Correction +6 dB, reserve −6 dB: net 0 dB → the slider's own level.
-      expect(quietEngine.volume, _mobileQuietVolume);
+      expect(quietEngine.volume, _boostedVolume);
       expect(
-        quiet.normalizationGainDb,
-        closeTo(-_quietLoudnessDb - _reserveDb, _exactTolerance),
+        quietC.normalizationGainDb,
+        closeTo(-_quietLoudnessDb, _exactTolerance),
       );
       // The state keeps the slider's own value, so the bar still reads what
       // the user set.
-      expect(quiet.state.volume, _defaultVolume);
+      expect(quietC.state.volume, _defaultVolume);
       // The loudness the resolver reported is on the state too, which is
       // where the pill reads it.
-      expect(quiet.state.quality?.loudnessDb, _quietLoudnessDb);
+      expect(quietC.state.quality?.loudnessDb, _quietLoudnessDb);
     });
 
-    test('on a unity-ceiling host the correction stops at the cap', () async {
-      // Cap is 6 dB on mobile: a master 30 dB off the reference is corrected
-      // by only 6 dB, then the reserve is taken off.
+    test('the correction stops at the cap in both directions', () async {
       final loud = gainController(
         FakeEngine(),
         normalize: () => true,
-        ceilingPercent: () => _unityCeilingPercent,
         loudnessDb: _veryLoudLoudnessDb,
       );
       loud.playTracks([_track('v1')]);
       await _settle();
       expect(
         loud.normalizationGainDb,
-        closeTo(-_unityCapDb - _reserveDb, _exactTolerance),
+        closeTo(-_cappedGainDb, _exactTolerance),
       );
 
       final quiet = gainController(
         FakeEngine(),
         normalize: () => true,
-        ceilingPercent: () => _unityCeilingPercent,
         loudnessDb: _veryQuietLoudnessDb,
       );
       quiet.playTracks([_track('v2')]);
       await _settle();
       expect(
         quiet.normalizationGainDb,
-        closeTo(_unityCapDb - _reserveDb, _exactTolerance),
+        closeTo(_cappedGainDb, _exactTolerance),
       );
     });
 
-    test('on a unity-ceiling host the widest boost lands at the ceiling at full slider', () async {
-      // At slider 100, a track needing the full +6 dB cap asks for
-      // 100 × 10^((6-6)/20) = 100 — exactly unity, no clipping.
+    test('a boost passes full scale, and the host bounds how far', () async {
       final engine = FakeEngine();
       final c = gainController(
         engine,
         normalize: () => true,
-        ceilingPercent: () => _unityCeilingPercent,
         loudnessDb: _veryQuietLoudnessDb,
       );
       c.setVolume(100);
       c.playTracks([_track('v1')]);
       await _settle();
-      expect(c.normalizationGainDb, closeTo(0, _exactTolerance));
-      expect(engine.volume, 100);
+
+      // The controller asks for the whole correction; clipping it to the
+      // fader is what left quiet tracks quiet at the top of the slider.
+      expect(engine.volume, _cappedBoostVolume);
+      // The desktop player amplifies; a phone player lands at full scale.
+      expect(engineVolumeCeiling(AppPlatform.linux), greaterThan(100));
+      expect(engineVolumeCeiling(AppPlatform.android), 100);
     });
 
-    test('on an amplifying host a loud track comes down and a quiet one comes up', () async {
-      // Desktop (mpv): cap 12 dB, reserve ≈5.2 dB. The wider cap lets both
-      // directions correct further than on mobile.
-      final loudEngine = FakeEngine();
-      final loud = gainController(
-        loudEngine,
-        normalize: () => true,
-        ceilingPercent: () => _mpvCeilingPercent,
-        loudnessDb: _loudLoudnessDb,
-      );
-      loud.playTracks([_track('v1')]);
-      await _settle();
-      // Correction −6 dB, reserve −5.2 dB: net −11.2 dB.
-      expect(
-        loud.normalizationGainDb,
-        closeTo(-_loudLoudnessDb - _mpvReserveDb, _mpvReserveTolerance),
-      );
+    test(
+      'on a unity-ceiling host cuts land in full and boosts stop at headroom',
+      () async {
+        // A phone player stops at unity. A loud master is turned down by
+        // exactly what sits above the reference, not by that plus a reserve,
+        // and a quiet one can only be lifted by the headroom the slider
+        // leaves before full scale — at 80 % about 1.9 dB, at full scale
+        // none, because there is no headroom left to spend.
+        final loud = gainController(
+          FakeEngine(),
+          normalize: () => true,
+          ceilingPercent: () => _unityCeilingPercent,
+          loudnessDb: _loudLoudnessDb,
+        );
+        loud.playTracks([_track('v1')]);
+        await _settle();
+        expect(
+          loud.normalizationGainDb,
+          closeTo(-_loudLoudnessDb, _exactTolerance),
+        );
+        expect(loud.engineVolume, _attenuatedVolume);
 
-      final quietEngine = FakeEngine();
-      final quiet = gainController(
-        quietEngine,
-        normalize: () => true,
-        ceilingPercent: () => _mpvCeilingPercent,
-        loudnessDb: _quietLoudnessDb,
-      );
-      quiet.playTracks([_track('v2')]);
-      await _settle();
-      // Correction +6 dB, reserve −5.2 dB: net +0.8 dB.
-      expect(
-        quiet.normalizationGainDb,
-        closeTo(-_quietLoudnessDb - _mpvReserveDb, _mpvReserveTolerance),
-      );
-    });
+        final quiet = gainController(
+          FakeEngine(),
+          normalize: () => true,
+          ceilingPercent: () => _unityCeilingPercent,
+          loudnessDb: _quietLoudnessDb,
+        );
+        quiet.playTracks([_track('v2')]);
+        await _settle();
+        // 20·log10(100/80) ≈ 1.938 dB of headroom at the default 80 %.
+        expect(
+          quiet.normalizationGainDb,
+          closeTo(_unityHeadroomBoostDb, _gainTolerance),
+        );
+        expect(
+          quiet.engineVolume,
+          closeTo(_unityVolumeAtHeadroom, _volumeTolerance),
+        );
 
-    test('on an amplifying host the correction stops at the cap', () async {
-      final loudEngine = FakeEngine();
-      final loud = gainController(
-        loudEngine,
-        normalize: () => true,
-        ceilingPercent: () => _mpvCeilingPercent,
-        loudnessDb: _veryLoudLoudnessDb,
-      );
-      loud.playTracks([_track('v1')]);
-      await _settle();
-      expect(
-        loud.normalizationGainDb,
-        closeTo(-_mpvCapDb - _mpvReserveDb, _mpvReserveTolerance),
-      );
-      expect(loudEngine.volume, _desktopMaxCutVolume);
+        // At full scale a unity player has no headroom left to boost into.
+        final full = gainController(
+          FakeEngine(),
+          normalize: () => true,
+          ceilingPercent: () => _unityCeilingPercent,
+          loudnessDb: _quietLoudnessDb,
+        );
+        full.setVolume(100);
+        full.playTracks([_track('v3')]);
+        await _settle();
+        expect(full.normalizationGainDb, closeTo(0, _exactTolerance));
+        expect(full.engineVolume, 100);
+      },
+    );
 
-      final quietEngine = FakeEngine();
-      final quiet = gainController(
-        quietEngine,
-        normalize: () => true,
-        ceilingPercent: () => _mpvCeilingPercent,
-        loudnessDb: _veryQuietLoudnessDb,
-      );
-      quiet.playTracks([_track('v2')]);
-      await _settle();
-      expect(
-        quiet.normalizationGainDb,
-        closeTo(_mpvCapDb - _mpvReserveDb, _mpvReserveTolerance),
-      );
-      expect(quietEngine.volume, _desktopMaxBoostVolume);
-    });
+    test(
+      'on an amplifying host a boost stops at the ceiling',
+      () async {
+        // mpv reaches 219 % of full scale, about +6.8 dB. The widest boost
+        // the cap allows lands exactly on the ceiling at a full slider
+        // instead of asking for more than the host can take.
+        final veryQuiet = gainController(
+          FakeEngine(),
+          normalize: () => true,
+          ceilingPercent: () => _mpvCeilingPercent,
+          loudnessDb: _veryQuietLoudnessDb,
+        );
+        veryQuiet.setVolume(100);
+        veryQuiet.playTracks([_track('v1')]);
+        await _settle();
+        // +12 dB of correction capped by the host's ~+6.8 dB at a full
+        // slider, which is exactly the ceiling's own amplitude.
+        expect(
+          veryQuiet.normalizationGainDb,
+          closeTo(_mpvBoostDb, _mpvBoostTolerance),
+        );
+        expect(veryQuiet.engineVolume, _mpvCeilingPercent);
+      },
+    );
 
-    test('on an amplifying host the widest boost lands at the ceiling at full slider', () async {
-      // At slider 100, a track needing the full +12 dB cap asks for
-      // 100 × 10^((12-5.2)/20) ≈ 219 — exactly mpv's ceiling.
+    test('an unknown loudness gets no correction', () async {
+      // A downloaded file (or an HLS recovery) carries no loudness. Guessing
+      // a cut for it would make it quieter than the user set; with no data
+      // there is no correction, and it plays at the slider.
       final engine = FakeEngine();
       final c = gainController(
         engine,
         normalize: () => true,
-        ceilingPercent: () => _mpvCeilingPercent,
-        loudnessDb: _veryQuietLoudnessDb,
-      );
-      c.setVolume(100);
-      c.playTracks([_track('v1')]);
-      await _settle();
-      expect(engine.volume, _mpvCeilingPercent);
-    });
-
-    test('an unknown loudness sits at the reserve baseline', () async {
-      // A downloaded file (or an HLS recovery) carries no loudness. It gets
-      // the reserve alone, sitting on the same baseline as a reference track.
-      final mobileEngine = FakeEngine();
-      final mobile = gainController(
-        mobileEngine,
-        normalize: () => true,
         ceilingPercent: () => _unityCeilingPercent,
       );
-      mobile.playTracks([_track('v1')]);
+      c.playTracks([_track('v1')]);
       await _settle();
-      expect(mobile.normalizationGainDb, closeTo(-_reserveDb, _exactTolerance));
-      expect(mobileEngine.volume, _mobileReferenceVolume);
-
-      final desktopEngine = FakeEngine();
-      final desktop = gainController(
-        desktopEngine,
-        normalize: () => true,
-        ceilingPercent: () => _mpvCeilingPercent,
-      );
-      desktop.playTracks([_track('v2')]);
-      await _settle();
-      // On desktop the effective reserve is cap − boostDb ≈ 5.2 dB.
-      expect(
-        desktop.normalizationGainDb,
-        closeTo(-_mpvReserveDb, _mpvReserveTolerance),
-      );
-      expect(desktopEngine.volume, _desktopReferenceVolume);
+      expect(c.normalizationGainDb, isNull);
+      expect(engine.volume, _defaultVolume);
     });
 
     test('nothing is corrected unless normalisation is on', () async {
@@ -2565,12 +2757,12 @@ void main() {
 
     test('the correction is off unless asked for', () async {
       final engine = FakeEngine();
+      const loudnessDb = 6.0;
       var normalize = false;
       final c = gainController(
         engine,
         normalize: () => normalize,
-        ceilingPercent: () => _unityCeilingPercent,
-        loudnessDb: _loudLoudnessDb,
+        loudnessDb: loudnessDb,
       );
       c.playTracks([_track('v1')]);
       await _settle();
@@ -2581,7 +2773,7 @@ void main() {
       normalize = true;
       c.refreshGain();
       await _settle();
-      expect(engine.volume, _mobileLoudVolume);
+      expect(engine.volume, _attenuatedVolume);
     });
 
     test('the trim applies with no track loaded', () async {
@@ -2602,6 +2794,8 @@ void main() {
 
     test("a skip re-applies the new track's own loudness", () async {
       final engine = FakeEngine();
+      // A master sitting exactly at the reference leaves the volume alone,
+      // so the skip below is what moves it.
       var loudness = 0.0;
       final c = PlayerController(
         engine: engine,
@@ -2613,7 +2807,6 @@ void main() {
           loudnessDb: id == 'v2' ? _loudLoudnessDb : loudness,
         ),
         normalizeLoudness: () => true,
-        volumeCeilingPercent: () => _unityCeilingPercent,
         configDirPath: Directory.systemTemp
             .createTempSync('nt-player-skip-gain')
             .path,
@@ -2621,14 +2814,12 @@ void main() {
       addTearDown(c.dispose);
       c.playTracks([_track('v1')]);
       await _settle();
-      // Reference track: correction 0, reserve −6 dB → 40.
-      expect(engine.volume, _mobileReferenceVolume);
+      expect(engine.volume, _defaultVolume);
 
       loudness = _loudLoudnessDb;
       c.playTracks([_track('v1'), _track('v2')], 1);
       await _settle();
-      // Loud track: correction −6, reserve −6 dB → 20.
-      expect(engine.volume, _mobileLoudVolume);
+      expect(engine.volume, _attenuatedVolume);
     });
 
     test('a stopped queue forgets the loudness', () async {
@@ -2636,7 +2827,6 @@ void main() {
       final c = gainController(
         engine,
         normalize: () => true,
-        ceilingPercent: () => _unityCeilingPercent,
         loudnessDb: _loudLoudnessDb,
       );
       c.playTracks([_track('v1')]);

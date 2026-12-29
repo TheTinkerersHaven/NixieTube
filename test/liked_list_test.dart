@@ -7,6 +7,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/artwork/artwork_store.dart';
@@ -16,10 +17,14 @@ import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/core/player/player_controller.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/screens/artist_playlist_detail_screen.dart';
 import 'package:nixietube/ui/screens/home_screen.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
+import 'package:nixietube/ui/state/artist_playlist_providers.dart';
+import 'package:nixietube/ui/state/player_providers.dart'
+    show playerControllerProvider;
 import 'package:nixietube/ui/theme.dart' show sectionHeaderGap;
 import 'package:nixietube/ui/widgets/cards.dart';
-import 'package:provider/provider.dart';
 
 import 'fakes.dart';
 
@@ -45,6 +50,9 @@ const _gapTolerancePx = 4;
 
 /// Cards the skeleton fills the phone grid with: three rows of three.
 const _gridCardCount = 9;
+
+/// Pumps needed for a liked-list landing to refresh an open page.
+const _pageRefreshTurns = 6;
 
 /// A tube that never reaches the network.
 class _QuietTube extends InnerTube {
@@ -218,6 +226,30 @@ Future<AppState> _boot(
   return state;
 }
 
+/// Pumps the opened detail page and lets its first load land.
+Future<void> _showOpenedPage(WidgetTester tester, AppState state) async {
+  await tester.pumpWidget(
+    detailPageHost(
+      state: state,
+      tube: state.tube,
+      child: const ArtistPlaylistDetailScreen(),
+    ),
+  );
+  await tester.pump();
+  await tester.pump(const Duration(milliseconds: 20));
+}
+
+/// The playlist page the mounted screen is showing, or null while loading.
+PlaylistDetail? _shownPage(WidgetTester tester, AppState state) {
+  final container = ProviderScope.containerOf(
+    tester.element(find.byType(ArtistPlaylistDetailScreen)),
+  );
+  final item = state.detailItem;
+  if (item == null) return null;
+
+  return container.read(playlistDetailProvider(item)).value;
+}
+
 void main() {
   test('the liked songs card shows the playlist own cover', () async {
     final state = await _boot(_ShortLibrary());
@@ -280,39 +312,47 @@ void main() {
     expect(state.playlists.map((p) => p.id), contains('__liked'));
   });
 
-  test('an open liked page fills when the list lands', () async {
+  testWidgets('an open liked page fills when the list lands', (tester) async {
     final api = _GatedLikedLibrary();
     final state = await _boot(api, wait: false);
     // The page is opened while the list is still on the wire: it shows
     // an empty list...
     state.openPlaylistById(likedPlaylistId);
-    await Future<void>.delayed(const Duration(milliseconds: 20));
-    expect(state.detailOf(state.detailItem).playlist?.tracks, isEmpty);
+    await _showOpenedPage(tester, state);
+    expect(_shownPage(tester, state)?.tracks, isEmpty);
 
-    // ...and the landing list republishes it instead of leaving the page
+    // ...and the landing list refreshes it instead of leaving the page
     // empty until it is reopened.
     api.gate.complete();
-    await Future<void>.delayed(const Duration(milliseconds: 20));
-    expect(state.detailOf(state.detailItem).playlist?.tracks, hasLength(3));
+    for (var i = 0; i < _pageRefreshTurns; i++) {
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    expect(_shownPage(tester, state)?.tracks, hasLength(3));
   });
 
-  test('the liked playlist page paints its cover, not a mosaic', () async {
+  testWidgets('the liked playlist page paints its cover, not a mosaic', (
+    tester,
+  ) async {
     final state = await _boot(_ShortLibrary());
     // The cover lands after the library load.
-    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 50)),
+    );
     final liked = state.playlists.firstWhere((p) => p.id == '__liked');
     expect(liked.art, 'https://x/cover-576.png');
 
     await state.openPlaylist(liked);
-    await Future<void>.delayed(const Duration(milliseconds: 50));
-    final page = state.detailOf(state.detailItem).playlist;
+    await _showOpenedPage(tester, state);
+    final page = _shownPage(tester, state);
 
     // One image, the list's own cover: the page never builds a collage
     // out of the first songs.
     expect(page?.thumbnails.map((t) => t.url), ['https://x/cover-576.png']);
   });
 
-  test('the liked playlist page says when songs are missing', () async {
+  testWidgets('the liked playlist page says when songs are missing', (
+    tester,
+  ) async {
     final state = await _boot(_ShortLibrary());
     expect(state.likedLoadNote, '3 of 524 songs loaded');
 
@@ -322,24 +362,24 @@ void main() {
     // The playlist's own count, the way YouTube Music reports it.
     expect(liked.itemCount, _librarySongCount);
     await state.openPlaylist(liked);
-    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await _showOpenedPage(tester, state);
 
     expect(
-      state.detailOf(state.detailItem).playlist?.subtitle,
+      _shownPage(tester, state)?.subtitle,
       'Automatic playlist · 3 of 524 songs loaded',
     );
   });
 
-  test('a complete list needs no note', () async {
+  testWidgets('a complete list needs no note', (tester) async {
     final state = await _boot(_ShortLibrary(count: 3));
     expect(state.likedLoadNote, isNull);
 
     final liked = state.playlists.firstWhere((p) => p.id == '__liked');
     await state.openPlaylist(liked);
-    await Future<void>.delayed(const Duration(milliseconds: 50));
+    await _showOpenedPage(tester, state);
 
     expect(
-      state.detailOf(state.detailItem).playlist?.subtitle,
+      _shownPage(tester, state)?.subtitle,
       'Automatic playlist',
     );
   });
@@ -354,9 +394,14 @@ void main() {
     // shows.
     final state = await _boot(_ShortLibrary(songs: _shortLibrarySongs));
     await tester.pumpWidget(
-      ChangeNotifierProvider.value(
-        value: state,
-        child: const MaterialApp(home: Scaffold(body: HomeScreen())),
+      ProviderScope(
+        overrides: [
+          appStateProvider.overrideWith(() => state),
+          playerControllerProvider.overrideWithValue(state.player),
+        ],
+        child: const MaterialApp(
+          home: Scaffold(body: HomeScreen()),
+        ),
       ),
     );
     await tester.pump();
@@ -378,9 +423,14 @@ void main() {
     // shows.
     final state = await _boot(_ShortLibrary(songs: _shortLibrarySongs));
     await tester.pumpWidget(
-      ChangeNotifierProvider.value(
-        value: state,
-        child: const MaterialApp(home: Scaffold(body: HomeScreen())),
+      ProviderScope(
+        overrides: [
+          appStateProvider.overrideWith(() => state),
+          playerControllerProvider.overrideWithValue(state.player),
+        ],
+        child: const MaterialApp(
+          home: Scaffold(body: HomeScreen()),
+        ),
       ),
     );
     await tester.pump();
@@ -408,9 +458,14 @@ void main() {
       feed: _DiscoverTube(),
     );
     await tester.pumpWidget(
-      ChangeNotifierProvider.value(
-        value: state,
-        child: const MaterialApp(home: Scaffold(body: HomeScreen())),
+      ProviderScope(
+        overrides: [
+          appStateProvider.overrideWith(() => state),
+          playerControllerProvider.overrideWithValue(state.player),
+        ],
+        child: const MaterialApp(
+          home: Scaffold(body: HomeScreen()),
+        ),
       ),
     );
     // Discover is seeded by the radios the liked songs kick off.
@@ -454,9 +509,14 @@ void main() {
     // Pins count toward the slots and the row count too.
     state.togglePin(ShelfItem.song(state.liked.first));
     await tester.pumpWidget(
-      ChangeNotifierProvider.value(
-        value: state,
-        child: const MaterialApp(home: Scaffold(body: HomeScreen())),
+      ProviderScope(
+        overrides: [
+          appStateProvider.overrideWith(() => state),
+          playerControllerProvider.overrideWithValue(state.player),
+        ],
+        child: const MaterialApp(
+          home: Scaffold(body: HomeScreen()),
+        ),
       ),
     );
     await tester.pump();

@@ -5,13 +5,13 @@
 // listens to the download cache itself: a download finishing repaints the
 // mark without the row above it listening to every step.
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:nixietube/ui/app_state.dart';
-import 'package:provider/provider.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
 
 /// A download-done icon for [videoId], or nothing at all while the song is
 /// not kept.
-class DownloadedMark extends StatelessWidget {
+class DownloadedMark extends ConsumerWidget {
   /// Creates the mark; [gap] is the space between it and the name before it.
   const DownloadedMark({
     super.key,
@@ -30,8 +30,10 @@ class DownloadedMark extends StatelessWidget {
   final double gap;
 
   @override
-  Widget build(BuildContext context) {
-    final downloads = context.read<AppState>().downloads;
+  Widget build(BuildContext context, WidgetRef ref) {
+    final downloads = ref.watch(
+      appShellStateProvider.select((s) => s.downloads),
+    );
     if (downloads == null) return const SizedBox.shrink();
     final scheme = Theme.of(context).colorScheme;
 

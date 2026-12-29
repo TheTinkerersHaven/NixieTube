@@ -8,17 +8,19 @@
 
 import 'dart:async';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart' hide RepeatMode;
 import 'package:nixietube/core/models/models.dart';
-import 'package:nixietube/core/models/stream_quality.dart';
 import 'package:nixietube/core/player/player_state.dart';
-import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/sys/haptics.dart';
 import 'package:nixietube/ui/screens/now_playing_screen.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
+import 'package:nixietube/ui/state/player_providers.dart';
+import 'package:nixietube/ui/widgets/more_menu_button.dart';
 import 'package:nixietube/ui/widgets/player_dock.dart';
 import 'package:nixietube/ui/widgets/share_action.dart';
 import 'package:nixietube/ui/widgets/track_row.dart';
-import 'package:provider/provider.dart';
 
 /// The stage's tabs in the order the desktop shows them: the same running
 /// order as the phone's sheet (Up next, then Lyrics, then Info), which is
@@ -103,7 +105,7 @@ M3EToggleButtonDecoration _paneStripDecoration(ColorScheme scheme) {
 }
 
 /// Desktop layout for Now Playing.
-class NowPlayingDesktop extends StatelessWidget {
+class NowPlayingDesktop extends ConsumerWidget {
   /// Takes the track the stage shows and the four facts that decide which of
   /// the header's actions are offered.
   const NowPlayingDesktop({
@@ -141,12 +143,14 @@ class NowPlayingDesktop extends StatelessWidget {
   final int? sleepEndsAt;
 
   @override
-  Widget build(BuildContext context) {
-    final state = context.read<AppState>();
-    final sourceName = context.select<AppState, String>(
-      (s) => s.playerState.queueSourceName,
+  Widget build(BuildContext context, WidgetRef ref) {
+    final sourceName = ref.watch(
+      playerStateProvider.select((s) => s.queueSourceName),
     );
-    final tab = context.select<AppState, int>((s) => s.nowPlayingTabIndex);
+    final tab = ref.watch(
+      nowPlayingUiStateProvider.select((s) => s.nowPlayingTabIndex),
+    );
+    final state = ref.read(appStateProvider.notifier);
     final isLyricsTab = tab == 1;
 
     return Column(
@@ -291,11 +295,11 @@ class _DesktopTabStrip extends StatelessWidget {
       size: _stripSize,
       semanticLabel: 'Now Playing tabs',
       selectedIndex: selected,
-      onSelectedIndexChanged: (i) {
+      onSelectedIndexChanged: Haptics.selectIndexThen((i) {
         // Selection-required: tapping the active pane keeps it.
         if (i == null) return;
         onSelect(_desktopTabOrder[i]);
-      },
+      }),
       actions: [
         for (var i = 0; i < _desktopTabLabels.length; i++)
           M3EToggleButtonGroupAction(
@@ -332,7 +336,7 @@ class _HeaderIconButton extends StatelessWidget {
     return IconButton(
       icon: Icon(icon),
       tooltip: tooltip,
-      onPressed: onPressed,
+      onPressed: Haptics.tapThen(onPressed),
       style: IconButton.styleFrom(
         // The mobile view's glass over the cover-tinted wash, with the same
         // hairline edge: neutral, so the accent stays on the pane in view.
@@ -351,18 +355,16 @@ class _HeaderIconButton extends StatelessWidget {
 /// Where the queue comes from, stacked as an editorial lockup: the eyebrow
 /// names the relationship, the source carries the weight, and the stream's
 /// quality trails it as telemetry rather than sitting among the buttons.
-class _SourceLockup extends StatelessWidget {
+class _SourceLockup extends ConsumerWidget {
   const _SourceLockup({required this.source});
 
   final String source;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final quality = context.select<AppState, StreamQuality?>(
-      (s) => s.playerState.quality,
-    );
+    final quality = ref.watch(playerStateProvider.select((s) => s.quality));
     final stream = quality == null || quality.isEmpty ? null : quality.label;
     final muted = scheme.onSurfaceVariant;
 
@@ -412,7 +414,7 @@ class _SourceLockup extends StatelessWidget {
 
 /// The title row's overflow: everything about the song that is not a
 /// transport control.
-class _NowMenuButton extends StatelessWidget {
+class _NowMenuButton extends ConsumerWidget {
   const _NowMenuButton({
     required this.track,
     required this.signedIn,
@@ -430,132 +432,111 @@ class _NowMenuButton extends StatelessWidget {
   final int? sleepEndsAt;
 
   @override
-  Widget build(BuildContext context) {
-    final seamless = context.select<AppState, bool>(
-      (s) => s.config.seamlessPlayback,
+  Widget build(BuildContext context, WidgetRef ref) {
+    final seamless = ref.watch(
+      configStateProvider.select((s) => s.seamlessPlayback),
     );
     final scheme = Theme.of(context).colorScheme;
+    final state = ref.read(appStateProvider.notifier);
+    final download = downloadEntry(state, track);
 
-    return M3EPopupMenuButton<NowMenuAction>(
-      tooltip: 'More actions',
-      style: const M3EMenuStyle(maxWidth: 360),
-      icon: const Icon(Icons.more_vert_rounded),
-      // The same circle as every other header control; the trigger would
-      // otherwise be a size smaller than the row it sits in.
-      triggerDecoration: M3EButtonDecoration(
-        fixedSize: const Size.square(_headerControlHeight),
-        padding: EdgeInsets.zero,
-        borderRadius: _headerControlHeight / 2,
-        backgroundColor: WidgetStatePropertyAll(nowPlayingGlass()),
+    // The same glass circle as the other header controls, and the same
+    // MoreMenuButton component the phone and the album/playlist pages use;
+    // only the trigger's container is the header's.
+    return MoreMenuButton(
+      menuStyle: const M3EMenuStyle(maxWidth: 360),
+      onOpen: Haptics.tap,
+      triggerStyle: ButtonStyle(
         foregroundColor: WidgetStatePropertyAll(scheme.onSurfaceVariant),
+        backgroundColor: WidgetStatePropertyAll(nowPlayingGlass()),
         side: WidgetStatePropertyAll(nowPlayingGlassEdge()),
+        shape: const WidgetStatePropertyAll(StadiumBorder()),
+        padding: const WidgetStatePropertyAll(EdgeInsets.zero),
+        minimumSize: const WidgetStatePropertyAll(
+          Size.square(_headerControlHeight),
+        ),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
       ),
-      onSelected: (action) => unawaited(handleNowMenu(context, action, track)),
-      itemBuilder: (context) => [
-        const M3EPopupMenuItem<NowMenuAction>(
-          value: NowMenuAction.shareLink,
-          child: Row(
-            children: [
-              Icon(Icons.link_rounded),
-              SizedBox(width: 12),
-              Text('Copy link'),
-            ],
-          ),
+      menuChildren: [
+        M3EMenuItemButton(
+          leadingIcon: const Icon(Icons.link_rounded),
+          onPressed: () {
+            Haptics.tap();
+            unawaited(handleNowMenu(context, NowMenuAction.shareLink, track));
+          },
+          child: const Text('Copy link'),
         ),
         if (shareEntryAvailable())
-          M3EPopupMenuItem<NowMenuAction>(
-            onTap: () => unawaited(
-              shareOrCopy(
-                context,
-                shareTextForTrack(track),
-                subject: track.title,
+          M3EMenuItemButton(
+            leadingIcon: const Icon(Icons.share_rounded),
+            onPressed: Haptics.tapThen(
+              () => unawaited(
+                shareOrCopy(
+                  context,
+                  shareTextForTrack(track, template: shareTemplateOf(context)),
+                  subject: track.title,
+                ),
               ),
             ),
-            child: const Row(
-              children: [
-                Icon(Icons.share_rounded),
-                SizedBox(width: 12),
-                Text('Share'),
-              ],
+            child: const Text('Share'),
+          ),
+        M3EMenuItemButton(
+          leadingIcon: const Icon(Icons.open_in_new_rounded),
+          onPressed: Haptics.tapThen(
+            () => unawaited(
+              handleNowMenu(context, NowMenuAction.openYoutube, track),
             ),
           ),
-        const M3EPopupMenuItem<NowMenuAction>(
-          value: NowMenuAction.openYoutube,
-          child: Row(
-            children: [
-              Icon(Icons.open_in_new_rounded),
-              SizedBox(width: 12),
-              Text('Open in YouTube'),
-            ],
-          ),
+          child: const Text('Open in YouTube'),
         ),
         if (signedIn && libraryAvailable)
-          M3EPopupMenuItem<NowMenuAction>(
-            onTap: () =>
-                unawaited(context.read<AppState>().openPlaylistDialog(track)),
-            child: const Row(
-              children: [
-                Icon(Icons.playlist_add_rounded),
-                SizedBox(width: 12),
-                Text('Add to playlist'),
-              ],
-            ),
+          M3EMenuItemButton(
+            leadingIcon: const Icon(Icons.playlist_add_rounded),
+            onPressed: () => unawaited(state.openPlaylistDialog(track)),
+            child: const Text('Add to playlist'),
           ),
         // Asked when the menu opens, so it says where the track stands now
         // rather than what it stood at the last paint.
-        if (downloadEntry(context.read<AppState>(), track) case final entry?)
-          M3EPopupMenuItem<NowMenuAction>(
-            onTap: entry.onTap,
-            child: Row(
-              children: [
-                Icon(entry.icon),
-                const SizedBox(width: 12),
-                Text(entry.label),
-              ],
-            ),
+        if (download case final entry?)
+          M3EMenuItemButton(
+            leadingIcon: Icon(entry.icon),
+            onPressed: Haptics.tapThen(entry.onTap),
+            child: Text(entry.label, overflow: TextOverflow.ellipsis),
           ),
         if (hasQueue)
-          const M3EPopupMenuItem<NowMenuAction>(
-            value: NowMenuAction.clearUpNext,
-            child: Row(
-              children: [
-                Icon(Icons.delete_sweep_outlined),
-                SizedBox(width: 12),
-                Text('Clear up next'),
-              ],
+          M3EMenuItemButton(
+            leadingIcon: const Icon(Icons.delete_sweep_outlined),
+            onPressed: () => unawaited(
+              handleNowMenu(context, NowMenuAction.clearUpNext, track),
             ),
+            child: const Text('Clear up next'),
           ),
-        M3EPopupMenuItem<NowMenuAction>(
-          value: NowMenuAction.seamlessPlayback,
-          child: Row(
-            children: [
-              Icon(
-                seamless
-                    ? Icons.check_box_rounded
-                    : Icons.check_box_outline_blank_rounded,
-              ),
-              const SizedBox(width: 12),
-              const Text('Seamless playback'),
-            ],
+        M3EMenuItemButton(
+          leadingIcon: Icon(
+            seamless
+                ? Icons.check_box_rounded
+                : Icons.check_box_outline_blank_rounded,
           ),
+          onPressed: () {
+            Haptics.toggle(!seamless);
+            unawaited(
+              handleNowMenu(context, NowMenuAction.seamlessPlayback, track),
+            );
+          },
+          child: const Text('Seamless playback'),
         ),
-        M3EPopupMenuItem<NowMenuAction>(
-          value: NowMenuAction.sleepTimer,
-          child: Row(
-            children: [
-              Icon(
-                sleepMode != SleepTimerMode.off
-                    ? Icons.bedtime_rounded
-                    : Icons.bedtime_outlined,
-              ),
-              const SizedBox(width: 12),
-              Flexible(
-                child: Text(
-                  sleepMenuLabel(sleepMode, sleepEndsAt),
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-            ],
+        M3EMenuItemButton(
+          leadingIcon: Icon(
+            sleepMode != SleepTimerMode.off
+                ? Icons.bedtime_rounded
+                : Icons.bedtime_outlined,
+          ),
+          onPressed: () => unawaited(
+            handleNowMenu(context, NowMenuAction.sleepTimer, track),
+          ),
+          child: Text(
+            sleepMenuLabel(sleepMode, sleepEndsAt),
+            overflow: TextOverflow.ellipsis,
           ),
         ),
       ],

@@ -11,6 +11,7 @@ import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/sys/haptics.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/track_row.dart';
 
@@ -236,18 +237,24 @@ class _TrackMenuTargetState extends State<TrackMenuTarget>
         holdOpensMenu(
           context,
         )
-        ? (details) => openTrackMenu(
-            context,
-            menuController,
-            position: details.localPosition,
-          )
+        ? (details) {
+            Haptics.longPress();
+            openTrackMenu(
+              context,
+              menuController,
+              position: details.localPosition,
+            );
+          }
         : null;
     Widget wrap(Widget child) => GestureDetector(
-      onSecondaryTapDown: (details) => openTrackMenu(
-        context,
-        menuController,
-        position: details.localPosition,
-      ),
+      onSecondaryTapDown: (details) {
+        Haptics.contextClick();
+        openTrackMenu(
+          context,
+          menuController,
+          position: details.localPosition,
+        );
+      },
       onLongPressStart: longPress,
       child: child,
     );

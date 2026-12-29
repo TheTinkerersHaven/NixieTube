@@ -64,6 +64,7 @@ android {
         // flag during build.
         versionCode = monotonicVersionCode(flutter.versionName, flutter.versionCode)
         versionName = flutter.versionName
+        manifestPlaceholders["appLabel"] = "NixieTube"
     }
 
     packaging {
@@ -91,6 +92,13 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Separate package id and label so debug installs side-by-side
+            // with the release app and stands out in the launcher/app drawer.
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+            manifestPlaceholders["appLabel"] = "NixieTube Debug"
+        }
         release {
             // The real key when one is configured; the debug key otherwise,
             // so `flutter run --release` works on a fresh clone.

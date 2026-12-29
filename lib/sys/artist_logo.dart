@@ -10,9 +10,7 @@
 // act with no logo is not looked up again next week — and two answers of
 // the same artist are never paid for twice at once.
 
-import 'dart:convert' show jsonDecode, jsonEncode;
-
-import 'package:nixietube/sys/cache_store.dart' show CacheStore;
+import 'package:nixietube/database/local_cache.dart' show LocalCache;
 import 'package:nixietube/sys/musicbrainz.dart' show MusicBrainzService;
 import 'package:nixietube/sys/theaudiodb.dart' show TheAudioDbService;
 import 'package:nixietube/sys/title_match.dart' show normalizeTitle;
@@ -74,15 +72,18 @@ class ArtistLogoService {
     MusicBrainzService? musicbrainz,
     WikipediaService? wikipedia,
     TheAudioDbService? audioDb,
-    CacheStore? cache,
+    this.localCache,
     this.hitTtl = artistLogoHitTtl,
     this.missTtl = artistLogoMissTtl,
     DateTime Function()? now,
   }) : _musicbrainz = musicbrainz ?? MusicBrainzService(),
        _wikipedia = wikipedia ?? WikipediaService(),
        _audioDb = audioDb ?? TheAudioDbService(),
-       _cache = cache ?? CacheStore(),
        _now = now ?? DateTime.now;
+
+  /// SQLite database backing cached logo candidates and misses, or null for
+  /// memory-only tests.
+  final LocalCache? localCache;
 
   /// How long a found address stays good.
   final Duration hitTtl;
@@ -93,7 +94,6 @@ class ArtistLogoService {
   final MusicBrainzService _musicbrainz;
   final WikipediaService _wikipedia;
   final TheAudioDbService _audioDb;
-  final CacheStore _cache;
   final DateTime Function() _now;
 
   /// Cached answers, with the moment each was fetched.
@@ -101,9 +101,6 @@ class ArtistLogoService {
 
   /// Lookups in flight, so two pages asking at once pay for one.
   final Map<String, Future<List<ArtistLogoCandidate>>> _pending = {};
-
-  /// Set once the cache file has been read.
-  bool _loaded = false;
 
   /// Candidate addresses for [artist], best first; empty when no source has
   /// one. Concurrent asks for the same act share one lookup.
@@ -150,90 +147,68 @@ class ArtistLogoService {
   }
 
   Future<List<ArtistLogoCandidate>> _resolve(String key, String artist) async {
-    final cached = _read(key);
+    final cached = await _read(key);
     if (cached != null) return cached;
     final found = await _lookup(artist);
-    _write(key, found);
+    await _write(key, found);
 
     return found;
   }
 
   /// The cached answer for [key], or null when there is none or it has aged
   /// past the budget its kind gets.
-  List<ArtistLogoCandidate>? _read(String key) {
-    _loadCache();
+  Future<List<ArtistLogoCandidate>?> _read(String key) async {
     final stored = _memory[key];
-    if (stored == null) return null;
-    final budget = stored.candidates.isEmpty ? missTtl : hitTtl;
-    if (_now().toUtc().difference(stored.at) > budget) {
+    if (stored != null) {
+      final budget = stored.candidates.isEmpty ? missTtl : hitTtl;
+      if (_now().toUtc().difference(stored.at) <= budget) {
+        return stored.candidates;
+      }
       _memory.remove(key);
-
-      return null;
     }
 
-    return stored.candidates;
+    final db = localCache;
+    if (db == null) return null;
+    final entry = await db.loadArtistLogo(key);
+    if (entry == null) return null;
+    final at = DateTime.fromMillisecondsSinceEpoch(
+      entry.fetchedAt,
+      isUtc: true,
+    );
+    final candidates = [
+      for (final item in entry.urls)
+        ArtistLogoCandidate(url: item.url, source: _sourceOf(item.source)),
+    ];
+    final budget = candidates.isEmpty ? missTtl : hitTtl;
+    if (_now().toUtc().difference(at) > budget) return null;
+    _rememberInMemory(key, _Stored(at, candidates));
+
+    return candidates;
   }
 
   /// Remembers [found] under [key] — an empty answer included, which is what
-  /// keeps a logo-less act from being asked about again — and rewrites the
-  /// cache file.
-  void _write(String key, List<ArtistLogoCandidate> found) {
-    _loadCache();
+  /// keeps a logo-less act from being asked about again — and writes it to
+  /// SQLite.
+  Future<void> _write(String key, List<ArtistLogoCandidate> found) async {
+    final at = _now().toUtc();
+    _rememberInMemory(key, _Stored(at, found));
+    final db = localCache;
+    if (db == null) return;
+    await db.saveArtistLogo(
+      key,
+      fetchedAt: at.millisecondsSinceEpoch,
+      urls: [
+        for (final candidate in found)
+          (url: candidate.url, source: candidate.source.name),
+      ],
+    );
+  }
+
+  void _rememberInMemory(String key, _Stored stored) {
     if (_memory.length >= artistLogoCacheCap && !_memory.containsKey(key)) {
       _memory.remove(_memory.keys.first);
     }
-    _memory[key] = _Stored(_now().toUtc(), found);
-    _persist();
-  }
-
-  /// Reads the cache file once, keeping every entry: an aged one is dropped
-  /// when it is asked for, which is also when the file is rewritten.
-  void _loadCache() {
-    if (_loaded) return;
-    _loaded = true;
-    final raw = _cache.read(artistLogoCacheName);
-    if (raw == null) return;
-    try {
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map) return;
-      for (final entry in decoded.entries) {
-        final value = entry.value;
-        if (value is! Map) continue;
-        final at = value['at'];
-        final urls = value['urls'];
-        if (at is! int || urls is! List) continue;
-        final found = <ArtistLogoCandidate>[];
-        for (final raw in urls) {
-          if (raw is! Map) continue;
-          final url = '${raw['url'] ?? ''}'.trim();
-          if (url.isEmpty) continue;
-          found.add(
-            ArtistLogoCandidate(url: url, source: _sourceOf(raw['source'])),
-          );
-        }
-        _memory['${entry.key}'] = _Stored(
-          DateTime.fromMillisecondsSinceEpoch(at * _msPerSec, isUtc: true),
-          found,
-        );
-      }
-    } on Object catch (_) {
-      // A cache written by an older build is simply forgotten.
-    }
-  }
-
-  /// Rewrites the cache file from memory.
-  void _persist() {
-    final out = <String, Object?>{};
-    for (final entry in _memory.entries) {
-      out[entry.key] = {
-        'at': entry.value.at.millisecondsSinceEpoch ~/ _msPerSec,
-        'urls': [
-          for (final candidate in entry.value.candidates)
-            {'url': candidate.url, 'source': candidate.source.name},
-        ],
-      };
-    }
-    _cache.write(artistLogoCacheName, jsonEncode(out));
+    _memory[key] = stored;
   }
 
   /// The [ArtistLogoSource] [value] names, the database when it names one
@@ -247,9 +222,6 @@ class ArtistLogoService {
     return ArtistLogoSource.theAudioDb;
   }
 }
-
-/// Milliseconds in a second: the cache file stores whole seconds.
-const _msPerSec = 1000;
 
 /// The ` - Topic` suffix YouTube appends to an artist's auto-generated
 /// channel, which is not part of the act's name.

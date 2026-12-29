@@ -15,7 +15,6 @@ import 'package:nixietube/ui/screens/now_playing_mobile.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/player_dock.dart';
 import 'package:nixietube/ui/widgets/quality_pill.dart';
-import 'package:provider/provider.dart';
 
 import 'fakes.dart';
 
@@ -72,11 +71,11 @@ Future<AppState> _boot(
     ),
   );
   await tester.pumpWidget(
-    MaterialApp(
-      theme: buildTheme(),
-      home: MultiProvider(
-        providers: [ChangeNotifierProvider.value(value: state)],
-        child: Scaffold(body: Center(child: body ?? const QualityPill())),
+    playerScope(
+      state,
+      MaterialApp(
+        theme: buildTheme(),
+        home: Scaffold(body: Center(child: body ?? const QualityPill())),
       ),
     ),
   );
@@ -132,11 +131,11 @@ void main() {
     await _play(state, tester);
     state.testAccount = 'Tester';
     await tester.pumpWidget(
-      MaterialApp(
-        theme: buildTheme(),
-        home: MultiProvider(
-          providers: [ChangeNotifierProvider.value(value: state)],
-          child: Scaffold(
+      playerScope(
+        state,
+        MaterialApp(
+          theme: buildTheme(),
+          home: Scaffold(
             body: Row(
               children: [
                 const QualityPill(),

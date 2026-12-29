@@ -6,6 +6,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/gestures.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
@@ -18,11 +19,14 @@ import 'package:nixietube/core/player/player_state.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/screens/now_playing_screen.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
+import 'package:nixietube/ui/state/player_providers.dart';
+import 'package:nixietube/ui/state/player_state_compare.dart'
+    show isProgressOnlyUpdate, isVolumeOnlyUpdate;
 import 'package:nixietube/ui/widgets/artwork_image.dart';
 import 'package:nixietube/ui/widgets/player_bar.dart';
 import 'package:nixietube/ui/widgets/seek_slider.dart';
 import 'package:nixietube/ui/widgets/track_row.dart';
-import 'package:provider/provider.dart';
 
 import 'fakes.dart';
 
@@ -44,11 +48,23 @@ const _movedPositionMs = 2000;
 
 /// The volume the drag is driven to — half, as the controller's int and as
 /// the slider's own double.
+/// The volume the drag is driven to — half, as the controller's int and as
+/// the slider's own double.
 const _volumePercent = 50;
+
+/// The position the position-split test advances the fake engine to.
+const _splitPositionMs = 5000;
+
+/// How long to let a track change land before counting it.
+const _trackChangeSettle = Duration(milliseconds: 300);
+
+/// The volume the volume-split test sets.
+const _splitVolumePercent = 42;
 const _volumeSliderValue = 50.0;
 
 class _FakeEngine extends FakeEngine {
   bool playing = false;
+  int position = 0;
 
   @override
   Future<String?> play(String url, {String? nextUrl}) async {
@@ -73,11 +89,78 @@ class _FakeEngine extends FakeEngine {
   }
 
   @override
-  int positionMs() => 0;
+  int positionMs() => position;
   @override
   int durationMs() => _fakeDurationMs;
   @override
   bool isPlaying() => playing;
+}
+
+class _SemanticCounter extends ConsumerWidget {
+  const _SemanticCounter(this.onBuild);
+
+  final void Function() onBuild;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    ref.watch(playerStateProvider);
+    onBuild();
+
+    return const SizedBox.shrink();
+  }
+}
+
+class _PositionCounter extends ConsumerWidget {
+  const _PositionCounter(this.onBuild);
+
+  final void Function() onBuild;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    ref.watch(playerPositionProvider);
+    onBuild();
+
+    return const SizedBox.shrink();
+  }
+}
+
+class _VolumeCounter extends ConsumerWidget {
+  const _VolumeCounter(this.onBuild);
+
+  final void Function() onBuild;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    ref.watch(playerVolumeProvider);
+    onBuild();
+
+    return const SizedBox.shrink();
+  }
+}
+
+/// A real queue row fed from the semantic snapshot, with a build counter, so
+/// a test can tell whether a position tick reaches the row the Up next pane
+/// shows.
+class _QueueRowCounter extends ConsumerWidget {
+  const _QueueRowCounter(this.onBuild);
+
+  final void Function() onBuild;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final semantic = ref.watch(playerStateProvider);
+    onBuild();
+    final track = semantic.current;
+    if (track == null) return const SizedBox.shrink();
+
+    return TrackRow(
+      track: track,
+      playing: true,
+      onPlay: () {},
+      rateable: true,
+      showPlaylists: true,
+    );
+  }
 }
 
 const _t1 = Track(videoId: 'v1', title: 'One', durationSec: 200);
@@ -109,13 +192,16 @@ void main() {
 
     var builds = 0;
     var ticks = 0;
-    state.progressTick.addListener(() => ticks++);
     await tester.pumpWidget(
-      ChangeNotifierProvider.value(
-        value: state,
-        child: Builder(
-          builder: (context) {
-            context.watch<AppState>();
+      ProviderScope(
+        overrides: [
+          appStateProvider.overrideWith(() => state),
+          playerControllerProvider.overrideWithValue(player),
+        ],
+        child: Consumer(
+          builder: (context, ref, child) {
+            ref.listen(progressTickProvider, (_, _) => ticks++);
+            ref.watch(playerStateProvider);
             builds++;
 
             return const SizedBox.shrink();
@@ -186,8 +272,11 @@ void main() {
     ) async {
       final env = buildApp();
       await tester.pumpWidget(
-        ChangeNotifierProvider.value(
-          value: env.state,
+        ProviderScope(
+          overrides: [
+            appStateProvider.overrideWith(() => env.state),
+            playerControllerProvider.overrideWithValue(env.player),
+          ],
           child: const MaterialApp(home: Scaffold(body: PlayerBar())),
         ),
       );
@@ -228,8 +317,11 @@ void main() {
     testWidgets('player bar surface tap opens Now Playing', (tester) async {
       final env = buildApp();
       await tester.pumpWidget(
-        ChangeNotifierProvider.value(
-          value: env.state,
+        ProviderScope(
+          overrides: [
+            appStateProvider.overrideWith(() => env.state),
+            playerControllerProvider.overrideWithValue(env.player),
+          ],
           child: const MaterialApp(home: Scaffold(body: PlayerBar())),
         ),
       );
@@ -262,8 +354,11 @@ void main() {
       final gate = Completer<ResolvedStream>();
       final env = buildApp(resolveStream: (_) => gate.future);
       await tester.pumpWidget(
-        ChangeNotifierProvider.value(
-          value: env.state,
+        ProviderScope(
+          overrides: [
+            appStateProvider.overrideWith(() => env.state),
+            playerControllerProvider.overrideWithValue(env.player),
+          ],
           child: const MaterialApp(home: Scaffold(body: PlayerBar())),
         ),
       );
@@ -331,8 +426,11 @@ void main() {
     ) async {
       final env = buildApp();
       await tester.pumpWidget(
-        ChangeNotifierProvider.value(
-          value: env.state,
+        ProviderScope(
+          overrides: [
+            appStateProvider.overrideWith(() => env.state),
+            playerControllerProvider.overrideWithValue(env.player),
+          ],
           child: const MaterialApp(
             home: Scaffold(body: PlayerBar(tappable: false)),
           ),
@@ -364,8 +462,11 @@ void main() {
     ) async {
       final env = buildApp();
       await tester.pumpWidget(
-        ChangeNotifierProvider.value(
-          value: env.state,
+        ProviderScope(
+          overrides: [
+            appStateProvider.overrideWith(() => env.state),
+            playerControllerProvider.overrideWithValue(env.player),
+          ],
           child: const MaterialApp(home: Scaffold(body: PlayerBar())),
         ),
       );
@@ -502,8 +603,8 @@ void main() {
       String? url = 'https://x/a.png';
       late StateSetter setOuter;
       await tester.pumpWidget(
-        ChangeNotifierProvider.value(
-          value: env.state,
+        ProviderScope(
+          overrides: [appStateProvider.overrideWith(() => env.state)],
           child: MaterialApp(
             home: StatefulBuilder(
               builder: (context, setState) {
@@ -552,8 +653,8 @@ void main() {
       String? url = 'https://x/missing.png';
       late StateSetter setOuter;
       await tester.pumpWidget(
-        ChangeNotifierProvider.value(
-          value: env.state,
+        ProviderScope(
+          overrides: [appStateProvider.overrideWith(() => env.state)],
           child: MaterialApp(
             home: StatefulBuilder(
               builder: (context, setState) {
@@ -608,8 +709,11 @@ void main() {
       );
       addTearDown(state.dispose);
       await tester.pumpWidget(
-        ChangeNotifierProvider.value(
-          value: state,
+        ProviderScope(
+          overrides: [
+            appStateProvider.overrideWith(() => state),
+            playerControllerProvider.overrideWithValue(player),
+          ],
           child: const MaterialApp(home: Scaffold(body: NowPlayingScreen())),
         ),
       );
@@ -665,8 +769,11 @@ void main() {
       );
       addTearDown(state.dispose);
       await tester.pumpWidget(
-        ChangeNotifierProvider.value(
-          value: state,
+        ProviderScope(
+          overrides: [
+            appStateProvider.overrideWith(() => state),
+            playerControllerProvider.overrideWithValue(player),
+          ],
           child: const MaterialApp(home: Scaffold(body: NowPlayingScreen())),
         ),
       );
@@ -773,16 +880,21 @@ void main() {
       );
       addTearDown(state.dispose);
       var builds = 0;
+      var volumeTicks = 0;
       await tester.pumpWidget(
-        ChangeNotifierProvider.value(
-          value: state,
+        ProviderScope(
+          overrides: [
+            appStateProvider.overrideWith(() => state),
+            playerControllerProvider.overrideWithValue(player),
+          ],
           child: MaterialApp(
             home: Scaffold(
               body: Column(
                 children: [
-                  Builder(
-                    builder: (context) {
-                      context.watch<AppState>();
+                  Consumer(
+                    builder: (context, ref, child) {
+                      ref.listen(volumeTickProvider, (_, _) => volumeTicks++);
+                      ref.watch(playerStateProvider);
                       builds++;
 
                       return const SizedBox.shrink();
@@ -812,7 +924,7 @@ void main() {
 
       player.setVolume(_volumePercent);
       await tester.pump();
-      expect(state.volumeTick.value, greaterThan(0));
+      expect(volumeTicks, greaterThan(0));
       expect(
         builds,
         afterPlay,
@@ -827,6 +939,271 @@ void main() {
       expect(values, contains(_volumeSliderValue));
       player.dispose();
       await tester.pump();
+    });
+  });
+
+  group('provider split', () {
+    testWidgets('a position tick rebuilds the position reader only', (
+      tester,
+    ) async {
+      final dir = Directory.systemTemp.createTempSync('nt-split-test');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final tube = _QuietTube();
+      addTearDown(tube.close);
+      final engine = _FakeEngine();
+      final player = PlayerController(
+        engine: engine,
+        tube: tube,
+        resolveStream: (id) async =>
+            ResolvedStream(url: 'https://x/$id', bitrate: 1),
+        configDirPath: dir.path,
+      );
+      addTearDown(player.dispose);
+      final state = AppState(
+        tube: tube,
+        player: player,
+        art: ArtworkStore(cacheDirPath: '${dir.path}/art'),
+        config: SysConfig(configPath: '${dir.path}/config.properties'),
+        openUrl: (_) async {},
+      );
+      addTearDown(state.dispose);
+
+      var semantic = 0;
+      var position = 0;
+      var volume = 0;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appStateProvider.overrideWith(() => state),
+            playerControllerProvider.overrideWithValue(player),
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              body: Column(
+                children: [
+                  _SemanticCounter(() => semantic++),
+                  _PositionCounter(() => position++),
+                  _VolumeCounter(() => volume++),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      player.playTracks([_t1]);
+      await tester.pump();
+      // Let the fresh-start hold clear before advancing the engine: while
+      // it is held, the controller publishes 0 and the position provider
+      // would not move.
+      await tester.pump(const Duration(milliseconds: 600));
+      final semantic0 = semantic;
+      final position0 = position;
+      final volume0 = volume;
+
+      engine.position = _splitPositionMs;
+      await tester.pump(const Duration(milliseconds: 600));
+
+      expect(position, greaterThan(position0));
+      expect(
+        semantic,
+        semantic0,
+        reason: 'position must not rebuild semantic watchers',
+      );
+      expect(
+        volume,
+        volume0,
+        reason: 'position must not rebuild volume watchers',
+      );
+    });
+
+    testWidgets('a queue row fed from the semantic provider skips ticks', (
+      tester,
+    ) async {
+      final dir = Directory.systemTemp.createTempSync('nt-row-tick-test');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final tube = _QuietTube();
+      addTearDown(tube.close);
+      final engine = _FakeEngine();
+      final player = PlayerController(
+        engine: engine,
+        tube: tube,
+        resolveStream: (id) async =>
+            ResolvedStream(url: 'https://x/$id', bitrate: 1),
+        configDirPath: dir.path,
+      );
+      addTearDown(player.dispose);
+      final state = AppState(
+        tube: tube,
+        player: player,
+        art: ArtworkStore(cacheDirPath: '${dir.path}/art'),
+        config: SysConfig(configPath: '${dir.path}/config.properties'),
+        openUrl: (_) async {},
+      );
+      addTearDown(state.dispose);
+
+      const next = Track(videoId: 'v2', title: 'Two', durationSec: 200);
+      var builds = 0;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appStateProvider.overrideWith(() => state),
+            playerControllerProvider.overrideWithValue(player),
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              body: _QueueRowCounter(() => builds++),
+            ),
+          ),
+        ),
+      );
+
+      player.playTracks([_t1, next]);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+      final afterPlay = builds;
+      expect(afterPlay, greaterThan(1));
+
+      // Position ticks move the position reader only; the row's data source
+      // and the row itself must not rebuild.
+      engine.position = _splitPositionMs;
+      for (var i = 0; i < _positionTickWindows; i++) {
+        await tester.pump(const Duration(milliseconds: 600));
+      }
+      expect(
+        builds,
+        afterPlay,
+        reason: 'position ticks must not rebuild a queue row',
+      );
+
+      // A real track change is a semantic change and does rebuild.
+      player.playAt(1);
+      await tester.pump();
+      await tester.pump(_trackChangeSettle);
+      expect(builds, greaterThan(afterPlay));
+    });
+
+    testWidgets('a volume change rebuilds the volume reader only', (
+      tester,
+    ) async {
+      final dir = Directory.systemTemp.createTempSync('nt-split-vol');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final tube = _QuietTube();
+      addTearDown(tube.close);
+      final player = PlayerController(
+        engine: _FakeEngine(),
+        tube: tube,
+        resolveStream: (id) async =>
+            ResolvedStream(url: 'https://x/$id', bitrate: 1),
+        configDirPath: dir.path,
+      );
+      addTearDown(player.dispose);
+      final state = AppState(
+        tube: tube,
+        player: player,
+        art: ArtworkStore(cacheDirPath: '${dir.path}/art'),
+        config: SysConfig(configPath: '${dir.path}/config.properties'),
+        openUrl: (_) async {},
+      );
+      addTearDown(state.dispose);
+
+      var semantic = 0;
+      var position = 0;
+      var volume = 0;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appStateProvider.overrideWith(() => state),
+            playerControllerProvider.overrideWithValue(player),
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              body: Column(
+                children: [
+                  _SemanticCounter(() => semantic++),
+                  _PositionCounter(() => position++),
+                  _VolumeCounter(() => volume++),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      player.playTracks([_t1]);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      final semantic0 = semantic;
+      final position0 = position;
+      final volume0 = volume;
+
+      player.setVolume(_splitVolumePercent);
+      await tester.pump();
+
+      expect(volume, greaterThan(volume0));
+      expect(
+        semantic,
+        semantic0,
+        reason: 'volume must not rebuild semantic watchers',
+      );
+      expect(
+        position,
+        position0,
+        reason: 'volume must not rebuild position watchers',
+      );
+    });
+
+    testWidgets('a track change rebuilds the semantic reader', (tester) async {
+      final dir = Directory.systemTemp.createTempSync('nt-split-track');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final tube = _QuietTube();
+      addTearDown(tube.close);
+      final player = PlayerController(
+        engine: _FakeEngine(),
+        tube: tube,
+        resolveStream: (id) async =>
+            ResolvedStream(url: 'https://x/$id', bitrate: 1),
+        configDirPath: dir.path,
+      );
+      addTearDown(player.dispose);
+      final state = AppState(
+        tube: tube,
+        player: player,
+        art: ArtworkStore(cacheDirPath: '${dir.path}/art'),
+        config: SysConfig(configPath: '${dir.path}/config.properties'),
+        openUrl: (_) async {},
+      );
+      addTearDown(state.dispose);
+
+      var semantic = 0;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appStateProvider.overrideWith(() => state),
+            playerControllerProvider.overrideWithValue(player),
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              body: _SemanticCounter(() => semantic++),
+            ),
+          ),
+        ),
+      );
+      player.playTracks([_t1]);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      final before = semantic;
+
+      player.playTracks([
+        const Track(
+          videoId: 'v2',
+          title: 'Two',
+          artists: [ArtistRef('Dos')],
+          durationSec: 200,
+        ),
+      ]);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(semantic, greaterThan(before));
     });
   });
 
@@ -855,8 +1232,11 @@ void main() {
       );
       addTearDown(state.dispose);
       await tester.pumpWidget(
-        ChangeNotifierProvider.value(
-          value: state,
+        ProviderScope(
+          overrides: [
+            appStateProvider.overrideWith(() => state),
+            playerControllerProvider.overrideWithValue(player),
+          ],
           child: const MaterialApp(home: Scaffold(body: NowPlayingScreen())),
         ),
       );

@@ -30,21 +30,11 @@ const _defaultVolume = 80;
 const _decibelBase = 10;
 const _decibelDivisor = 20;
 
-/// The absolute most loudness normalisation may move a track, in dB, in
-/// either direction. Past this a cut would bury a very loud master, and a
-/// boost would drive a very quiet one into its own peaks — nothing in this
-/// stack limits those, so the correction never exceeds this. The effective
-/// cap on a given host is usually lower: see `PlayerController._normalizationCapDb`.
+/// How far loudness normalisation may move a track, in dB, in either
+/// direction. Past this a cut would bury a very loud master, and a boost
+/// would drive a very quiet one into its own peaks — nothing in this stack
+/// limits those, so the correction stops here.
 const _maxNormalizationGainDb = 12.0;
-
-/// Target headroom below full scale on every normalised track, in dB. All
-/// tracks sit at this offset before their own correction is applied, which
-/// leaves room above them for boosts to land under the host's ceiling.
-/// Six dB is half amplitude: enough headroom to be useful without burying
-/// the overall level. The effective reserve on a given host can be lower
-/// when the absolute cap limits the total range — see
-/// `PlayerController._normalizationReserveDb`.
-const _targetReserveDb = 6.0;
 
 /// The furthest [PlayerController.engineVolume] can go: a full slider under
 /// the loudest correction the normaliser allows, `100 × 10^(12/20)` ≈ 398.
@@ -116,7 +106,15 @@ const seekRetryAfter = Duration(milliseconds: 1200);
 
 /// How many times a seek that never arrived is asked for again before the
 /// engine position wins.
-const maxSeekRetries = 2;
+///
+/// Six, at [seekRetryAfter] intervals: an open still in flight drops
+/// every seek handed to it meanwhile (a slow HLS manifest, a deciphered
+/// song), and the engine-side open wait behind each attempt is only
+/// 3 s, so two retries could expire while the stream was still opening
+/// — the seek then silently lost and the song played from its start.
+/// Six retries outlast a ~10 s open; re-asking a seek that is merely
+/// slow is a no-op, so the cost is a few redundant platform calls.
+const maxSeekRetries = 6;
 
 /// Engine positions at or below this count as a restarted track right
 /// after a fresh start (the real position is ~0 there).
@@ -594,14 +592,15 @@ class PlayerController implements PlayerEngineListener {
   Stream<PlayerState> get states => _states.stream;
 
   /// The volume handed to the engine: the slider, [_attenuationDb] taken off,
-  /// and — when normalisation is on — the current track brought to the
-  /// normalised reference level.
+  /// and — when normalisation is on — the current track brought to
+  /// YouTube's reference level.
   ///
   /// The correction runs both ways: a quietly mastered track comes up as
-  /// well as a loud one going down. Every track sits [_normalizationReserveDb]
-  /// below full scale, and its own correction moves it from there, capped at
-  /// [_normalizationCapDb]. The largest boost the cap allows lands exactly at
-  /// the host's ceiling (`engineVolumeCeiling`) when the slider is full.
+  /// well as a loud one going down, capped at [_maxNormalizationGainDb] in
+  /// either direction. A boost is limited by what the host's player can do
+  /// above unity (`engineVolumeCeiling`) and by the headroom the slider
+  /// leaves before that ceiling, so it never asks for more than the output
+  /// can take; a cut is not limited that way.
   int get engineVolume {
     var gain = _amplitudeForGain(-(_attenuationDb?.call() ?? 0));
     final correction = normalizationGainDb;
@@ -610,60 +609,53 @@ class PlayerController implements PlayerEngineListener {
     return (_state.volume * gain).round().clamp(0, _maxEngineVolume);
   }
 
-  /// The net gain loudness normalisation applies to the playing track, in
-  /// dB: the track's own correction (negative for a master above YouTube's
-  /// reference, positive for one below) minus [_normalizationReserveDb].
-  /// Null when normalisation is off or no track is loaded.
+  /// The correction loudness normalisation applies to the playing track, in
+  /// dB: negative for a master above YouTube's reference, positive for one
+  /// below it. Null when normalisation is off, or when the track's loudness
+  /// is unknown and there is nothing to correct by.
   ///
   /// This is what the UI reports, so the volume can show what is heard
-  /// rather than only the slider's own position. A track whose loudness is
-  /// unknown (a downloaded file, an HLS recovery) gets the reserve alone,
-  /// sitting on the same baseline as a corrected neighbour.
+  /// rather than only the slider's own position.
+  ///
+  /// The correction is capped at [_maxNormalizationGainDb] in either
+  /// direction. A boost is also limited by the host's ceiling and by the
+  /// headroom the slider leaves before it: the engine hears the slider
+  /// times the correction, so a slider at 80 % has less room to lift a
+  /// quiet master than one at full scale. A cut is never limited by
+  /// headroom — turning a loud master down cannot clip — so only the
+  /// boost side gives up anything. A track whose loudness is unknown
+  /// (a downloaded file, an HLS recovery) gets no correction rather than
+  /// an assumed one: a guessed cut would make every such track quieter
+  /// than the user set.
   double? get normalizationGainDb {
     if (!(_normalizeLoudness?.call() ?? false)) return null;
-    // No stream resolved — nothing loaded, or stopped, or still opening.
-    final quality = _state.quality;
-    if (quality == null) return null;
-    final loudness = quality.loudnessDb;
-    if (loudness == null) return -_normalizationReserveDb;
+    final loudness = _state.quality?.loudnessDb;
+    if (loudness == null) return null;
 
     // The response reports how far the master sits *above* the reference,
     // so the correction that brings it back is the negation of that.
-    final cap = _normalizationCapDb;
-    final correction = (-loudness).clamp(-cap, cap);
+    final wanted = (-loudness).clamp(
+      -_maxNormalizationGainDb,
+      _maxNormalizationGainDb,
+    );
+    if (_state.volume <= 0) return wanted;
 
-    return correction - _normalizationReserveDb;
-  }
+    final ceiling = _volumeCeilingPercent?.call();
+    final hostBoostDb = ceiling == null || ceiling <= 0
+        ? _maxNormalizationGainDb
+        : _dbOfAmplitude(ceiling / 100);
+    // The engine hears the slider times the gain, so the gain may not lift
+    // the signal past the host's ceiling. The slider's own attenuation is
+    // headroom too: at 80 % a quiet track can be lifted by about 1.9 dB
+    // more before the output reaches full scale, and by nothing at full
+    // scale on a unity player. A negative result means no boost fits.
+    final headroomDb = _dbOfAmplitude(_state.volume / 100);
+    final allowedBoost = (hostBoostDb - headroomDb).clamp(
+      0.0,
+      _maxNormalizationGainDb,
+    );
 
-  /// The effective headroom held below full scale on this host, in dB.
-  ///
-  /// On a phone (ceiling 100, +0 dB) this equals [_targetReserveDb]: the cap
-  /// is the reserve alone. On mpv (ceiling 219, +6.8 dB) the absolute cap
-  /// limits the total range, so the effective reserve shrinks to
-  /// cap − boostDb (≈5.2 dB) and the widest boost still lands at the ceiling.
-  double get _normalizationReserveDb {
-    final ceiling = _volumeCeilingPercent?.call() ?? 100;
-    if (ceiling <= 0) return _targetReserveDb;
-    final boostDb = _dbOfAmplitude(ceiling / 100);
-    if (boostDb <= 0) return _targetReserveDb;
-
-    return _normalizationCapDb - boostDb;
-  }
-
-  /// The most the normaliser may correct a track on this host, in dB.
-  ///
-  /// The cap extends from the target reserve below unity up to what the
-  /// host's ceiling admits above it, so the largest boost lands exactly at
-  /// the ceiling at a full slider. A phone (ceiling 100, +0 dB) gets a cap
-  /// equal to the target reserve; mpv on desktop (ceiling 219, +6.8 dB) gets
-  /// target + 6.8, clamped to [_maxNormalizationGainDb].
-  double get _normalizationCapDb {
-    final ceiling = _volumeCeilingPercent?.call() ?? 100;
-    if (ceiling <= 0) return _targetReserveDb;
-    final boostDb = _dbOfAmplitude(ceiling / 100);
-    final cap = _targetReserveDb + (boostDb > 0 ? boostDb : 0);
-
-    return cap > _maxNormalizationGainDb ? _maxNormalizationGainDb : cap;
+    return wanted.clamp(-_maxNormalizationGainDb, allowedBoost);
   }
 
   /// Waits for pending session saves to land (e.g. before app exit).
@@ -1788,8 +1780,7 @@ class PlayerController implements PlayerEngineListener {
     final previous = _state;
     _state = next;
     if (next.volume != previous.volume ||
-        next.quality?.loudnessDb != previous.quality?.loudnessDb ||
-        (next.quality == null) != (previous.quality == null)) {
+        next.quality?.loudnessDb != previous.quality?.loudnessDb) {
       _applyGain();
     }
     if (_states.isClosed) return;
@@ -2475,19 +2466,17 @@ class PlayerController implements PlayerEngineListener {
       _loadedVideoId = track.videoId;
       _loadedUrl = stream.url;
       _openFailures = 0;
-      final deferredSeek = _seekDuringOpenMs;
+      // A seek parked while this open was in flight wins over a restored
+      // position. Apply it, then re-read the slot: a seek that arrived
+      // while this one was being applied supersedes it and must be applied
+      // too, or it would stay pinned in the deferred slot with the audio
+      // still on the earlier target.
+      var target = _seekDuringOpenMs;
       _seekDuringOpenMs = null;
       final resumeAt = _resumeAtMs;
-      if (deferredSeek != null) {
-        // A seek asked for while this open was in flight: it wins over a
-        // restored position, and the open now owns a window to take it.
+      if (target != null) {
         _resumeVideoId = null;
         _resumeAtMs = 0;
-        _pendingSeekTargetMs = deferredSeek;
-        _pendingSeekAt = DateTime.now();
-        _pendingSeekRetries = 0;
-        await _engine.seekTo(deferredSeek);
-        if (token != _playToken) return;
       } else if (resumeAt > 0 && _resumeVideoId == track.videoId) {
         _resumeVideoId = null;
         _resumeAtMs = 0;
@@ -2495,11 +2484,16 @@ class PlayerController implements PlayerEngineListener {
         // hold publishes 0 until it times out, so the bar, the elapsed label
         // and the media session all read 0:00 while the track plays from
         // the restored position.
-        _pendingSeekTargetMs = resumeAt;
+        target = resumeAt;
+      }
+      while (target != null && token == _playToken) {
+        _pendingSeekTargetMs = target;
         _pendingSeekAt = DateTime.now();
         _pendingSeekRetries = 0;
-        await _engine.seekTo(resumeAt);
+        await _engine.seekTo(target);
         if (token != _playToken) return;
+        target = _seekDuringOpenMs;
+        _seekDuringOpenMs = null;
       }
       // What the open actually queued, with the row it was decided for.
       // A target whose URL was not resolved yet was not queued at all.

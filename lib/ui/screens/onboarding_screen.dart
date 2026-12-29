@@ -5,14 +5,17 @@
 // It shows once, on the first start, and is skipped for good once the
 // user is through it (the flag lives in the app settings).
 
+import 'dart:async' show unawaited;
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:nixietube/sys/haptics.dart';
 import 'package:nixietube/sys/platform_features.dart';
-import 'package:nixietube/ui/app_state.dart';
+import 'package:nixietube/ui/state/app_state_provider.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/browser_login_dialog.dart';
 import 'package:nixietube/ui/widgets/lastfm_auth_actions.dart';
-import 'package:provider/provider.dart';
 
 /// The steps of the setup, in order.
 enum _Step { welcome, signIn, personalize }
@@ -61,15 +64,15 @@ const _seedColors = <(String, int)>[
 ];
 
 /// The first-run setup.
-class OnboardingScreen extends StatefulWidget {
+class OnboardingScreen extends ConsumerStatefulWidget {
   /// Creates the flow, opening on its welcome step.
   const OnboardingScreen({super.key});
 
   @override
-  State<OnboardingScreen> createState() => _OnboardingScreenState();
+  ConsumerState<OnboardingScreen> createState() => _OnboardingScreenState();
 }
 
-class _OnboardingScreenState extends State<OnboardingScreen> {
+class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   final _pageController = PageController();
   _Step _step = _Step.welcome;
 
@@ -81,7 +84,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     final index = _Step.values.indexOf(step);
     // The reduced-motion setting is read directly: the motion helper
     // needs a build context, and this runs in an event handler.
-    final reduced = context.read<AppState>().config.reducedMotion;
+    final reduced = ref.read(appStateProvider.notifier).config.reducedMotion;
     if (reduced) {
       // A zero-length scroll animation is not allowed — jump instead.
       _pageController.jumpToPage(index);
@@ -97,11 +100,11 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
 
   /// Leaves the setup for good.
   void _finish() {
-    context.read<AppState>().completeOnboarding();
+    ref.read(appStateProvider.notifier).completeOnboarding();
   }
 
   Future<void> _loginWithBrowserWindow() async {
-    final state = context.read<AppState>();
+    final state = ref.read(appStateProvider.notifier);
     final cookie = await showBrowserLoginDialog(context);
     if (cookie == null || cookie.isEmpty || !mounted) return;
     try {
@@ -114,10 +117,16 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final state = context.read<AppState>();
-    final signedIn = context.select<AppState, bool>((s) => s.hasCookieSession);
-    final loginBusy = context.select<AppState, bool>((s) => s.loginBusy);
-    final loginDetail = context.select<AppState, String?>((s) => s.loginDetail);
+    final state = ref.read(appStateProvider.notifier);
+    final signedIn = ref.watch(
+      accountStateProvider.select((s) => s.hasCookieSession),
+    );
+    final loginBusy = ref.watch(
+      accountStateProvider.select((s) => s.loginBusy),
+    );
+    final loginDetail = ref.watch(
+      accountStateProvider.select((s) => s.loginDetail),
+    );
     final last = _Step.values.length - 1;
     final index = _Step.values.indexOf(_step);
     final compact = isCompactLayout(context);
@@ -138,7 +147,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                         _StepDots(count: _Step.values.length, active: index),
                         const Spacer(),
                         TextButton(
-                          onPressed: _finish,
+                          onPressed: Haptics.tapThen(_finish),
                           child: const Text('Skip setup'),
                         ),
                       ],
@@ -184,14 +193,16 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                         children: [
                           if (!compact) ...[
                             TextButton(
-                              onPressed: _finish,
+                              onPressed: Haptics.tapThen(_finish),
                               child: const Text('Skip setup'),
                             ),
                             const Spacer(),
                           ],
                           if (index > 0) ...[
                             TextButton(
-                              onPressed: () => _goTo(_Step.values[index - 1]),
+                              onPressed: Haptics.tapThen(
+                                () => _goTo(_Step.values[index - 1]),
+                              ),
                               child: const Text('Back'),
                             ),
                             SizedBox(width: compact ? 12 : 8),
@@ -199,13 +210,13 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                           if (compact)
                             Expanded(
                               child: M3EFilledButton(
-                                onPressed: () {
+                                onPressed: Haptics.tapThen(() {
                                   if (index == last) {
                                     _finish();
                                   } else {
                                     _goTo(_Step.values[index + 1]);
                                   }
-                                },
+                                }),
                                 child: FittedBox(
                                   fit: BoxFit.scaleDown,
                                   child: Text(
@@ -216,13 +227,13 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                             )
                           else
                             M3EFilledButton(
-                              onPressed: () {
+                              onPressed: Haptics.tapThen(() {
                                 if (index == last) {
                                   _finish();
                                 } else {
                                   _goTo(_Step.values[index + 1]);
                                 }
-                              },
+                              }),
                               child: Text(
                                 index == last ? 'Start listening' : 'Next',
                               ),
@@ -458,7 +469,9 @@ class _SignInStep extends StatelessWidget {
               SizedBox(
                 width: compact ? double.infinity : null,
                 child: M3EFilledButton.icon(
-                  onPressed: loginBusy ? null : onBrowserWindow,
+                  onPressed: loginBusy
+                      ? null
+                      : () => unawaited(onBrowserWindow()),
                   icon: const Icon(Icons.login_rounded),
                   label: Text(
                     loginBusy ? 'Verifying…' : 'Log in with browser',
@@ -500,7 +513,7 @@ class _SignInStep extends StatelessWidget {
             Align(
               alignment: Alignment.centerRight,
               child: M3ETextButton(
-                onPressed: loginBusy ? null : onPaste,
+                onPressed: loginBusy ? null : Haptics.tapThen(onPaste),
                 child: const Text('Sign in with this cookie'),
               ),
             ),
@@ -568,21 +581,45 @@ class _Note extends StatelessWidget {
 }
 
 /// Step three: the choices.
-class _PersonalizeStep extends StatelessWidget {
+class _PersonalizeStep extends ConsumerWidget {
   const _PersonalizeStep();
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     // Watched, not read: the toggles write to the config, and the
     // step has to rebuild for the switches and the swatches to show
-    // the new values.
-    final state = context.watch<AppState>();
+    // the new values. Only the fields the controls render are selected,
+    // so unrelated app-state notifications do not rebuild the step.
+    final snapshot = ref.watch(
+      configStateProvider.select(
+        (c) => (
+          themeSource: c.themeSource,
+          themeSeedColor: c.themeSeedColor,
+          showArtistLogos: c.showArtistLogos,
+          seamlessPlayback: c.seamlessPlayback,
+          loudnessNormalization: c.loudnessNormalization,
+          audioCacheEnabled: c.audioCacheEnabled,
+          reducedMotion: c.reducedMotion,
+          highContrast: c.highContrast,
+          underlineLinks: c.underlineLinks,
+          reportPlayback: c.reportPlayback,
+          lastfmEnabled: c.lastfmEnabled,
+          lastfmSignedIn: c.lastfmSessionKey.trim().isNotEmpty,
+          listenbrainzEnabled: c.listenbrainzEnabled,
+          listenbrainzToken: c.listenbrainzToken,
+          mprisEnabled: c.mprisEnabled,
+          discordEnabled: c.discordEnabled,
+        ),
+      ),
+    );
+    final state = ref.read(appStateProvider.notifier);
     final config = state.config;
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
     final compact = isCompactLayout(context);
     final platform = currentPlatform();
-    final systemAccent = config.themeSource == ThemeSource.system.name;
+    final systemAccent =
+        ThemeSource.fromKey(snapshot.themeSource) == ThemeSource.system;
     final sectionGap = compact ? _mobileSectionGap : _desktopSectionGap;
 
     return SingleChildScrollView(
@@ -606,14 +643,14 @@ class _PersonalizeStep extends StatelessWidget {
             type: M3EButtonGroupType.connected,
             semanticLabel: 'Theme colour source',
             selectedIndex: systemAccent ? 0 : 1,
-            onSelectedIndexChanged: (i) {
+            onSelectedIndexChanged: Haptics.selectIndexThen((i) {
               // Selection-required: tapping the active source keeps it.
               if (i == null) return;
               config.themeSource = i == 0
                   ? ThemeSource.system.name
                   : ThemeSource.custom.name;
               state.refreshConfig();
-            },
+            }),
             actions: const [
               M3EToggleButtonGroupAction(label: Text('System accent')),
               M3EToggleButtonGroupAction(label: Text('Custom color')),
@@ -630,7 +667,7 @@ class _PersonalizeStep extends StatelessWidget {
                   _SeedDot(
                     name: name,
                     color: Color(color),
-                    selected: config.themeSeedColor == color,
+                    selected: snapshot.themeSeedColor == color,
                     onTap: () {
                       config.themeSeedColor = color;
                       state.refreshConfig();
@@ -645,7 +682,7 @@ class _PersonalizeStep extends StatelessWidget {
             body:
                 'Draws the artist wordmark where the name would go when a '
                 'cut-out logo is available.',
-            value: config.showArtistLogos,
+            value: snapshot.showArtistLogos,
             onChanged: (v) {
               config.showArtistLogos = v;
               state.refreshConfig();
@@ -657,7 +694,7 @@ class _PersonalizeStep extends StatelessWidget {
           _Toggle(
             title: 'Seamless playback',
             body: 'One track runs straight into the next, with no gap.',
-            value: config.seamlessPlayback,
+            value: snapshot.seamlessPlayback,
             onChanged: (v) {
               config.seamlessPlayback = v;
               state.refreshConfig();
@@ -666,7 +703,7 @@ class _PersonalizeStep extends StatelessWidget {
           _Toggle(
             title: 'Volume normalization',
             body: "Matches track loudness to YouTube's reference level.",
-            value: config.loudnessNormalization,
+            value: snapshot.loudnessNormalization,
             onChanged: (v) {
               config.loudnessNormalization = v;
               state.player.refreshGain();
@@ -676,7 +713,7 @@ class _PersonalizeStep extends StatelessWidget {
           _Toggle(
             title: 'Keep audio on disk',
             body: 'Caches played and upcoming songs for offline resilience.',
-            value: config.audioCacheEnabled,
+            value: snapshot.audioCacheEnabled,
             onChanged: (v) {
               config.setBool('audio.cache', v);
               state.refreshConfig();
@@ -688,7 +725,7 @@ class _PersonalizeStep extends StatelessWidget {
           _Toggle(
             title: 'Reduce motion',
             body: 'Calms the animations down.',
-            value: config.reducedMotion,
+            value: snapshot.reducedMotion,
             onChanged: (v) {
               config.reducedMotion = v;
               state.refreshConfig();
@@ -697,7 +734,7 @@ class _PersonalizeStep extends StatelessWidget {
           _Toggle(
             title: 'High contrast',
             body: 'Stronger colors and borders.',
-            value: config.highContrast,
+            value: snapshot.highContrast,
             onChanged: (v) {
               config.highContrast = v;
               state.refreshConfig();
@@ -706,7 +743,7 @@ class _PersonalizeStep extends StatelessWidget {
           _Toggle(
             title: 'Underline links',
             body: 'Underlines tappable links in the info tab.',
-            value: config.underlineLinks,
+            value: snapshot.underlineLinks,
             onChanged: (v) {
               config.underlineLinks = v;
               state.refreshConfig();
@@ -720,15 +757,15 @@ class _PersonalizeStep extends StatelessWidget {
             body:
                 'Send watchtime beacons so plays appear in your YouTube '
                 'history.',
-            value: config.reportPlayback,
+            value: snapshot.reportPlayback,
             onChanged: (v) {
               config.setBool('reportPlayback', v);
               state.refreshConfig();
             },
           ),
           _LastFmRow(
-            enabled: config.lastfmEnabled,
-            signedIn: config.lastfmSessionKey.trim().isNotEmpty,
+            enabled: snapshot.lastfmEnabled,
+            signedIn: snapshot.lastfmSignedIn,
             onEnabled: (v) {
               // The toggle renders from the config value, so it only moves
               // when the step is told to rebuild.
@@ -738,8 +775,8 @@ class _PersonalizeStep extends StatelessWidget {
           ),
           const SizedBox(height: 14),
           _ListenBrainzRow(
-            enabled: config.listenbrainzEnabled,
-            token: config.listenbrainzToken,
+            enabled: snapshot.listenbrainzEnabled,
+            token: snapshot.listenbrainzToken,
             onEnabled: (v) {
               config.listenbrainzEnabled = v;
               state.refreshConfig();
@@ -754,7 +791,7 @@ class _PersonalizeStep extends StatelessWidget {
             _Toggle(
               title: 'MPRIS (media keys)',
               body: 'Expose playback controls to the desktop session.',
-              value: config.mprisEnabled,
+              value: snapshot.mprisEnabled,
               onChanged: (v) {
                 config.setBool('mpris.enabled', v);
                 state.refreshConfig();
@@ -767,7 +804,7 @@ class _PersonalizeStep extends StatelessWidget {
             _Toggle(
               title: 'Discord Rich Presence',
               body: 'Show what you are listening to on your Discord profile.',
-              value: config.discordEnabled,
+              value: snapshot.discordEnabled,
               onChanged: (v) {
                 config.setBool('discord.enabled', v);
                 state.refreshConfig();
@@ -862,13 +899,18 @@ class _ListenBrainzRowState extends State<_ListenBrainzRow> {
                 border: OutlineInputBorder(),
               ),
               obscureText: true,
-              onSubmitted: (value) => widget.onSaveToken(value.trim()),
+              onSubmitted: (value) {
+                Haptics.tap();
+                widget.onSaveToken(value.trim());
+              },
             ),
             const SizedBox(height: 8),
             Align(
               alignment: Alignment.centerRight,
               child: M3ETextButton(
-                onPressed: () => widget.onSaveToken(_controller.text.trim()),
+                onPressed: Haptics.tapThen(
+                  () => widget.onSaveToken(_controller.text.trim()),
+                ),
                 child: const Text('Save token'),
               ),
             ),
@@ -964,7 +1006,7 @@ class _SeedDot extends StatelessWidget {
     return Tooltip(
       message: name,
       child: InkWell(
-        onTap: onTap,
+        onTap: Haptics.tapThen(onTap),
         customBorder: const CircleBorder(),
         child: Container(
           width: 34,
@@ -1009,7 +1051,11 @@ class _Toggle extends StatelessWidget {
           Expanded(
             // The whole row toggles, not just the switch.
             child: InkWell(
-              onTap: () => onChanged(!value),
+              onTap: () {
+                final next = !value;
+                Haptics.toggle(next);
+                onChanged(next);
+              },
               borderRadius: const BorderRadius.all(Radius.circular(8)),
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 4),
@@ -1029,7 +1075,10 @@ class _Toggle extends StatelessWidget {
               ),
             ),
           ),
-          Switch(value: value, onChanged: onChanged),
+          Switch(
+            value: value,
+            onChanged: Haptics.toggleThen(onChanged),
+          ),
         ],
       ),
     );
