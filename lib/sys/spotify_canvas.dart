@@ -15,6 +15,7 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show ChangeNotifier;
 import 'package:nixietube/core/models/models.dart' show Track;
 import 'package:nixietube/sys/http_client.dart';
 import 'package:nixietube/sys/lastfm.dart' show cleanInfoTitle;
@@ -95,6 +96,7 @@ const _deviceIdLength = 32;
 const _hexRadix = 16;
 const _msPerSec = 1000;
 const _httpOk = 200;
+const _httpUnauthorized = 401;
 const _httpServerError = 500;
 const _totpCounterBytes = 8;
 const _totpOffsetMask = 0x0f;
@@ -257,7 +259,7 @@ class _CachedCanvas {
 }
 
 /// Resolves Spotify Canvas looping video URLs for tracks playing in NixieTube.
-class SpotifyCanvasService {
+class SpotifyCanvasService extends ChangeNotifier {
   /// Creates the service backed by `_config` and an optional [dio] client.
   SpotifyCanvasService({
     required this._config,
@@ -288,6 +290,33 @@ class SpotifyCanvasService {
 
   String? _clientToken;
   int _clientTokenExpiresAtMs = 0;
+
+  bool _needsReauth = false;
+
+  /// True after Spotify returned HTTP 401, indicating the saved session
+  /// expired and the user should reauthenticate in Settings → Accounts.
+  bool get needsReauth => _needsReauth;
+
+  void _markNeedsReauth(String context) {
+    _accessToken = null;
+    _accessTokenExpiresAtMs = 0;
+    _clientToken = null;
+    _clientTokenExpiresAtMs = 0;
+    _log.w(
+      'Spotify returned HTTP 401 ($context); session expired — '
+      'please reauthenticate Spotify in Settings → Accounts',
+    );
+    if (!_needsReauth) {
+      _needsReauth = true;
+      notifyListeners();
+    }
+  }
+
+  void _clearNeedsReauth() {
+    if (!_needsReauth) return;
+    _needsReauth = false;
+    notifyListeners();
+  }
 
   SpotifyRemoteConfig _remoteConfig = const SpotifyRemoteConfig();
   int _remoteConfigFetchedAtMs = 0;
@@ -322,6 +351,7 @@ class SpotifyCanvasService {
           _now().millisecondsSinceEpoch +
           _defaultClientTokenTtlSeconds * _msPerSec;
     }
+    _clearNeedsReauth();
   }
 
   /// Clears cached tokens and canvas lookups (called on sign-in / sign-out).
@@ -331,6 +361,7 @@ class SpotifyCanvasService {
     _clientToken = null;
     _clientTokenExpiresAtMs = 0;
     _cache.clear();
+    _clearNeedsReauth();
   }
 
   /// Returns whether a fresh cache entry exists for [videoId].
@@ -623,6 +654,7 @@ class SpotifyCanvasService {
 
     _accessToken = token;
     _accessTokenExpiresAtMs = expMs;
+    _clearNeedsReauth();
     _log.i('obtained Spotify web access token (clientId=$_clientId)');
 
     return token;
@@ -664,7 +696,11 @@ class SpotifyCanvasService {
         ),
       );
       if (response.statusCode != _httpOk) {
-        _log.w('token request $url returned HTTP ${response.statusCode}');
+        if (response.statusCode == _httpUnauthorized) {
+          _markNeedsReauth('token request $url');
+        } else {
+          _log.w('token request $url returned HTTP ${response.statusCode}');
+        }
 
         return null;
       }
@@ -711,7 +747,11 @@ class SpotifyCanvasService {
         ),
       );
       if (response.statusCode != _httpOk) {
-        _log.w('Spotify clienttoken returned HTTP ${response.statusCode}');
+        if (response.statusCode == _httpUnauthorized) {
+          _markNeedsReauth('clienttoken');
+        } else {
+          _log.w('Spotify clienttoken returned HTTP ${response.statusCode}');
+        }
 
         return null;
       }
@@ -802,9 +842,13 @@ class SpotifyCanvasService {
       ),
     );
     if (response.statusCode != _httpOk) {
-      _log.w(
-        'Spotify REST search failed for "$query": HTTP ${response.statusCode}',
-      );
+      if (response.statusCode == _httpUnauthorized) {
+        _markNeedsReauth('REST search');
+      } else {
+        _log.w(
+          'Spotify REST search failed for "$query": HTTP ${response.statusCode}',
+        );
+      }
 
       return (match: null, transientError: true);
     }
@@ -875,10 +919,14 @@ class SpotifyCanvasService {
         ),
       );
       if (response.statusCode != _httpOk) {
-        _log.w(
-          'pathfinder/v2 searchTracks failed for "$query": '
-          'HTTP ${response.statusCode}',
-        );
+        if (response.statusCode == _httpUnauthorized) {
+          _markNeedsReauth('pathfinder/v2 searchTracks');
+        } else {
+          _log.w(
+            'pathfinder/v2 searchTracks failed for "$query": '
+            'HTTP ${response.statusCode}',
+          );
+        }
 
         return null;
       }
@@ -973,10 +1021,14 @@ class SpotifyCanvasService {
       ),
     );
     if (response.statusCode != _httpOk) {
-      _log.w(
-        'pathfinder/v2 canvas query for spotify:track:$trackId returned '
-        'HTTP ${response.statusCode}',
-      );
+      if (response.statusCode == _httpUnauthorized) {
+        _markNeedsReauth('pathfinder/v2 canvas');
+      } else {
+        _log.w(
+          'pathfinder/v2 canvas query for spotify:track:$trackId returned '
+          'HTTP ${response.statusCode}',
+        );
+      }
 
       return null;
     }

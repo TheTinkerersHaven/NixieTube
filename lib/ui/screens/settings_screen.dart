@@ -2896,52 +2896,69 @@ class _SpotifyAccountCard extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
+    final spotify = ref.watch(spotifyCanvasServiceProvider);
     final connected = ref.watch(
       configStateProvider.select((c) => c.spotifyConnected),
     );
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Row(
+    return ListenableBuilder(
+      listenable: spotify,
+      builder: (context, _) {
+        final needsReauth = connected && spotify.needsReauth;
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Expanded(child: Text('Spotify', style: text.titleMedium)),
-            _AuthStatus(
-              connected: connected,
-              label: connected ? 'Connected' : 'Not connected',
+            Row(
+              children: [
+                Expanded(child: Text('Spotify', style: text.titleMedium)),
+                _AuthStatus(
+                  connected: connected && !needsReauth,
+                  label: needsReauth
+                      ? 'Reconnect needed'
+                      : connected
+                      ? 'Connected'
+                      : 'Not connected',
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              needsReauth
+                  ? 'Your Spotify session expired (HTTP 401). Please reconnect '
+                        'to keep loading Canvas videos.'
+                  : connected
+                  ? 'Used for Canvas video backgrounds on Now Playing. Session '
+                        'cookie is stored in your system secret store.'
+                  : 'Sign in with Spotify to enable looping Canvas video '
+                        'backgrounds on Now Playing.',
+              style: text.bodySmall?.copyWith(
+                color: needsReauth ? scheme.error : scheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              alignment: WrapAlignment.end,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                M3EFilledButton.tonal(
+                  onPressed: Haptics.tapThen(
+                    () => unawaited(_connect(context, ref)),
+                  ),
+                  child: Text(connected ? 'Reconnect' : 'Connect Spotify'),
+                ),
+                if (connected)
+                  M3ETextButton(
+                    onPressed: Haptics.tapThen(() => _disconnect(context, ref)),
+                    child: const Text('Sign out'),
+                  ),
+              ],
             ),
           ],
-        ),
-        const SizedBox(height: 6),
-        Text(
-          connected
-              ? 'Used for Canvas video backgrounds on Now Playing. Session '
-                    'cookie is stored in your system secret store.'
-              : 'Sign in with Spotify to enable looping Canvas video '
-                    'backgrounds on Now Playing.',
-          style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
-        ),
-        const SizedBox(height: 12),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          alignment: WrapAlignment.end,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: [
-            M3EFilledButton.tonal(
-              onPressed: Haptics.tapThen(
-                () => unawaited(_connect(context, ref)),
-              ),
-              child: Text(connected ? 'Reconnect' : 'Connect Spotify'),
-            ),
-            if (connected)
-              M3ETextButton(
-                onPressed: Haptics.tapThen(() => _disconnect(context, ref)),
-                child: const Text('Sign out'),
-              ),
-          ],
-        ),
-      ],
+        );
+      },
     );
   }
 }

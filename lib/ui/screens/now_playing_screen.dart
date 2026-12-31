@@ -224,6 +224,7 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
   bool _canvasReady = false;
   List<Color>? _canvasPalette;
   int _canvasLookupGen = 0;
+  bool _spotifyReauthNotified = false;
   String? _lastBlockedTrackId;
   bool _lastDesktopCanvasActive = false;
   List<Color>? _lastDesktopCanvasPalette;
@@ -306,6 +307,16 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
     unawaited(
       service.resolveForTrack(track).then((url) {
         if (!mounted || gen != _canvasLookupGen) return;
+        if (!service.needsReauth) {
+          _spotifyReauthNotified = false;
+        } else if (url == null && !_spotifyReauthNotified) {
+          _spotifyReauthNotified = true;
+          reportAppMessage(
+            context,
+            'Spotify session expired — please reconnect in Settings → Accounts.',
+            kind: AppMessageKind.failure,
+          );
+        }
         if (_canvasUrl != url) {
           setState(() {
             _canvasUrl = url;

@@ -402,6 +402,34 @@ void main() {
       expect(await service.resolveForTrack(_sampleTrack()), isNull);
       expect(calls, equals(0));
     });
+
+    test('marks needsReauth on HTTP 401 and clears on resetSession', () async {
+      await config.setCredential('spotify.spDc', 'AQD_expired');
+      final dio = mockDio((options) async {
+        final uri = options.uri.toString();
+        if (uri.contains('server-time')) {
+          return (200, '{"serverTime": 1700000}');
+        }
+        if (uri.contains('api/token')) return (401, '{}');
+        if (uri.contains('get_access_token')) return (401, '{}');
+
+        return (404, '{}');
+      });
+      final service = SpotifyCanvasService(config: config, dio: dio);
+      addTearDown(service.close);
+
+      var notifications = 0;
+      service.addListener(() => notifications++);
+
+      expect(service.needsReauth, isFalse);
+      expect(await service.resolveForTrack(_sampleTrack()), isNull);
+      expect(service.needsReauth, isTrue);
+      expect(notifications, equals(1));
+
+      service.resetSession();
+      expect(service.needsReauth, isFalse);
+      expect(notifications, equals(2));
+    });
   });
 
   group('CanvasBackdrop widget', () {
