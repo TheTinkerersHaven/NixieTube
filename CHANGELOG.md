@@ -4,6 +4,14 @@ All notable changes to NixieTube are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.6.1] — 2026-12-31
+
+### Fixed
+
+- **Linux Canvas playback reuses one `mpv` player and starts reliably.** Switched Linux Spotify Canvases from per-song `video_player_media_kit` instances to a single long-lived `media_kit` `Player` + `VideoController` (`aid=no`, `sid=no`, `hwdec=auto-safe`, 4 MB buffer), eliminating the intermittent `media_kit_video` S/W-rendering teardown `SIGSEGV` on track switch. Also fixes videos stalling after switching tracks by tracking the latest desired play state across async opens, attaching stream listeners before `open()`, and polling until dimensions and duration arrive.
+- **MPRIS and Discord settings controls update immediately.** **Settings → Connections** now watches `configStateProvider` and listens to `MprisService` / `DiscordPresenceBase`, so the **MPRIS** and **Discord Rich Presence** switches, their live status subtitles, and Discord's status-line and pause-hide selectors all update without leaving or reopening the view.
+- **Linux release CI installs `libmpv-dev` and `libepoxy-dev`.** Adds the missing `media_kit_video` pkg-config dependencies to the GitHub Actions `build-linux` job.
+
 ## [0.6.0] — 2026-12-31
 
 ### Added

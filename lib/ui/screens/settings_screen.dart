@@ -2769,6 +2769,12 @@ class _ConnectionsSegments extends ConsumerWidget {
     final reportPlayback = ref.watch(
       configStateProvider.select((c) => c.reportPlayback),
     );
+    final mprisEnabled = ref.watch(
+      configStateProvider.select((c) => c.mprisEnabled),
+    );
+    final discordEnabled = ref.watch(
+      configStateProvider.select((c) => c.discordEnabled),
+    );
     final showMpris = mpris.supported;
 
     return Column(
@@ -2796,44 +2802,50 @@ class _ConnectionsSegments extends ConsumerWidget {
           title: 'Integrations',
           children: [
             if (showMpris)
-              _ToggleRow(
-                title: 'MPRIS (media keys, playerctl)',
-                subtitle:
-                    mpris.lastError ??
-                    (mpris.active ? 'Active on the session bus' : 'Inactive'),
-                subtitleColor: mpris.lastError != null ? scheme.error : null,
-                value: state.config.mprisEnabled,
+              ListenableBuilder(
+                listenable: mpris,
+                builder: (context, _) => _ToggleRow(
+                  title: 'MPRIS (media keys, playerctl)',
+                  subtitle:
+                      mpris.lastError ??
+                      (mpris.active ? 'Active on the session bus' : 'Inactive'),
+                  subtitleColor: mpris.lastError != null ? scheme.error : null,
+                  value: mprisEnabled,
+                  onChanged: (v) {
+                    state.config.setBool('mpris.enabled', v);
+                    mpris.setEnabled(v);
+                    if (v && !mpris.active) {
+                      unawaited(mpris.start());
+                    }
+                    state.refreshConfig();
+                  },
+                ),
+              ),
+            ListenableBuilder(
+              listenable: discord,
+              builder: (context, _) => _ToggleRow(
+                title: 'Discord Rich Presence',
+                subtitle: discord.supported
+                    ? 'Status: ${discord.status}'
+                    : discord.status,
+                value: discordEnabled && discord.supported,
+                enabled: discord.supported,
                 onChanged: (v) {
-                  state.config.setBool('mpris.enabled', v);
-                  mpris.setEnabled(v);
-                  if (v && !mpris.active) {
-                    unawaited(mpris.start());
-                  }
+                  state.config.setBool('discord.enabled', v);
+                  discord.setEnabled(v);
                   state.refreshConfig();
                 },
+                onSettings: !discord.supported
+                    ? null
+                    : () {
+                        unawaited(
+                          showHapticDialog<void>(
+                            context: context,
+                            builder: (context) => const _DiscordAppIdDialog(),
+                          ),
+                        );
+                      },
               ),
-            _ToggleRow(
-              title: 'Discord Rich Presence',
-              subtitle: discord.supported
-                  ? 'Status: ${discord.status}'
-                  : discord.status,
-              value: state.config.discordEnabled && discord.supported,
-              enabled: discord.supported,
-              onChanged: (v) {
-                state.config.setBool('discord.enabled', v);
-                discord.setEnabled(v);
-                state.refreshConfig();
-              },
-              onSettings: !discord.supported
-                  ? null
-                  : () {
-                      unawaited(
-                        showHapticDialog<void>(
-                          context: context,
-                          builder: (context) => const _DiscordAppIdDialog(),
-                        ),
-                      );
-                    },
             ),
             const _ShareMessageRow(),
           ],
@@ -3387,21 +3399,26 @@ class _DiscordStatusLinePicker extends ConsumerWidget {
     final scheme = Theme.of(context).colorScheme;
     const modes = DiscordStatusText.values;
 
-    return M3EToggleButtonGroup(
-      type: M3EButtonGroupType.connected,
-      semanticLabel: 'Discord status line',
-      selectedIndex: modes.indexOf(discord.statusText),
-      onSelectedIndexChanged: Haptics.selectIndexThen((i) {
-        if (i == null) return;
-        final mode = modes[i];
-        config.set('discord.statusText', discordStatusTextKey(mode));
-        discord.setStatusText(mode);
-      }),
-      actions: [
-        for (final mode in modes)
-          M3EToggleButtonGroupAction(label: Text(discordStatusTextLabel(mode))),
-      ],
-      decoration: toggleButtonGroupDecoration(scheme),
+    return ListenableBuilder(
+      listenable: discord,
+      builder: (context, _) => M3EToggleButtonGroup(
+        type: M3EButtonGroupType.connected,
+        semanticLabel: 'Discord status line',
+        selectedIndex: modes.indexOf(discord.statusText),
+        onSelectedIndexChanged: Haptics.selectIndexThen((i) {
+          if (i == null) return;
+          final mode = modes[i];
+          config.set('discord.statusText', discordStatusTextKey(mode));
+          discord.setStatusText(mode);
+        }),
+        actions: [
+          for (final mode in modes)
+            M3EToggleButtonGroupAction(
+              label: Text(discordStatusTextLabel(mode)),
+            ),
+        ],
+        decoration: toggleButtonGroupDecoration(scheme),
+      ),
     );
   }
 }
@@ -4335,21 +4352,24 @@ class _DiscordPauseHidePicker extends ConsumerWidget {
     final discord = ref.watch(discordServiceProvider);
     final scheme = Theme.of(context).colorScheme;
 
-    return M3EToggleButtonGroup(
-      type: M3EButtonGroupType.connected,
-      semanticLabel: 'Discord pause hide timeout',
-      selectedIndex: _options.indexOf(discord.pauseHideAfter.inMinutes),
-      onSelectedIndexChanged: Haptics.selectIndexThen((i) {
-        if (i == null) return;
-        final minutes = _options[i];
-        config.set('discord.pauseHideMinutes', '$minutes');
-        discord.setPauseHideMinutes(minutes);
-      }),
-      actions: [
-        for (final m in _options)
-          M3EToggleButtonGroupAction(label: Text('$m min')),
-      ],
-      decoration: toggleButtonGroupDecoration(scheme),
+    return ListenableBuilder(
+      listenable: discord,
+      builder: (context, _) => M3EToggleButtonGroup(
+        type: M3EButtonGroupType.connected,
+        semanticLabel: 'Discord pause hide timeout',
+        selectedIndex: _options.indexOf(discord.pauseHideAfter.inMinutes),
+        onSelectedIndexChanged: Haptics.selectIndexThen((i) {
+          if (i == null) return;
+          final minutes = _options[i];
+          config.set('discord.pauseHideMinutes', '$minutes');
+          discord.setPauseHideMinutes(minutes);
+        }),
+        actions: [
+          for (final m in _options)
+            M3EToggleButtonGroupAction(label: Text('$m min')),
+        ],
+        decoration: toggleButtonGroupDecoration(scheme),
+      ),
     );
   }
 }
