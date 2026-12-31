@@ -25,40 +25,43 @@ NixieTube is a native YouTube Music client built with Flutter and **Material 3 E
 
 ## Highlights
 
-### Playback & Library
-- **Direct InnerTube Integration:** Stream music, browse home/explore rails, view artist pages, and access your YouTube Music library, playlists, and subscriptions.
-- **History & Ratings Sync:** Reports watchtime beacons (toggleable) so plays appear in your YouTube history, alongside real-time like/dislike syncing.
-- **Queue & Radio:** Drag-and-drop queue reordering, swipe-to-remove with undo, autoplay, and one-tap **Radio** / **Artist Mix** station generation.
-- **Sleep Timer:** Stop playback after a set duration (15, 30, 45, or 60 minutes), at the end of the current track, or at the end of the queue.
+### Playback, Offline & Library
+- **Direct InnerTube Integration:** Stream music over HLS (with progressive fallback), browse home/explore rails, view artist pages with press-kit wordmarks, search with server-side filters and audio-only preference, and manage your YouTube Music library, playlists, and subscriptions.
+- **Gapless Playback & Caching:** Plays upcoming tracks seamlessly with configurable audio quality ceilings (`Auto`, `High`, `Balanced`, `Data saver`), on-disk queue-ahead caching, and an optional output trim.
+- **Loudness Normalization:** Asymmetric gain pipeline that brings loud masters down (up to -12 dB) and lifts quiet ones (up to +6 dB via `AndroidLoudnessEnhancer` on Android and mpv headroom on desktop) without lowering tracks that lack loudness data.
+- **Offline Downloads & Mode:** Save songs (along with their lyrics) for offline listening, manage stored downloads in **Settings → Offline**, and switch into offline mode automatically or manually to browse and play your downloaded library without a connection.
+- **History, Ratings & Deep Links:** Reports watchtime beacons (toggleable) so plays appear in your YouTube history, syncs like/dislike ratings in real time, and opens `music.youtube.com`, `youtube.com`, and `youtu.be` watch/playlist links directly on Android.
+- **Queue, Radio & Sleep Timer:** Drag-and-drop queue reordering, one-tap **Radio** / **Artist Mix** generation, autoplay, and a sleep timer (15, 30, 45, or 60 minutes, end of track, or end of queue).
 
-### Expressive Design & Lyrics
-- **Material 3 Expressive UI:** Built with M3E components, morphing loading indicators, skeleton placeholders, and adaptive layouts that shift seamlessly between wide desktop panes and gesture-driven mobile sheets.
-- **Live Palette Backdrops:** Extracts colors from the active cover art to paint an animated ambient wash behind Now Playing.
-- **System & Custom Theming:** Follows your desktop accent color automatically (via XDG Desktop Portal / GTK on Linux) or builds a scheme from a custom seed with per-role overrides (`Primary`, `Secondary`, `Tertiary`, `Surface`).
-- **Synced & Fullscreen Lyrics:** Switch between multiple lyrics providers, follow time-synced lines automatically, or expand into a distraction-free fullscreen lyrics view.
+### Expressive Design, Canvases & Lyrics
+- **Material 3 Expressive UI:** Built with M3E components, morphing loading indicators, skeleton placeholders, non-invasive background syncing indicators, and adaptive layouts spanning wide desktop panes and smoky blurred mobile bottom sheets.
+- **Spotify Canvases (Linux & Android):** Connect Spotify in **Settings → Accounts** to play looping vertical Canvas videos in Now Playing—behind the stage on mobile, or in the left column on desktop with track identity and accent synced to the bottom player bar—complete with adaptive scrims, smoked glass controls, visibility-aware auto-pause, and an instant toggle in the overflow menu.
+- **Live Palette Backdrops & Theming:** Extracts ambient washes from the active cover art or Canvas, follows your system accent color (XDG Desktop Portal / GTK on Linux, Material You on Android), or builds a scheme from a custom seed with per-role overrides (`Primary`, `Secondary`, `Tertiary`, `Surface`).
+- **Word-by-Word & Duet Lyrics:** Pulls from six providers (`Better Lyrics`, `Unison`, `LyricsPlus`, `KuGou`, `LRCLIB`, and `YouTube Music`), ranks word-synced and duet-attributed lyrics first, draws animated instrumental passage squiggles, shows per-provider fetch progress, supports free scrolling with a floating **Follow** pill, and offers a fullscreen lyrics view.
+- **Rich Song & Album Info:** Expressive Song card (mobile bottom sheet / desktop dialog) and Info views combining MusicBrainz, Wikipedia, TheAudioDB, and Deezer metadata, genre chips, and cached YouTube stats.
 
-### Desktop & Social Integrations
-- **MPRIS Media Controls (Linux):** Exposes playback state, metadata, and media keys over the D-Bus session bus (`playerctl`, desktop widgets, hardware keys).
-- **Discord Rich Presence:** Displays what you are listening to with a customizable status line (app name, track title, artist, or album), configurable pause-hide timeout, and optional custom Application ID.
+### Desktop, Mobile & Social Integrations
+- **MPRIS Media Controls & System Tray (Linux):** Exposes playback state, metadata, and media keys over D-Bus (`playerctl`, desktop widgets, hardware keys) and stays alive in the system tray.
+- **Media Session & Resumption (Android):** Lock-screen/Bluetooth transport controls with a like button and Quick Settings playback resumption after the app is closed.
+- **Discord Rich Presence:** Displays what you are listening to with customizable status text, pause-hide timeout, and optional custom Application ID.
 - **Last.fm & ListenBrainz Scrobbling:** Built-in browser-approval auth for Last.fm (with optional custom API keys) and secure token storage for ListenBrainz.
 
-### Accessibility & Updates
-- **Accessibility First:** Includes **High Contrast** mode, **Reduce Motion** (freezes shimmers, crossfades, and slide transitions), and **Underline Links** toggles.
-- **In-App Updater:** Checks GitHub Releases automatically and installs AppImage updates directly on supported desktop builds.
+### Accessibility, Debug & Updates
+- **Accessibility & Haptics:** Includes **High Contrast**, **Reduce Motion**, **Underline Links**, and native Android **Haptics** toggles.
+- **Debug Tools:** In-app diagnostics summary, verbose console/logcat logging toggle, log viewer, and targeted cache/session resets under **Settings → Debug**.
+- **In-App Updater:** Checks GitHub Releases automatically, installs AppImage updates atomically on Linux, and downloads/launches ABI-matched APK updates on Android.
 
 ## Authentication
 
-YouTube Music's InnerTube endpoints require an authenticated session cookie paired with `SAPISIDHASH` (standard OAuth tokens cannot access playback streams or watchtime history). NixieTube supports two ways to sign in:
+All credentials and tokens (YouTube Music cookies, Spotify `sp_dc`, Last.fm session keys, and ListenBrainz tokens) are stored locally in your platform secret store (`libsecret` / keyring on Linux, keystore on Android) and managed from **Settings → Accounts**.
 
-1. **Built-in Browser (Linux & Android):** Opens a sign-in window directly inside the app and captures your session automatically once you log in to Google.
-2. **Manual Cookie Import (All Platforms):** Paste the `Cookie` request header from an authenticated `music.youtube.com` session in your browser's DevTools.
-
-All credentials and scrobbling tokens are stored locally on your device.
+- **YouTube Music:** Requires an authenticated session cookie paired with `SAPISIDHASH` (standard OAuth tokens cannot access playback streams or watchtime history). Sign in via the **built-in browser** (Linux & Android) or **manual cookie import** (all platforms).
+- **Spotify (optional, for Canvases):** Sign in via the built-in Spotify login view; NixieTube queries Spotify's Web Player Pathfinder v2 JSON API (`operationName: "canvas"`) directly.
 
 ## Installation
 
 ### Prebuilt Releases
-Download the latest Linux `AppImage` or mobile package from the [**GitHub Releases**](https://github.com/TheTinkerersHaven/NixieTube/releases) page.
+Download the latest Linux `AppImage` or ABI-split Android `APK` from the [**GitHub Releases**](https://github.com/TheTinkerersHaven/NixieTube/releases) page.
 
 ```bash
 chmod +x NixieTube-*.AppImage
@@ -67,7 +70,13 @@ chmod +x NixieTube-*.AppImage
 
 ### Building from Source
 
-Ensure you have the [Flutter SDK](https://docs.flutter.dev/get-started/install) and platform toolchains installed.
+Ensure you have the [Flutter SDK](https://docs.flutter.dev/get-started/install) and platform toolchains installed. On Linux (Debian/Ubuntu), install the native build dependencies:
+
+```bash
+sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev \
+  libsecret-1-dev file libwebkit2gtk-4.1-dev libsoup-3.0-dev \
+  libayatana-appindicator3-dev libmpv-dev libepoxy-dev
+```
 
 ```bash
 git clone https://github.com/TheTinkerersHaven/NixieTube.git
@@ -76,10 +85,21 @@ cd NixieTube
 flutter pub get
 
 # Run on Linux desktop
-flutter run -d linux
+./nixie dev linux
 
-# Or build a release bundle
-flutter build linux --release
+# Or build a release bundle / split APKs
+./nixie build linux
+./nixie build android
+```
+
+Helper commands live in `./nixie`:
+
+```bash
+./nixie check [lint|format]   # formatting, analyzer, linter, dependency check
+./nixie format                # format Dart sources
+./nixie test                  # run test suite
+./nixie build <db|linux|android>
+./nixie dev <linux|android>
 ```
 
 > [!IMPORTANT]
@@ -122,9 +142,11 @@ keyPassword=...
 | :--- | :--- |
 | **Framework** | Flutter & Dart |
 | **Design System** | Material 3 Expressive (`m3e_core`, `material_ui`) |
-| **State Management** | `provider` with granular `select` rebuilds & `RepaintBoundary` isolation |
-| **Desktop / System** | Linux D-Bus (`MPRIS`), XDG Portal / GTK accent detection, Discord IPC |
-| **Scrobbling & Metadata** | InnerTube API, Last.fm API, ListenBrainz API |
+| **State Management** | Riverpod 3 (`flutter_riverpod`) with domain-scoped snapshots & `RepaintBoundary` isolation |
+| **Audio & Video** | `just_audio`, `media_kit` (`mpv`), `video_player_media_kit` (HLS + Spotify Canvases) |
+| **Storage & Security** | Drift (SQLite) local metadata cache, disk artwork/audio caches, `flutter_secure_storage` |
+| **Desktop / System** | Linux D-Bus (`MPRIS`), XDG Portal / GTK accent detection, Discord IPC, Android Media3 session & haptics |
+| **APIs & Metadata** | InnerTube API, Spotify Web Player Pathfinder v2 JSON API, Last.fm, ListenBrainz, MusicBrainz, Wikipedia, TheAudioDB, Deezer |
 
 ---
 
