@@ -8,19 +8,31 @@
 // the Canvas, and paints a palette-tinted readability scrim over the top bar
 // and bottom control deck.
 
-import 'dart:async' show Timer, unawaited;
+import 'dart:async' show StreamSubscription, Timer, unawaited;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:material_ui/material_ui.dart';
+import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_video/media_kit_video.dart';
 import 'package:nixietube/sys/log.dart';
+import 'package:nixietube/sys/platform_features.dart'
+    show AppPlatform, currentPlatform;
 import 'package:nixietube/ui/widgets/palette_backdrop.dart'
     show coverAccent, luminance, tameWashTint;
 import 'package:video_player/video_player.dart';
 
 /// Fade duration when a Canvas video becomes ready or clears.
 const _canvasFadeDuration = Duration(milliseconds: 420);
+
+/// Buffer cap for the long-lived Linux mpv Canvas player (4 MB instead of
+/// libmpv's 32 MB default — Canvas loops are short muted MP4 clips).
+const _linuxCanvasBufferBytes = 4 * 1024 * 1024;
+
+/// Polling cadence after `open()` finishes while waiting for the new clip's
+/// dimensions to arrive (guards against missed stream events on cached clips).
+const _linuxReadyCheckInterval = Duration(milliseconds: 250);
 
 /// Fallback video dimensions when a stream reports zero size before its first
 /// frame lands (standard 9:16 Spotify Canvas ratio).
@@ -245,6 +257,106 @@ class CanvasBackdrop extends StatefulWidget {
   State<CanvasBackdrop> createState() => _CanvasBackdropState();
 }
 
+class _LinuxCanvasPool {
+  _LinuxCanvasPool._();
+
+  static final _LinuxCanvasPool instance = _LinuxCanvasPool._();
+  static const _log = TaggedLog('canvas_backdrop');
+
+  Player? _player;
+  VideoController? _controller;
+  Future<void>? _configureFuture;
+  int _nextToken = 0;
+  int _activeToken = 0;
+  bool _desiredPlaying = false;
+
+  Player get player => _ensureInitialized().$1;
+  VideoController get controller => _ensureInitialized().$2;
+
+  (Player, VideoController) _ensureInitialized() {
+    final existingPlayer = _player;
+    final existingController = _controller;
+    if (existingPlayer != null && existingController != null) {
+      return (existingPlayer, existingController);
+    }
+    final player = Player(
+      configuration: const PlayerConfiguration(
+        muted: true,
+        bufferSize: _linuxCanvasBufferBytes,
+      ),
+    );
+    final controller = VideoController(
+      player,
+      configuration: const VideoControllerConfiguration(hwdec: 'auto-safe'),
+    );
+    _player = player;
+    _controller = controller;
+    _configureFuture = _configure(player);
+
+    return (player, controller);
+  }
+
+  Future<void> _configure(Player player) async {
+    try {
+      await player.setPlaylistMode(PlaylistMode.single);
+      await player.setVolume(0);
+      final platform = player.platform;
+      if (platform is NativePlayer) {
+        await platform.setProperty('aid', 'no');
+        await platform.setProperty('sid', 'no');
+      }
+    } on Object catch (e) {
+      _log.w('failed to configure Linux Canvas mpv player: $e');
+    }
+  }
+
+  int claim({required bool play}) {
+    _desiredPlaying = play;
+
+    return _activeToken = ++_nextToken;
+  }
+
+  Future<void> open(String url, {required int token}) async {
+    final (player, _) = _ensureInitialized();
+    await _configureFuture;
+    if (_activeToken != token) return;
+    await player.open(Media(url), play: _desiredPlaying);
+    // Re-apply in case play/pause toggled while `player.open` was awaiting
+    // initialization or video controller attachment.
+    if (_activeToken != token) return;
+    if (_desiredPlaying) {
+      await player.play();
+    } else {
+      await player.pause();
+    }
+  }
+
+  Future<void> setPlaying({required int token, required bool playing}) async {
+    if (_activeToken != token) return;
+    _desiredPlaying = playing;
+    final player = _player;
+    if (player == null) return;
+    if (playing) {
+      await player.play();
+    } else {
+      await player.pause();
+    }
+  }
+
+  Future<void> release(int token) async {
+    if (_activeToken != token) return;
+    _desiredPlaying = false;
+    final player = _player;
+    if (player == null) return;
+    try {
+      await player.pause();
+      await player.stop();
+    } on Object catch (e) {
+      _log.d('Linux Canvas stop skipped: $e');
+    }
+  }
+}
+
 class _CanvasBackdropState extends State<CanvasBackdrop>
     with WidgetsBindingObserver {
   static const _log = TaggedLog('canvas_backdrop');
@@ -253,10 +365,19 @@ class _CanvasBackdropState extends State<CanvasBackdrop>
   VideoPlayerController? _controller;
   Widget? _videoPlayerWidget;
   Size _videoSize = _fallbackCanvasSize;
+  Widget? _linuxVideoWidget;
+  int _linuxToken = 0;
+  StreamSubscription<VideoParams>? _linuxParamsSub;
+  StreamSubscription<Duration>? _linuxDurationSub;
+  StreamSubscription<int?>? _linuxWidthSub;
+  StreamSubscription<String>? _linuxErrorSub;
+  Timer? _linuxReadyTimer;
   Timer? _sampleTimer;
   bool _ready = false;
   bool _appForeground = true;
   int _loadGen = 0;
+
+  bool get _useLinuxPool => currentPlatform() == AppPlatform.linux;
 
   bool get _shouldPlay =>
       widget.playing && _appForeground && widget.windowVisible;
@@ -287,7 +408,31 @@ class _CanvasBackdropState extends State<CanvasBackdrop>
     }
   }
 
+  void _cancelLinuxWatchers() {
+    unawaited(_linuxParamsSub?.cancel());
+    _linuxParamsSub = null;
+    unawaited(_linuxDurationSub?.cancel());
+    _linuxDurationSub = null;
+    unawaited(_linuxWidthSub?.cancel());
+    _linuxWidthSub = null;
+    unawaited(_linuxErrorSub?.cancel());
+    _linuxErrorSub = null;
+    _linuxReadyTimer?.cancel();
+    _linuxReadyTimer = null;
+  }
+
+  void _releaseLinux() {
+    _cancelLinuxWatchers();
+    _linuxVideoWidget = null;
+    final token = _linuxToken;
+    _linuxToken = 0;
+    if (token != 0) {
+      unawaited(_LinuxCanvasPool.instance.release(token));
+    }
+  }
+
   void _releaseController() {
+    _releaseLinux();
     final previous = _controller;
     _controller = null;
     _videoPlayerWidget = null;
@@ -341,10 +486,31 @@ class _CanvasBackdropState extends State<CanvasBackdrop>
       return;
     }
 
+    if (old.alignment != widget.alignment && _linuxVideoWidget != null) {
+      _linuxVideoWidget = _buildLinuxVideoWidget();
+    }
+
     if (old.playing != widget.playing ||
         old.windowVisible != widget.windowVisible) {
       _syncPlayback();
     }
+  }
+
+  Widget _buildLinuxVideoWidget() {
+    final pool = _LinuxCanvasPool.instance;
+    final alignment = widget.alignment;
+
+    return SizedBox.expand(
+      child: Video(
+        controller: pool.controller,
+        fit: BoxFit.cover,
+        alignment: alignment is Alignment ? alignment : Alignment.center,
+        fill: Colors.transparent,
+        controls: null,
+        wakelock: false,
+        pauseUponEnteringBackgroundMode: false,
+      ),
+    );
   }
 
   void _setReady(bool value) {
@@ -358,10 +524,109 @@ class _CanvasBackdropState extends State<CanvasBackdrop>
     }
   }
 
+  Future<void> _openLinux(
+    String url,
+    int gen,
+    List<Color>? cachedPalette,
+  ) async {
+    final pool = _LinuxCanvasPool.instance;
+    final token = pool.claim(play: _shouldPlay);
+    _linuxToken = token;
+    // Keep the texture mounted even before `_ready` flips true so media_kit's
+    // VideoOutput never deadlocks waiting for its first texture callback.
+    if (mounted) {
+      setState(() {
+        _linuxVideoWidget = _buildLinuxVideoWidget();
+        _setReady(false);
+      });
+    }
+
+    var revealed = false;
+    void markReady(int width, int height) {
+      if (revealed || !mounted || gen != _loadGen || _activeUrl == null) {
+        return;
+      }
+      revealed = true;
+      _cancelLinuxWatchers();
+      _log.i(
+        'canvas video ready (${width}x$height, playing=$_shouldPlay, reused=true)',
+      );
+      unawaited(pool.setPlaying(token: token, playing: _shouldPlay));
+      setState(() => _setReady(true));
+      if (cachedPalette == null) {
+        _schedulePaletteSample(url, gen, attempt: 0);
+      }
+    }
+
+    // Attach listeners BEFORE `pool.open` so fast/cached clips never emit
+    // their dimensions or duration before we start listening.
+    _linuxParamsSub = pool.player.stream.videoParams.listen((params) {
+      final w = params.w ?? 0;
+      final h = params.h ?? 0;
+      if (w > 0 && h > 0) markReady(w, h);
+    });
+    _linuxWidthSub = pool.player.stream.width.listen((width) {
+      final w = width ?? 0;
+      final h = pool.player.state.height ?? 0;
+      if (w > 0 && h > 0) markReady(w, h);
+    });
+    _linuxDurationSub = pool.player.stream.duration.listen((duration) {
+      if (duration <= Duration.zero) return;
+      final w = pool.player.state.width ?? 0;
+      final h = pool.player.state.height ?? 0;
+      if (w > 0 && h > 0) markReady(w, h);
+    });
+    _linuxErrorSub = pool.player.stream.error.listen((error) {
+      if (error.isEmpty) return;
+      _log.w('Linux Canvas mpv error ($url): $error');
+    });
+
+    try {
+      _log.i('loading canvas video: $url');
+      await pool.open(url, token: token);
+      if (!mounted || gen != _loadGen || _activeUrl == null) {
+        unawaited(pool.release(token));
+
+        return;
+      }
+      // Periodic check after `open()` returns in case the clip has the exact
+      // same dimensions/duration or buffered slower than a single-shot timer.
+      _linuxReadyTimer = Timer.periodic(_linuxReadyCheckInterval, (timer) {
+        if (revealed || !mounted || gen != _loadGen || _activeUrl == null) {
+          timer.cancel();
+
+          return;
+        }
+        final w = pool.player.state.width ?? 0;
+        final h = pool.player.state.height ?? 0;
+        if (w > 0 && h > 0 && pool.player.state.duration > Duration.zero) {
+          timer.cancel();
+          markReady(w, h);
+        }
+      });
+    } on Object catch (e) {
+      _cancelLinuxWatchers();
+      _log.w('canvas video failed to open ($url): $e');
+      if (mounted && gen == _loadGen && _ready) {
+        setState(() => _setReady(false));
+      }
+    }
+  }
+
   Future<void> _open(String url) async {
     final gen = ++_loadGen;
     _sampleTimer?.cancel();
     _sampleTimer = null;
+    if (_useLinuxPool) {
+      _cancelLinuxWatchers();
+      _setReady(false);
+      final cachedPalette = _canvasPaletteCache[url];
+      if (cachedPalette != null) _emitPalette(cachedPalette);
+      await _openLinux(url, gen, cachedPalette);
+
+      return;
+    }
+
     _releaseController();
     if (_ready && mounted) {
       setState(() => _setReady(false));
@@ -480,6 +745,18 @@ class _CanvasBackdropState extends State<CanvasBackdrop>
   }
 
   void _syncPlayback() {
+    if (_useLinuxPool) {
+      if (_linuxToken != 0) {
+        unawaited(
+          _LinuxCanvasPool.instance.setPlaying(
+            token: _linuxToken,
+            playing: _shouldPlay,
+          ),
+        );
+      }
+
+      return;
+    }
     final controller = _controller;
     if (controller == null || !_ready) return;
     if (_shouldPlay) {
@@ -517,6 +794,8 @@ class _CanvasBackdropState extends State<CanvasBackdrop>
     Widget? media;
     if (widget.videoBuilder case final builder?) {
       media = builder(context, url, widget.playing);
+    } else if (_linuxVideoWidget case final linuxWidget?) {
+      media = linuxWidget;
     } else if (_videoPlayerWidget case final playerWidget? when _ready) {
       // Size updates are tracked by `_onControllerValue` so buffering/position
       // ticks from `VideoPlayerController` never rebuild the video subtree.
@@ -540,6 +819,7 @@ class _CanvasBackdropState extends State<CanvasBackdrop>
       compact: widget.compact,
     );
 
+    final showVideo = media != null && _ready;
     final content = media == null
         ? const SizedBox.shrink()
         : Stack(
@@ -558,7 +838,7 @@ class _CanvasBackdropState extends State<CanvasBackdrop>
     return IgnorePointer(
       child: widget.fadeIn
           ? AnimatedOpacity(
-              opacity: media != null ? 1.0 : 0.0,
+              opacity: showVideo ? 1.0 : 0.0,
               duration: _canvasFadeDuration,
               curve: Curves.easeOutCubic,
               child: content,

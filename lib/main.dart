@@ -40,7 +40,6 @@ import 'package:nixietube/ui/widgets/js_solver_host.dart';
 import 'package:nixietube/ui/widgets/player_dock.dart';
 import 'package:nixietube/ui/widgets/track_menu_scope.dart';
 import 'package:skeletonizer/skeletonizer.dart';
-import 'package:video_player_media_kit/video_player_media_kit.dart';
 
 /// Image cache ceilings, in megabytes: a desktop keeps more covers around
 /// than a phone needs.
@@ -149,11 +148,6 @@ void main(List<String> args) async {
   // registers the plugin, which is why it sits above ensureInitialized.
   JustAudioMediaKit.bufferSize = _audioBufferMb * 1024 * 1024;
   JustAudioMediaKit.ensureInitialized();
-  // Register media_kit as the Linux video_player backend for Spotify Canvas
-  // loops (Android uses ExoPlayer natively via video_player_android).
-  if (platform == AppPlatform.linux) {
-    VideoPlayerMediaKit.ensureInitialized(linux: true);
-  }
   // Opens the next entry of the two-track window while the current one
   // plays, so the handover at a track boundary is already buffered.
   JustAudioMediaKit.prefetchPlaylist = true;
