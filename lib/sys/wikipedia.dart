@@ -82,6 +82,52 @@ class WikipediaSummary {
     caseSensitive: false,
   );
 
+  /// Descriptions that clearly mark a song, album, film, book, or other
+  /// non-artist work/concept so searching for an artist like "Original Sin"
+  /// never returns Elton John's song of the same name.
+  static final _nonArtistDescription = RegExp(
+    r'\b(song|single|track|ballad|hymn|composition|instrumental|'
+    'album|studio album|live album|compilation album|soundtrack album|'
+    'mixtape|extended play|ep|music video|record label|'
+    'film|movie|documentary|television series|tv series|episode|'
+    'novel|book|poem|play|video game|comic|manga|franchise|'
+    'doctrine|theology|theological|concept|phrase|idiom|expression|'
+    'city|town|village|county|district|island|mountain|river|lake|'
+    'species|genus|plant|animal|software|company|corporation|'
+    r'organization|holiday|sport)\b',
+    caseSensitive: false,
+  );
+
+  /// Opening sentences introducing a song, album, or other non-artist work.
+  /// Stops before relative-clause words (`who`/`whose`/`which`/`that`) and
+  /// caps modifiers so `"is a producer whose debut album…"` never matches.
+  static final _nonArtistExtract = RegExp(
+    r'^.{0,120}\b(?:is|was)\s+(?:a|an|the)\s+'
+    r"(?:(?!\b(?:who|whose|which|that)\b)[a-z0-9\-']+\s+){0,4}"
+    '(?:song|single|track|ballad|hymn|composition|instrumental|'
+    'album|mixtape|extended play|ep|soundtrack|music video|record label|'
+    'film|movie|documentary|novel|book|video game|'
+    r'television series|tv series|episode|doctrine)\b',
+    caseSensitive: false,
+  );
+
+  /// Words that mark a Wikipedia article as being about a musical act or
+  /// recording artist (checked on unlinked artist searches).
+  static final _artistRole = RegExp(
+    r'\b(musician|singer|songwriter|singer-songwriter|rapper|vocalist|'
+    'band|duo|trio|quartet|quintet|ensemble|orchestra|choir|supergroup|'
+    'collective|producer|record producer|dj|disc jockey|deejay|composer|'
+    'lyricist|multi-instrumentalist|instrumentalist|guitarist|bassist|'
+    'drummer|pianist|keyboardist|violinist|saxophonist|trumpeter|cellist|'
+    'beatmaker|emcee|mc|frontman|recording artist|music artist|'
+    'musical artist|musical act|musical project|music project|music duo|'
+    r'music group|music collective|boy band|girl group)\b',
+    caseSensitive: false,
+  );
+
+  /// Maximum length of the opening sentence inspected for subject type.
+  static const _leadSentenceLimit = 220;
+
   /// True when the article describes a stretch of time rather than a
   /// subject: a calendar year, a decade, a century.
   ///
@@ -98,6 +144,33 @@ class WikipediaSummary {
   /// be handed the name's etymology as their biography.
   bool get isAboutAName =>
       _nameDescription.hasMatch(description) || _nameExtract.hasMatch(extract);
+
+  /// True when the article describes a song, album, film, book, doctrine, or
+  /// other non-artist subject.
+  bool get isAboutANonArtist {
+    final lead = _leadClause(extract);
+
+    return _nonArtistDescription.hasMatch(description) ||
+        _nonArtistExtract.hasMatch(lead);
+  }
+
+  /// True when the article describes a musician, band, producer, DJ, or other
+  /// musical act — and is not a year, name, song, album, or unrelated work.
+  bool get isAboutAnArtist {
+    if (isAboutATimeSpan || isAboutAName || isAboutANonArtist) return false;
+    final lead = _leadClause(extract);
+
+    return _artistRole.hasMatch(description) || _artistRole.hasMatch(lead);
+  }
+
+  static String _leadClause(String text) {
+    final capped = text.length > _leadSentenceLimit
+        ? text.substring(0, _leadSentenceLimit)
+        : text;
+    final dot = capped.indexOf('. ');
+
+    return dot > 0 ? capped.substring(0, dot) : capped;
+  }
 }
 
 /// Wikipedia client: article summaries and the searches that find them.
@@ -251,8 +324,25 @@ class WikipediaService {
     String mustMention = '',
     bool exactTitle = false,
   }) async {
+    final titles = await searchTitles(
+      query,
+      mustMention: mustMention,
+      exactTitle: exactTitle,
+    );
+
+    return titles.isEmpty ? null : titles.first;
+  }
+
+  /// Searches Wikipedia for [query] and returns all matching article titles
+  /// in search rank order so callers can skip wrong-subject hits (for example
+  /// skipping a song titled "Original Sin" to reach "Original Sin (DJ)").
+  Future<List<String>> searchTitles(
+    String query, {
+    String mustMention = '',
+    bool exactTitle = false,
+  }) async {
     final clean = query.trim();
-    if (clean.isEmpty) return null;
+    if (clean.isEmpty) return const [];
     final body = await _get(wikipediaApiUrl, {
       'action': 'query',
       'list': 'search',
@@ -262,24 +352,25 @@ class WikipediaService {
       'format': 'json',
     });
     final result = body?['query'];
-    if (result is! Map) return null;
+    if (result is! Map) return const [];
     final hits = result['search'];
-    if (hits is! List) return null;
+    if (hits is! List) return const [];
     final wanted = normalizeTitle(mustMention);
+    final matches = <String>[];
     for (final hit in hits) {
       if (hit is! Map) continue;
       final title = '${hit['title'] ?? ''}'.trim();
       if (title.isEmpty) continue;
       if (exactTitle) {
-        if (namesTheSubject(title, wanted)) return title;
+        if (namesTheSubject(title, wanted)) matches.add(title);
         continue;
       }
       if (wanted.isEmpty || normalizeTitle(title).contains(wanted)) {
-        return title;
+        matches.add(title);
       }
     }
 
-    return null;
+    return matches;
   }
 
   /// True when [title] is the subject [wanted] itself — the same title, or

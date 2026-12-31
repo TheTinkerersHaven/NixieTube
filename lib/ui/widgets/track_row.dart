@@ -31,8 +31,20 @@ enum TrackRowAction {
   /// outright when nothing is playing.
   playNext,
 
+  /// Starts a radio station seeded from this track.
+  startRadio,
+
   /// Opens the dialog that adds the track to a playlist.
   addToPlaylist,
+
+  /// Navigates to the track's primary artist page.
+  goToArtist,
+
+  /// Navigates to the track's album page.
+  goToAlbum,
+
+  /// Opens the track's YouTube page in the browser.
+  openYoutube,
 
   /// Copies the track's youtu.be link to the clipboard.
   copyLink,
@@ -190,24 +202,34 @@ class _TrackRowState extends ConsumerState<TrackRow>
     }
     setState(() => _menuOpen = true);
     widget.onMenuOpenChanged?.call(true);
-    final anchorBox =
-        _anchorKey.currentContext?.findRenderObject() as RenderBox?;
     final buttonBox = _moreKey.currentContext?.findRenderObject() as RenderBox?;
-    if (anchorBox != null && buttonBox != null) {
-      final buttonOrigin = buttonBox.localToGlobal(Offset.zero);
-      final anchorOrigin = anchorBox.localToGlobal(Offset.zero);
-      final local = buttonOrigin - anchorOrigin;
-      openTrackMenu(
-        context,
-        menuController,
-        position: Offset(
-          local.dx + buttonBox.size.width,
-          local.dy + buttonBox.size.height,
-        ),
+    if (buttonBox != null && buttonBox.hasSize) {
+      final globalBottomRight = buttonBox.localToGlobal(
+        Offset(buttonBox.size.width, buttonBox.size.height),
       );
-    } else {
-      openTrackMenu(context, menuController);
+      if (openRootContextMenu(
+        context,
+        items: _latestMenuItems,
+        globalPosition: globalBottomRight,
+        onClose: () {
+          if (mounted) {
+            setState(() => _menuOpen = false);
+            widget.onMenuOpenChanged?.call(false);
+          }
+        },
+      )) {
+        return;
+      }
+      final anchorBox =
+          _anchorKey.currentContext?.findRenderObject() as RenderBox?;
+      if (anchorBox != null && anchorBox.hasSize) {
+        final local = anchorBox.globalToLocal(globalBottomRight);
+        openTrackMenu(context, menuController, position: local);
+
+        return;
+      }
     }
+    openTrackMenu(context, menuController);
   }
 
   String? get _viewsLabel {
@@ -514,6 +536,7 @@ class _TrackRowState extends ConsumerState<TrackRow>
         ? M3EMenuAnchor(
             key: _anchorKey,
             controller: menuController,
+            alignmentOffset: cursorMenuAlignmentOffset,
             menuChildren: menuItems,
             onClose: () {
               closeTrackMenu(context, menuController);
@@ -542,6 +565,22 @@ class _TrackRowState extends ConsumerState<TrackRow>
       onSecondaryTapDown: contextMenu
           ? (details) {
               Haptics.contextClick();
+              if (openRootContextMenu(
+                context,
+                items: menuItems,
+                globalPosition: details.globalPosition,
+                onClose: () {
+                  if (mounted) {
+                    setState(() => _menuOpen = false);
+                    widget.onMenuOpenChanged?.call(false);
+                  }
+                },
+              )) {
+                setState(() => _menuOpen = true);
+                widget.onMenuOpenChanged?.call(true);
+
+                return;
+              }
               openTrackMenu(
                 context,
                 menuController,
@@ -610,6 +649,13 @@ List<Widget> trackMenuItems(
       leadingIcon: const Icon(Icons.playlist_play_rounded),
       child: const Text('Play next'),
     ),
+    M3EMenuItemButton(
+      onPressed: Haptics.tapThen(
+        () => runTrackAction(context, state, TrackRowAction.startRadio, track),
+      ),
+      leadingIcon: const Icon(Icons.radio_rounded),
+      child: const Text('Start radio'),
+    ),
     if (showRating) ...[
       if (liked)
         rating(
@@ -648,6 +694,30 @@ List<Widget> trackMenuItems(
         child: const Text('Add to playlist'),
       ),
     ...downloadMenuItems(state, track),
+    if (track.artists.isNotEmpty)
+      M3EMenuItemButton(
+        onPressed: Haptics.tapThen(
+          () =>
+              runTrackAction(context, state, TrackRowAction.goToArtist, track),
+        ),
+        leadingIcon: const Icon(Icons.person_outline_rounded),
+        child: const Text('Go to artist'),
+      ),
+    if (track.album?.browseId != null)
+      M3EMenuItemButton(
+        onPressed: Haptics.tapThen(
+          () => runTrackAction(context, state, TrackRowAction.goToAlbum, track),
+        ),
+        leadingIcon: const Icon(Icons.album_outlined),
+        child: const Text('Go to album'),
+      ),
+    M3EMenuItemButton(
+      onPressed: Haptics.tapThen(
+        () => runTrackAction(context, state, TrackRowAction.openYoutube, track),
+      ),
+      leadingIcon: const Icon(Icons.open_in_new_rounded),
+      child: const Text('Open in YouTube'),
+    ),
     if (shareEntryAvailable())
       M3EMenuItemButton(
         onPressed: Haptics.tapThen(
@@ -761,8 +831,40 @@ void runTrackAction(
           );
         }
       }
+    case TrackRowAction.startRadio:
+      unawaited(
+        state.startRadio(track).then((result) {
+          if (!context.mounted) return;
+          if (!result.loaded) {
+            reportAppMessage(
+              context,
+              "Couldn't start radio — check your connection.",
+              kind: AppMessageKind.failure,
+            );
+          } else {
+            reportAppMessage(
+              context,
+              'Radio started (${result.queued} queued)',
+              kind: AppMessageKind.success,
+            );
+          }
+        }),
+      );
     case TrackRowAction.addToPlaylist:
       unawaited(state.openPlaylistDialog(track));
+    case TrackRowAction.goToArtist:
+      if (track.artists.isEmpty) return;
+      state.closeNow();
+      unawaited(state.openArtist(track.artists.first, track));
+    case TrackRowAction.goToAlbum:
+      final album = track.album;
+      if (album == null || album.browseId == null) return;
+      state.closeNow();
+      unawaited(state.openAlbum(track, album));
+    case TrackRowAction.openYoutube:
+      unawaited(
+        state.openUrl('https://www.youtube.com/watch?v=${track.videoId}'),
+      );
     case TrackRowAction.copyLink:
       unawaited(
         Clipboard.setData(

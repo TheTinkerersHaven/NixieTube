@@ -22,6 +22,7 @@
 import 'dart:io';
 
 import 'package:nixietube/core/models/audio_quality.dart';
+import 'package:nixietube/core/player/loudness.dart' show NormalizationLevel;
 
 import 'package:nixietube/sys/atomic_io.dart';
 import 'package:nixietube/sys/paths.dart';
@@ -231,7 +232,8 @@ bool _isAuthKey(String key) =>
     key == 'sapisidHash' ||
     key == 'sessionToken' ||
     key.startsWith('lastfm.') ||
-    key == 'listenbrainz.token';
+    key == 'listenbrainz.token' ||
+    key == 'spotify.spDc';
 
 /// Every credential the app stores under its own name.
 ///
@@ -252,6 +254,7 @@ const _credentialKeys = <String>[
   'lastfm.username',
   'listenbrainz.enabled',
   'listenbrainz.token',
+  'spotify.spDc',
 ];
 
 /// Keys the retired OAuth sign-in wrote; they are dropped on load.
@@ -416,13 +419,32 @@ class SysConfig {
   }
 
   /// Whether a track's own loudness is corrected before it plays, so a
-  /// loudly mastered song does not sit above a quiet one: the master is
-  /// brought to YouTube's reference level from either side.
+  /// loudly mastered song does not sit above a quiet one.
   bool get loudnessNormalization => getBool('audio.normalize');
+
+  /// Target loudness preset used when [loudnessNormalization] is enabled
+  /// (`loud` = −11 LUFS default, `normal` = −14 LUFS, `quiet` = −18 LUFS).
+  NormalizationLevel get normalizationLevel =>
+      NormalizationLevel.fromKey(get('audio.normalizationLevel'));
 
   /// Whether an artist page draws the artist's wordmark where the name
   /// would be. Off keeps the name everywhere, and no logo is looked up.
   bool get showArtistLogos => getBool('ui.artistLogos', true);
+
+  /// Whether Now Playing displays looping Spotify Canvas videos when a
+  /// Spotify session is connected.
+  bool get spotifyCanvasEnabled => getBool('ui.spotifyCanvas', true);
+
+  /// Spotify `sp_dc` session cookie, stored in the platform secret store.
+  String get spotifySpDc => get('spotify.spDc');
+
+  /// Optional override for Spotify's persisted GraphQL `canvas` query
+  /// SHA-256 hash; empty uses the remote config or built-in default.
+  String get spotifyCanvasHash => get('spotify.canvasHash');
+
+  /// Optional URL to a remote JSON config supplying rotated Spotify
+  /// persisted query hashes or TOTP parameters.
+  String get spotifyRemoteConfigUrl => get('spotify.remoteConfigUrl');
 
   /// Whether controls give haptic feedback where the host has a vibrator.
   /// Off silences the app's own events and every m3e drag tracker.
@@ -529,8 +551,23 @@ class SysConfig {
 
   set loudnessNormalization(bool v) => setBool('audio.normalize', v);
 
+  set normalizationLevel(NormalizationLevel v) =>
+      set('audio.normalizationLevel', v.key);
+
   /// Switches artist wordmarks on or off.
   set showArtistLogos(bool v) => setBool('ui.artistLogos', v);
+
+  /// Switches Spotify Canvas backdrops on or off.
+  set spotifyCanvasEnabled(bool v) => setBool('ui.spotifyCanvas', v);
+
+  /// Stores the Spotify `sp_dc` cookie in the secret store.
+  set spotifySpDc(String v) => set('spotify.spDc', v);
+
+  /// Stores an optional override for the Spotify Canvas GraphQL hash.
+  set spotifyCanvasHash(String v) => set('spotify.canvasHash', v);
+
+  /// Stores an optional remote config JSON URL for Spotify Canvas settings.
+  set spotifyRemoteConfigUrl(String v) => set('spotify.remoteConfigUrl', v);
 
   /// Switches haptic feedback on or off.
   set haptics(bool v) => setBool('ui.haptics', v);

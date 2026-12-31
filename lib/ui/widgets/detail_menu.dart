@@ -107,28 +107,11 @@ class DetailMenuButton extends StatelessWidget {
         if (record == null || !context.mounted) return;
         final theme = Theme.of(context);
         unawaited(
-          showHapticDialog<void>(
-            context: context,
-            builder: (ctx) => AlertDialog(
-              title: Text(
-                record.title.isNotEmpty ? record.title : item.title,
-              ),
-              content: SizedBox(
-                width: 420,
-                height: 420,
-                child: AlbumInfoView(
-                  album: record,
-                  artist: record.artist,
-                  theme: theme,
-                ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.of(ctx).pop(),
-                  child: const Text('Close'),
-                ),
-              ],
-            ),
+          showAlbumInfoDialog(
+            context,
+            album: record,
+            fallbackTitle: item.title,
+            theme: theme,
           ),
         );
     }

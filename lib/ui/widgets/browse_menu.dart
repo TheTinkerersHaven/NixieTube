@@ -19,7 +19,6 @@ import 'package:nixietube/ui/widgets/action_sheet.dart';
 import 'package:nixietube/ui/widgets/album_info.dart';
 import 'package:nixietube/ui/widgets/album_panel.dart' show reportEnqueue;
 import 'package:nixietube/ui/widgets/app_message.dart';
-import 'package:nixietube/ui/widgets/haptic_dialog.dart';
 import 'package:nixietube/ui/widgets/share_action.dart';
 import 'package:nixietube/ui/widgets/track_menu_scope.dart';
 
@@ -30,6 +29,8 @@ List<Widget> browseMenuItems(BuildContext context, BrowseItem item) {
   );
   final playable = item.browseId.startsWith('MPRE') || item.isPlaylist;
   final albumInfoAvailable = _isAlbumId(item.browseId);
+  // The liked list is the app's own, with no public address to share or copy.
+  final shareable = item.browseId != likedPlaylistId;
 
   return [
     if (playable)
@@ -61,21 +62,13 @@ List<Widget> browseMenuItems(BuildContext context, BrowseItem item) {
       leadingIcon: const Icon(Icons.open_in_new_rounded),
       child: const Text('Open'),
     ),
-    M3EMenuItemButton(
-      onPressed: Haptics.tapThen(() {
-        unawaited(
-          Clipboard.setData(ClipboardData(text: state.browsableLink(item))),
-        );
-        reportAppMessage(
-          context,
-          'Link copied to clipboard.',
-          kind: AppMessageKind.success,
-        );
-      }),
-      leadingIcon: const Icon(Icons.link_rounded),
-      child: const Text('Copy link'),
-    ),
-    if (shareEntryAvailable())
+    if (albumInfoAvailable)
+      M3EMenuItemButton(
+        onPressed: () => unawaited(_showAlbumInfo(context, item)),
+        leadingIcon: const Icon(Icons.info_outline_rounded),
+        child: const Text('Album info'),
+      ),
+    if (shareable && shareEntryAvailable())
       M3EMenuItemButton(
         onPressed: Haptics.tapThen(
           () => unawaited(
@@ -95,11 +88,20 @@ List<Widget> browseMenuItems(BuildContext context, BrowseItem item) {
         leadingIcon: const Icon(Icons.share_rounded),
         child: const Text('Share'),
       ),
-    if (albumInfoAvailable)
+    if (shareable)
       M3EMenuItemButton(
-        onPressed: () => unawaited(_showAlbumInfo(context, item)),
-        leadingIcon: const Icon(Icons.info_outline_rounded),
-        child: const Text('Album info'),
+        onPressed: Haptics.tapThen(() {
+          unawaited(
+            Clipboard.setData(ClipboardData(text: state.browsableLink(item))),
+          );
+          reportAppMessage(
+            context,
+            'Link copied to clipboard.',
+            kind: AppMessageKind.success,
+          );
+        }),
+        leadingIcon: const Icon(Icons.link_rounded),
+        child: const Text('Copy link'),
       ),
   ];
 }
@@ -123,22 +125,10 @@ Future<void> _showAlbumInfo(BuildContext context, BrowseItem item) async {
 
     return;
   }
-  await showHapticDialog<void>(
-    context: context,
-    builder: (dialogContext) => AlertDialog(
-      title: const Text('Album info'),
-      content: SizedBox(
-        width: 420,
-        height: 420,
-        child: AlbumInfoView(album: detail, artist: detail.artist),
-      ),
-      actions: [
-        M3ETextButton(
-          onPressed: () => Navigator.of(dialogContext).pop(),
-          child: const Text('Close'),
-        ),
-      ],
-    ),
+  await showAlbumInfoDialog(
+    context,
+    album: detail,
+    fallbackTitle: item.title,
   );
 }
 
@@ -251,6 +241,14 @@ class _BrowseMenuTargetState extends State<BrowseMenuTarget>
     Widget wrap(Widget child) => GestureDetector(
       onSecondaryTapDown: (details) {
         Haptics.contextClick();
+        final items = browseMenuItems(context, widget.item);
+        if (openRootContextMenu(
+          context,
+          items: items,
+          globalPosition: details.globalPosition,
+        )) {
+          return;
+        }
         openTrackMenu(
           context,
           menuController,
@@ -265,6 +263,7 @@ class _BrowseMenuTargetState extends State<BrowseMenuTarget>
     return wrap(
       M3EMenuAnchor(
         controller: menuController,
+        alignmentOffset: cursorMenuAlignmentOffset,
         menuChildren: browseMenuItems(context, widget.item),
         builder: (ctx, controller, child) => child ?? keyed,
         onClose: () => closeTrackMenu(context, menuController),

@@ -18,6 +18,7 @@ import 'dart:math' as math;
 
 import 'package:just_audio/just_audio.dart' as ja;
 
+import 'package:nixietube/core/player/loudness.dart';
 import 'package:nixietube/core/player/player_engine.dart';
 import 'package:nixietube/sys/platform_features.dart';
 
@@ -39,7 +40,23 @@ const _cubeRootExponent = 1 / 3;
 class JustAudioPlayerEngine implements PlayerEngine {
   /// Creates the engine and attaches it to a fresh just_audio player, which
   /// stays private: every playback call goes through the engine.
+  ///
+  /// On Android, attaches a native [ja.AndroidLoudnessEnhancer] to the
+  /// player's [ja.AudioPipeline] so positive loudness-normalization boosts
+  /// can exceed unity with AOSP's built-in peak-protection limiter. Other
+  /// hosts do not support Android audio effects and leave the pipeline null.
   JustAudioPlayerEngine() {
+    final platform = currentPlatform();
+    if (platform == AppPlatform.android) {
+      final enhancer = ja.AndroidLoudnessEnhancer();
+      _loudnessEnhancer = enhancer;
+      _player = ja.AudioPlayer(
+        audioPipeline: ja.AudioPipeline(androidAudioEffects: [enhancer]),
+      );
+    } else {
+      _loudnessEnhancer = null;
+      _player = ja.AudioPlayer();
+    }
     _stateSub = _player.playerStateStream.listen((state) {
       final processing = state.processingState;
       // Edge-trigger: the backend can report the completed state more
@@ -60,7 +77,13 @@ class JustAudioPlayerEngine implements PlayerEngine {
     _indexSub = _player.currentIndexStream.listen(_onIndex);
   }
 
-  final ja.AudioPlayer _player = ja.AudioPlayer();
+  late final ja.AudioPlayer _player;
+  late final ja.AndroidLoudnessEnhancer? _loudnessEnhancer;
+  bool _enhancerEnabled = false;
+  int _gainGen = 0;
+
+  /// Boost values smaller than this are treated as unity (0 dB).
+  static const double _negligibleBoostDb = 0.01;
   final List<PlayerEngineListener> _listeners = [];
   late final StreamSubscription<ja.PlayerState> _stateSub;
   late final StreamSubscription<ja.PlayerException> _errorSub;
@@ -287,18 +310,50 @@ class JustAudioPlayerEngine implements PlayerEngine {
   }
 
   @override
-  Future<void> setVolume(int volume) async {
+  Future<void> setOutputGain(OutputGain gain) async {
     if (_released) return;
-    // The host's own ceiling, not the fader's: loudness normalisation lifts a
-    // quiet master above full scale where the player allows it (mpv, on the
-    // desktop, takes about +6.8 dB), and a linear phone player takes none.
-    final ceiling = engineVolumeCeiling(currentPlatform());
-    final fraction = volume.clamp(0, ceiling) / 100.0;
+    final gen = ++_gainGen;
+    final platform = currentPlatform();
+    final maxBoost = engineMaxBoostDb(platform);
+    final linear = gain.linearVolume.clamp(0.0, 1.0);
+    final boostDb = gain.boostDb.clamp(0.0, maxBoost);
+
+    if (_loudnessEnhancer case final enhancer?) {
+      // Android path: ExoPlayer handles clean linear attenuation (0..1), and
+      // AndroidLoudnessEnhancer handles positive boost (> 0 dB) with AOSP's
+      // built-in peak limiter. Keep the enhancer enabled at 0 dB once
+      // activated rather than toggling setEnabled on every track skip (which
+      // causes audible HAL pops on some Android devices).
+      try {
+        await _player.setVolume(linear);
+      } on Object catch (_) {}
+      if (_released || gen != _gainGen) return;
+      try {
+        if (boostDb > _negligibleBoostDb) {
+          await enhancer.setTargetGain(boostDb);
+          if (_released || gen != _gainGen) return;
+          if (!_enhancerEnabled) {
+            _enhancerEnabled = true;
+            await enhancer.setEnabled(true);
+          }
+        } else if (_enhancerEnabled) {
+          await enhancer.setTargetGain(0.0);
+        }
+      } on Object catch (_) {}
+
+      return;
+    }
+
+    // Desktop (mpv) and other linear hosts: fold linear attenuation and
+    // positive boost into one amplitude ratio bounded by the host ceiling.
+    final ceilingAmp = engineVolumeCeiling(platform) / 100.0;
+    final amplitude = (linear * LoudnessNormalizer.amplitudeForDb(boostDb))
+        .clamp(0.0, ceilingAmp);
     try {
       await _player.setVolume(
         engineVolumeFraction(
-          fraction,
-          cubic: engineVolumeIsCubic(currentPlatform()),
+          amplitude,
+          cubic: engineVolumeIsCubic(platform),
         ),
       );
     } on Object catch (_) {}
@@ -346,6 +401,14 @@ class JustAudioPlayerEngine implements PlayerEngine {
     await _errorSub.cancel();
     await _indexSub.cancel();
     _listeners.clear();
+    if (_loudnessEnhancer case final enhancer?) {
+      if (_enhancerEnabled) {
+        _enhancerEnabled = false;
+        try {
+          await enhancer.setEnabled(false);
+        } on Object catch (_) {}
+      }
+    }
     try {
       await _player.dispose();
     } on Object catch (_) {}

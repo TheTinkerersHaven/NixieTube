@@ -76,9 +76,9 @@ void main() {
     // The header carries the album line; the stats strip holds the three
     // metadata columns, without repeating the identity as labelled rows.
     expect(find.text('Album One'), findsOneWidget);
-    expect(find.text('YEAR'), findsOneWidget);
-    expect(find.text('LIKES'), findsOneWidget);
-    expect(find.text('LISTENS'), findsOneWidget);
+    expect(find.text('Year'), findsOneWidget);
+    expect(find.text('Likes'), findsOneWidget);
+    expect(find.text('Listens'), findsOneWidget);
     expect(find.text('Duration'), findsOneWidget);
     expect(find.text('Released'), findsNothing);
     expect(find.text('Title'), findsNothing);

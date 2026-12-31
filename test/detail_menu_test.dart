@@ -137,7 +137,7 @@ void main() {
     // The description shows both in the page header and the dialog; the
     // dialog's copy is the second one in the tree.
     expect(find.text('A great album about things.'), findsNWidgets(2));
-    await tester.tap(find.text('Close'));
+    await tester.tap(find.byTooltip('Close'));
     await tester.pump();
     await tester.pumpAndSettle();
   });

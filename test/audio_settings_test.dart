@@ -6,6 +6,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:nixietube/core/player/loudness.dart' show NormalizationLevel;
 import 'package:nixietube/sys/sys_config.dart';
 
 /// A cache size picked off the slider, and the step 700 snaps down to.
@@ -81,6 +82,21 @@ void main() {
 
       final reloaded = SysConfig(configPath: '${dir.path}/config.properties');
       expect(reloaded.loudnessNormalization, isTrue);
+    });
+
+    test('normalization level defaults to Loud and survives a reload', () {
+      expect(config.normalizationLevel, NormalizationLevel.loud);
+
+      config.normalizationLevel = NormalizationLevel.normal;
+      var reloaded = SysConfig(configPath: '${dir.path}/config.properties');
+      expect(reloaded.normalizationLevel, NormalizationLevel.normal);
+
+      config.normalizationLevel = NormalizationLevel.quiet;
+      reloaded = SysConfig(configPath: '${dir.path}/config.properties');
+      expect(reloaded.normalizationLevel, NormalizationLevel.quiet);
+
+      config.set('audio.normalizationLevel', 'bogus');
+      expect(config.normalizationLevel, NormalizationLevel.loud);
     });
   });
 

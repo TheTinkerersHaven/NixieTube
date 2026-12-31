@@ -19,6 +19,7 @@ import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/innertube/lyrics.dart';
 import 'package:nixietube/core/innertube/stream_resolver.dart';
 import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/core/player/loudness.dart' show OutputGain;
 import 'package:nixietube/core/player/player_controller.dart';
 import 'package:nixietube/core/player/player_engine.dart';
 import 'package:nixietube/sys/artist_logo.dart';
@@ -54,7 +55,7 @@ class FakeEngine implements PlayerEngine {
   @override
   Future<void> seekTo(int ms) async {}
   @override
-  Future<void> setVolume(int volume) async {}
+  Future<void> setOutputGain(OutputGain gain) async {}
   @override
   int positionMs() => 0;
   @override

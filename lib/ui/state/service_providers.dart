@@ -6,6 +6,7 @@
 // constructs the real object exactly once.
 
 import 'dart:async' show unawaited;
+import 'dart:ui' show Color;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:nixietube/core/artwork/artwork_store.dart';
@@ -27,10 +28,13 @@ import 'package:nixietube/sys/mpris.dart';
 import 'package:nixietube/sys/musicbrainz.dart';
 import 'package:nixietube/sys/paths.dart' show downloadsDirPath;
 import 'package:nixietube/sys/platform_features.dart';
+import 'package:nixietube/sys/spotify_canvas.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/sys/theaudiodb.dart';
 import 'package:nixietube/sys/updater.dart';
 import 'package:nixietube/sys/wikipedia.dart';
+import 'package:nixietube/ui/widgets/spotify_login_dialog.dart'
+    show fetchSpotifyWebTokenViaWebView;
 import 'package:url_launcher/url_launcher.dart' show LaunchMode, launchUrl;
 
 /// The persisted settings and credentials.
@@ -156,7 +160,11 @@ final playerControllerProvider = Provider<PlayerController>((ref) {
     trackGapMs: () => config.trackGapMs,
     attenuationDb: () => config.audioAttenuationDb.toDouble(),
     normalizeLoudness: () => config.loudnessNormalization,
-    volumeCeilingPercent: () => engineVolumeCeiling(currentPlatform()),
+    normalizationLevel: () => config.normalizationLevel,
+    maxBoostDb: () => engineMaxBoostDb(currentPlatform()),
+    fixedUnityVolume: !supportsVolumeSlider(currentPlatform()),
+    cachedLoudnessFor: cache.readLoudness,
+    onLoudnessResolved: cache.saveLoudness,
   );
   ref.onDispose(player.dispose);
 
@@ -201,6 +209,73 @@ final factsServiceProvider = Provider<FactsService>((ref) {
 final audioDbServiceProvider = Provider<TheAudioDbService>(
   (ref) => TheAudioDbService(),
 );
+
+/// The Spotify Canvas lookup service backed by the saved `sp_dc` session.
+final spotifyCanvasServiceProvider = Provider<SpotifyCanvasService>((ref) {
+  final service = SpotifyCanvasService(
+    config: ref.watch(appConfigurationProvider),
+    fetchWebToken: supportsEmbeddedLogin(currentPlatform())
+        ? fetchSpotifyWebTokenViaWebView
+        : null,
+  );
+  ref.onDispose(service.close);
+
+  return service;
+});
+
+/// Tracks whether a live Spotify Canvas video is currently displayed in the
+/// desktop Now Playing stage so the player bar can show the track identity
+/// instead of placing text over the video.
+class DesktopCanvasActive extends Notifier<bool> {
+  @override
+  bool build() => false;
+
+  /// Updates whether a desktop Canvas video is currently visible.
+  void setActive(bool value) {
+    if (state != value) state = value;
+  }
+}
+
+/// Whether a live Spotify Canvas video is currently visible in the desktop
+/// Now Playing view.
+final desktopCanvasActiveProvider = NotifierProvider<DesktopCanvasActive, bool>(
+  DesktopCanvasActive.new,
+);
+
+/// Tracks the active desktop Spotify Canvas 5x5 palette so the bottom player
+/// bar accent follows the live video instead of staying on the cover art.
+class DesktopCanvasPalette extends Notifier<List<Color>?> {
+  @override
+  List<Color>? build() => null;
+
+  /// Updates the active Canvas palette, or clears it to fall back to cover art.
+  void setPalette(List<Color>? value) {
+    if (state != value) state = value;
+  }
+}
+
+/// The active desktop Spotify Canvas 5x5 palette, or null when none is shown.
+final desktopCanvasPaletteProvider =
+    NotifierProvider<DesktopCanvasPalette, List<Color>?>(
+      DesktopCanvasPalette.new,
+    );
+
+/// Tracks whether the desktop host window is currently visible (not hidden to
+/// the tray, minimized, or occluded) so Canvas decoding pauses even on Linux
+/// compositors that do not emit Flutter `AppLifecycleState` events.
+class DesktopWindowVisible extends Notifier<bool> {
+  @override
+  bool build() => true;
+
+  /// Updates the tracked desktop window visibility.
+  void setVisible(bool value) {
+    if (state != value) state = value;
+  }
+}
+
+/// Whether the desktop host window is currently visible.
+final desktopWindowVisibleProvider =
+    NotifierProvider<DesktopWindowVisible, bool>(DesktopWindowVisible.new);
 
 /// The artist wordmark resolver an artist page asks for addresses.
 final artistLogoServiceProvider = Provider<ArtistLogoService>((ref) {

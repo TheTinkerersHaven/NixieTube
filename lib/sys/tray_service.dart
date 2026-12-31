@@ -20,7 +20,13 @@ import 'package:nativeapi/nativeapi.dart'
         ListenerId,
         Window,
         WindowCloseRequestedEvent,
-        WindowEvent;
+        WindowEvent,
+        WindowFocusedEvent,
+        WindowMaximizedEvent,
+        WindowMinimizedEvent,
+        WindowOcclusionChangedEvent,
+        WindowOcclusionState,
+        WindowRestoredEvent;
 import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/core/player/player_controller.dart';
 import 'package:nixietube/core/player/player_state.dart';
@@ -109,15 +115,26 @@ class TrayService {
     required PlayerController controller,
     required Future<void> Function() onQuit,
     required ValueListenable<ColorScheme?> scheme,
+    void Function(bool visible)? onVisibilityChanged,
     Updater? updater,
   }) {
     _controller = controller;
     _onQuit = onQuit;
     _scheme = scheme;
+    _onVisibilityChanged = onVisibilityChanged;
     _updater = updater ?? Updater();
   }
 
   late final PlayerController _controller;
+  late final void Function(bool visible)? _onVisibilityChanged;
+  bool _visible = true;
+
+  void _setVisible(bool visible) {
+    if (_visible == visible) return;
+    _visible = visible;
+    _onVisibilityChanged?.call(visible);
+  }
+
   late final Future<void> Function() _onQuit;
   late final ValueListenable<ColorScheme?> _scheme;
   late final Updater _updater;
@@ -254,9 +271,11 @@ class TrayService {
       if (window == null) return;
       if (window.isVisible) {
         window.hide();
+        _setVisible(false);
       } else {
         window.show();
         window.focus();
+        _setVisible(true);
       }
     } on Object catch (_) {}
   }
@@ -332,11 +351,39 @@ class TrayService {
     unawaited(_renderIcon(_effectiveScheme, playing: key.playing));
   }
 
-  /// Close hides to the tray; Quit stays in the tray menu.
+  /// Close hides to the tray; Quit stays in the tray menu. Also reports
+  /// visibility transitions (minimize, restore, focus, occlusion) so
+  /// expensive UI loops like Canvas video decoding pause reliably even on
+  /// compositors that do not emit Flutter lifecycle events.
   void _onWindowEvent(WindowEvent event) {
     if (event is WindowCloseRequestedEvent) {
       event.request.cancel();
       _window?.hide();
+      _setVisible(false);
+
+      return;
+    }
+    if (event is WindowMinimizedEvent) {
+      _setVisible(false);
+
+      return;
+    }
+    if (event is WindowRestoredEvent ||
+        event is WindowMaximizedEvent ||
+        event is WindowFocusedEvent) {
+      _setVisible(true);
+
+      return;
+    }
+    if (event is WindowOcclusionChangedEvent) {
+      switch (event.occlusionState) {
+        case WindowOcclusionState.occluded:
+          _setVisible(false);
+        case WindowOcclusionState.visible:
+          _setVisible(true);
+        case WindowOcclusionState.unknown:
+          break;
+      }
     }
   }
 

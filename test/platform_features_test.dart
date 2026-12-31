@@ -36,9 +36,14 @@ void main() {
     // (1.3)³ of amplitude, about +6.8 dB), so a boost has somewhere to go.
     expect(engineVolumeCeiling(AppPlatform.linux), greaterThan(100));
     expect(engineVolumeCeiling(AppPlatform.windows), greaterThan(100));
-    // A linear phone player stops at unity.
-    expect(engineVolumeCeiling(AppPlatform.android), 100);
+    expect(engineMaxBoostDb(AppPlatform.linux), greaterThan(0));
+    expect(engineMaxBoostDb(AppPlatform.windows), greaterThan(0));
+    // Android uses native AndroidLoudnessEnhancer (+6 dB with peak limiter).
+    expect(engineVolumeCeiling(AppPlatform.android), greaterThan(100));
+    expect(engineMaxBoostDb(AppPlatform.android), greaterThan(0));
+    // iOS linear player stops at unity.
     expect(engineVolumeCeiling(AppPlatform.ios), 100);
+    expect(engineMaxBoostDb(AppPlatform.ios), 0);
   });
 
   test('phones have no desktop session, tray or Discord socket', () {

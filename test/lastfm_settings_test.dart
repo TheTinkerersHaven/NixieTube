@@ -37,7 +37,10 @@ void main() {
   late LastFmService lastfm;
   String? opened;
 
-  Future<void> pumpSettings(WidgetTester tester) async {
+  Future<void> pumpSettings(
+    WidgetTester tester, {
+    String category = 'Connections',
+  }) async {
     final tube = InnerTube();
     addTearDown(tube.close);
     player = PlayerController(
@@ -92,7 +95,7 @@ void main() {
         child: const MaterialApp(home: Scaffold(body: SettingsScreen())),
       ),
     );
-    await openSettingsCategory(tester, 'Connections');
+    await openSettingsCategory(tester, category);
   }
 
   setUp(() {
@@ -110,11 +113,11 @@ void main() {
     await tester.pump();
   }
 
-  /// Opens the Last.fm custom-credentials modal via the card's cog.
+  /// Opens the Last.fm custom-credentials modal via the account card's cog.
   Future<void> openKeysModal(WidgetTester tester) async {
     final cog = find.descendant(
       of: find.ancestor(
-        of: find.text('Scrobble to Last.fm'),
+        of: find.text('Last.fm'),
         matching: find.byType(M3ESegmentedItem),
       ),
       matching: find.byTooltip('Advanced settings'),
@@ -125,15 +128,11 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
   }
 
-  testWidgets('Last.fm card renders, toggle and credentials persist', (
-    tester,
-  ) async {
+  testWidgets('Last.fm toggle persists in Connections', (tester) async {
     await pumpSettings(tester);
     await tester.pump();
     await reveal(tester, find.text('Connections'));
 
-    // Page title and card body present, disabled by default. The
-    // Discord row also carries a "Status:" line, so scope to this card.
     expect(find.text('Connections'), findsOneWidget);
     expect(find.text('Scrobble to Last.fm'), findsOneWidget);
     final lastfmCard = find.ancestor(
@@ -159,42 +158,15 @@ void main() {
     await tester.tap(switchFinder);
     await tester.pump();
     expect(config.lastfmEnabled, isTrue);
-    // No session yet, so the status reads "signed out" (empty fields
-    // fall back to the built-in key — only the session is missing).
     expect(find.textContaining('Status: signed out'), findsOneWidget);
-
-    // Typing credentials (behind the cog) persists them.
-    await openKeysModal(tester);
-    await tester.enterText(
-      find.widgetWithText(TextField, 'Last.fm API key'),
-      'apikey',
-    );
-    await tester.enterText(
-      find.widgetWithText(TextField, 'Last.fm shared secret'),
-      'secret',
-    );
-    await tester.pump();
-    expect(config.lastfmApiKey, 'apikey');
-    expect(config.lastfmSecret, 'secret');
   });
 
   testWidgets('connect flow approves in the browser and signs in', (
     tester,
   ) async {
-    await pumpSettings(tester);
+    await pumpSettings(tester, category: 'Accounts');
     await tester.pump();
-    await reveal(tester, find.text('Connections'));
 
-    // Enable + fill credentials so Connect is actionable.
-    final switchFinder = find.descendant(
-      of: find.ancestor(
-        of: find.text('Scrobble to Last.fm'),
-        matching: find.byType(M3ESegmentedItem),
-      ),
-      matching: find.byType(Switch),
-    );
-    await tester.tap(switchFinder);
-    await tester.pump();
     await openKeysModal(tester);
     await tester.enterText(
       find.widgetWithText(TextField, 'Last.fm API key'),
@@ -206,19 +178,14 @@ void main() {
     );
     await tester.pump();
 
-    // Sanity: credentials persisted before attempting the handshake.
     expect(config.lastfmApiKey, 'apikey');
     expect(config.lastfmSecret, 'secret');
-    expect(config.lastfmEnabled, isTrue);
 
     // Dismiss the modal so the card's Connect button is tappable.
     await tester.tap(find.text('Close'));
     await tester.pump();
 
-    // Connect: request token + open the browser approval URL. Dio's
-    // interceptor chain runs on event-queue turns, which FakeAsync
-    // withholds — advance the fake clock instead of flushing real
-    // time (runAsync never releases those turns).
+    // Connect: request token + open the browser approval URL.
     await reveal(tester, find.text('Connect with last.fm'));
     await tester.tap(find.text('Connect with last.fm'));
     await tester.pump(const Duration(milliseconds: 100));
@@ -246,35 +213,21 @@ void main() {
     expect(config.lastfmUsername, 'bob');
     await reveal(tester, find.text('Sign out'));
     expect(find.text('Sign out'), findsOneWidget);
-    expect(find.textContaining('Status: signed in as bob'), findsOneWidget);
+    expect(find.text('Signed in as bob'), findsOneWidget);
 
     // Signing out clears the stored session.
     await tester.tap(find.text('Sign out'));
     await tester.pump();
     expect(config.lastfmSessionKey, '');
-    expect(find.textContaining('Status: signed out'), findsOneWidget);
+    expect(find.text('Connect with last.fm'), findsOneWidget);
   });
 
   testWidgets('connect works with empty fields via the built-in key', (
     tester,
   ) async {
-    await pumpSettings(tester);
-    await tester.pump();
-    await reveal(tester, find.text('Connections'));
-
-    // Toggle on, leave both credential fields empty.
-    final switchFinder = find.descendant(
-      of: find.ancestor(
-        of: find.text('Scrobble to Last.fm'),
-        matching: find.byType(M3ESegmentedItem),
-      ),
-      matching: find.byType(Switch),
-    );
-    await tester.tap(switchFinder);
+    await pumpSettings(tester, category: 'Accounts');
     await tester.pump();
 
-    // Connect is actionable without custom credentials; the browser
-    // approval URL carries the built-in key.
     await reveal(tester, find.text('Connect with last.fm'));
     await tester.tap(find.text('Connect with last.fm'));
     await tester.pump(const Duration(milliseconds: 100));
@@ -330,9 +283,8 @@ void main() {
   });
 
   testWidgets('cog opens the custom-credentials modal', (tester) async {
-    await pumpSettings(tester);
+    await pumpSettings(tester, category: 'Accounts');
     await tester.pump();
-    await reveal(tester, find.text('Connections'));
 
     // Fields live behind the Last.fm card's cog, not inline.
     expect(find.widgetWithText(TextField, 'Last.fm API key'), findsNothing);

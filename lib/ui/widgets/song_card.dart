@@ -71,9 +71,6 @@ Future<void> showSongCard(BuildContext context, Track track) {
   );
 }
 
-/// Opacity of the hairlines that separate the stats strip.
-const _hairlineAlpha = 0.5;
-
 /// What the card knows beyond the track itself: the metadata facts and
 /// the calibrated listen count.
 typedef _CardDetails = ({TrackFacts? facts, String plays});
@@ -99,6 +96,33 @@ class _SongCardState extends ConsumerState<_SongCard> {
   int _generation = 0;
   _CardDetails? _cachedDetails;
   Future<_CardDetails>? _details;
+  ModalRoute<void>? _route;
+  NavigatorState? _navigator;
+  bool _dismissing = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!widget.showHandle) return;
+    _navigator = Navigator.of(context, rootNavigator: true);
+    _route = ModalRoute.of(context);
+    if (!isCompactLayout(context) && !_dismissing) {
+      _dismissing = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (isCompactLayout(context)) {
+          _dismissing = false;
+
+          return;
+        }
+        final route = _route;
+        final navigator = _navigator;
+        if (route != null && navigator != null && route.isActive) {
+          navigator.removeRoute(route);
+        }
+      });
+    }
+  }
 
   @override
   void initState() {
@@ -377,13 +401,44 @@ class _SongCardState extends ConsumerState<_SongCard> {
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          _StatsStrip(
-                            year: shownYear.isEmpty ? '—' : shownYear,
-                            likes: likes >= 0 ? compactCount(likes) : '—',
-                            listens: plays.isEmpty ? '—' : plays,
+                          Row(
+                            children: [
+                              Expanded(
+                                child: InfoStatTile(
+                                  theme: theme,
+                                  icon: Icons.calendar_today_rounded,
+                                  label: 'Year',
+                                  value: shownYear.isEmpty
+                                      ? infoMissingValueDash
+                                      : shownYear,
+                                ),
+                              ),
+                              const SizedBox(width: infoStatGap),
+                              Expanded(
+                                child: InfoStatTile(
+                                  theme: theme,
+                                  icon: Icons.thumb_up_outlined,
+                                  label: 'Likes',
+                                  value: likes >= 0
+                                      ? compactCount(likes)
+                                      : infoMissingValueDash,
+                                ),
+                              ),
+                              const SizedBox(width: infoStatGap),
+                              Expanded(
+                                child: InfoStatTile(
+                                  theme: theme,
+                                  icon: Icons.play_arrow_rounded,
+                                  label: 'Listens',
+                                  value: plays.isEmpty
+                                      ? infoMissingValueDash
+                                      : plays,
+                                ),
+                              ),
+                            ],
                           ),
-                          const SizedBox(height: 16),
-                          _InfoBox(
+                          const SizedBox(height: infoSectionGap),
+                          _InfoSections(
                             theme: theme,
                             waiting: waiting,
                             facts: facts,
@@ -404,115 +459,10 @@ class _SongCardState extends ConsumerState<_SongCard> {
   }
 }
 
-/// The three-column strip between the header and the info box: year,
-/// likes and listens, separated by hairlines and bounded top and bottom.
-class _StatsStrip extends StatelessWidget {
-  const _StatsStrip({
-    required this.year,
-    required this.likes,
-    required this.listens,
-  });
-
-  final String year;
-  final String likes;
-  final String listens;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final line = BorderSide(
-      color: scheme.outlineVariant.withValues(alpha: _hairlineAlpha),
-    );
-
-    return Container(
-      padding: const EdgeInsets.symmetric(vertical: 10),
-      decoration: BoxDecoration(
-        border: Border(top: line, bottom: line),
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            child: _Stat(label: 'Year', value: year),
-          ),
-          _StatDivider(color: line.color),
-          Expanded(
-            child: _Stat(label: 'Likes', value: likes),
-          ),
-          _StatDivider(color: line.color),
-          Expanded(
-            child: _Stat(label: 'Listens', value: listens),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// A centred label/value pair inside [_StatsStrip].
-class _Stat extends StatelessWidget {
-  const _Stat({required this.label, required this.value});
-
-  final String label;
-  final String value;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text(
-          label.toUpperCase(),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: theme.textTheme.labelSmall?.copyWith(
-            color: scheme.onSurfaceVariant,
-            fontWeight: FontWeight.w600,
-            letterSpacing: 0.9,
-          ),
-        ),
-        const SizedBox(height: 4),
-        Text(
-          value,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: theme.textTheme.titleMedium?.copyWith(
-            color: scheme.onSurface,
-            fontWeight: FontWeight.w700,
-            fontFeatures: const [FontFeature.tabularFigures()],
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-/// The short vertical rule between two stats.
-class _StatDivider extends StatelessWidget {
-  const _StatDivider({required this.color});
-
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: 1,
-      height: 28,
-      decoration: BoxDecoration(
-        color: color,
-        borderRadius: const BorderRadius.all(Radius.circular(99)),
-      ),
-    );
-  }
-}
-
-/// The bordered box below the stats strip. It holds the genres, release
-/// facts, likes and article while one exists, a spinner while the lookups
-/// are still out, and a short placeholder when nothing is known.
-class _InfoBox extends StatelessWidget {
-  const _InfoBox({
+/// Shared M3E info sections below the stats strip: genre chips, release
+/// details card, and editorial About card.
+class _InfoSections extends StatelessWidget {
+  const _InfoSections({
     required this.theme,
     required this.waiting,
     required this.facts,
@@ -529,142 +479,67 @@ class _InfoBox extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = theme.colorScheme;
-    final rows = <(String, String)>[
-      ('Duration', duration.isEmpty ? '—' : duration),
-    ];
     final resolved = facts;
-    if (resolved != null) {
-      if (resolved.genres.isNotEmpty) {
-        rows.add(('Genres', resolved.genres.join(', ')));
-      }
-      if (resolved.label.isNotEmpty) {
-        rows.add(('Label', resolved.label));
-      }
-      if (track.album == null && resolved.album.isNotEmpty) {
-        rows.add(('Album (${resolved.releaseSource.label})', resolved.album));
-      }
-    }
+    final details = <InfoDetailEntry>[
+      (
+        icon: Icons.schedule_rounded,
+        label: 'Duration',
+        value: duration.isEmpty ? infoMissingValueDash : duration,
+      ),
+      if (resolved != null && resolved.released.isNotEmpty)
+        (
+          icon: Icons.event_rounded,
+          label: 'Released',
+          value: formatReleaseDate(resolved.released),
+        ),
+      if (resolved != null && resolved.label.isNotEmpty)
+        (
+          icon: Icons.business_outlined,
+          label: 'Label',
+          value: resolved.label,
+        ),
+      if (resolved != null && track.album == null && resolved.album.isNotEmpty)
+        (
+          icon: Icons.album_outlined,
+          label: 'Album (${resolved.releaseSource.label})',
+          value: resolved.album,
+        ),
+    ];
+    final genres = resolved?.genres ?? const <String>[];
     final about = resolved?.about ?? '';
     final aboutSource = resolved?.aboutSource.label ?? '';
 
-    final Widget child;
-    if (waiting) {
-      child = Padding(
-        padding: const EdgeInsets.symmetric(vertical: 20),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const M3ELoadingIndicator(
-              constraints: BoxConstraints.tightFor(width: 36, height: 36),
-            ),
-            const SizedBox(height: 12),
-            Text(
-              'Getting more information...',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: scheme.onSurfaceVariant,
-              ),
-            ),
-          ],
-        ),
-      );
-    } else if (rows.isEmpty && about.isEmpty) {
-      child = Padding(
-        padding: const EdgeInsets.symmetric(vertical: 24),
-        child: Center(
-          child: Text(
-            'No extra details yet',
-            style: theme.textTheme.bodyMedium?.copyWith(
-              color: scheme.onSurfaceVariant,
-            ),
-          ),
-        ),
-      );
-    } else {
-      child = Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          for (var i = 0; i < rows.length; i++) ...[
-            if (i > 0) const SizedBox(height: 10),
-            _FactRow(label: rows[i].$1, value: rows[i].$2),
-          ],
-          if (about.isNotEmpty) ...[
-            if (rows.isNotEmpty) ...[
-              const SizedBox(height: 14),
-              Divider(
-                height: 1,
-                color: scheme.outlineVariant.withValues(alpha: 0.4),
-              ),
-              const SizedBox(height: 14),
-            ],
-            Text(
-              aboutSource.isEmpty ? 'About' : 'About ($aboutSource)',
-              style: theme.textTheme.labelSmall?.copyWith(
-                color: scheme.onSurfaceVariant,
-                fontWeight: FontWeight.w600,
-                letterSpacing: 0.6,
-              ),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              about,
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: scheme.onSurfaceVariant,
-                height: 1.45,
-              ),
-            ),
-          ],
-        ],
-      );
-    }
-
-    return Container(
-      constraints: const BoxConstraints(minHeight: 140),
-      padding: const EdgeInsets.all(18),
-      decoration: BoxDecoration(
-        color: scheme.onSurface.withValues(alpha: 0.03),
-        borderRadius: const BorderRadius.all(Radius.circular(20)),
-        border: Border.all(
-          color: scheme.outlineVariant.withValues(alpha: 0.45),
-        ),
-      ),
-      child: Center(child: child),
-    );
-  }
-}
-
-/// One label/value line inside [_InfoBox].
-class _FactRow extends StatelessWidget {
-  const _FactRow({required this.label, required this.value});
-
-  final String label;
-  final String value;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
       children: [
-        Text(
-          label,
-          style: theme.textTheme.bodySmall?.copyWith(
-            color: scheme.onSurfaceVariant,
-          ),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: Text(
-            value,
-            textAlign: TextAlign.end,
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: scheme.onSurface,
-              fontWeight: FontWeight.w600,
+        if (genres.isNotEmpty) ...[
+          InfoGenreChips(theme: theme, genres: genres),
+          const SizedBox(height: infoSectionGap),
+        ],
+        InfoDetailsCard(theme: theme, entries: details),
+        if (waiting) ...[
+          const SizedBox(height: infoSectionGap),
+          Center(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              child: M3ELoadingIndicator(
+                constraints: const BoxConstraints.tightFor(
+                  width: infoLoadingIndicatorSize,
+                  height: infoLoadingIndicatorSize,
+                ),
+                color: scheme.onSurfaceVariant,
+              ),
             ),
           ),
-        ),
+        ] else if (about.isNotEmpty) ...[
+          const SizedBox(height: infoSectionGap),
+          InfoAboutCard(
+            theme: theme,
+            sourceLabel: aboutSource,
+            text: about,
+          ),
+        ],
       ],
     );
   }

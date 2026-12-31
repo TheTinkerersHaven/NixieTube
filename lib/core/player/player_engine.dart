@@ -10,6 +10,8 @@
 // what keeps a continuous album free of the gap a reopen costs, and it
 // is also why a skip that lands on the queued entry is instant.
 
+import 'package:nixietube/core/player/loudness.dart' show OutputGain;
+
 /// Listener for engine playback events.
 abstract interface class PlayerEngineListener {
   /// Called when the stream in the window plays to completion, with
@@ -62,13 +64,14 @@ abstract interface class PlayerEngine {
   /// Seeks to an absolute position.
   Future<void> seekTo(int ms);
 
-  /// Sets the output volume as a percentage of full-scale amplitude.
+  /// Sets the output gain as a linear attenuation (`0.0..1.0`) paired with an
+  /// optional positive loudness boost in decibels (`>= 0.0`).
   ///
-  /// 100 is unity; anything above it is loudness normalisation lifting a
-  /// quiet master, and only a host whose player amplifies takes it — see
-  /// `engineVolumeCeiling`. The engine clamps to that, so a linear phone
-  /// player still lands at full scale.
-  Future<void> setVolume(int volume);
+  /// Hosts split the two stages according to their native pipeline: Android
+  /// routes attenuation to ExoPlayer's linear volume and boost to
+  /// `AndroidLoudnessEnhancer` (with AOSP's built-in safety limiter), while
+  /// desktop mpv folds both into its cubic volume curve up to `volume-max`.
+  Future<void> setOutputGain(OutputGain gain);
 
   /// Current position in milliseconds, 0 when nothing is loaded.
   int positionMs();

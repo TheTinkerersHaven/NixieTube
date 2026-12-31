@@ -646,9 +646,15 @@ class InnerTube {
     if (sections is! List) return const SearchResults(sections: {});
 
     final collected = _collectSearchShelves(sections);
-    final groups = _groupSearchItems(collected.raw);
+    final groups = _groupSearchItems(
+      collected.raw,
+      videoIds: collected.videoIds,
+      audioIds: collected.audioIds,
+    );
     if (canonicalMetadata(query).isNotEmpty) {
       await _completeSearchMatches(query, groups);
+    } else {
+      _dedupeVideoDuplicates(groups);
     }
 
     return SearchResults(
@@ -2391,41 +2397,105 @@ class InnerTube {
     return out;
   }
 
+  /// Whether two tracks share at least one canonical artist name (or one of
+  /// them carries no artist credits at all).
+  static bool _artistsCompatible(Track first, Track second) {
+    final firstArtists = first.artists
+        .map((it) => canonicalMetadata(it.name))
+        .where((s) => s.isNotEmpty)
+        .toSet();
+    final secondArtists = second.artists
+        .map((it) => canonicalMetadata(it.name))
+        .where((s) => s.isNotEmpty)
+        .toSet();
+    if (firstArtists.isEmpty || secondArtists.isEmpty) return true;
+
+    return firstArtists.any(secondArtists.contains);
+  }
+
+  /// Drops music-video rows from `groups.songs` whenever an audio-only
+  /// release with the same title and compatible artist is already present,
+  /// while keeping videos that have no audio-only counterpart.
+  void _dedupeVideoDuplicates(_SearchGroups groups) {
+    if (groups.videoIds.isEmpty) return;
+    final audioByTitle = <String, List<Track>>{};
+    for (final song in groups.songs.values) {
+      if (groups.videoIds.contains(song.track.videoId)) continue;
+      final canon = canonicalMetadata(song.track.title);
+      if (canon.isEmpty) continue;
+      audioByTitle.putIfAbsent(canon, () => []).add(song.track);
+    }
+    if (audioByTitle.isEmpty) return;
+    groups.songs.removeWhere((id, item) {
+      if (!groups.videoIds.contains(id)) return false;
+      final canon = canonicalMetadata(item.track.title);
+      final matches = audioByTitle[canon];
+      if (matches == null) return false;
+
+      return matches.any((audio) => _artistsCompatible(audio, item.track));
+    });
+  }
+
   /// When the best-match card links to a music video rather than the
-  /// audio-only recording, swap in the same-titled song from the Songs
-  /// shelf (those rows are audio by definition), so playback, likes and
-  /// history land on the song, not the video. The card's own artwork is
-  /// kept when the audio row carries none.
+  /// audio-only recording, swap in the same-titled audio-only song from
+  /// `groups.songs`, so playback, likes and history land on the audio
+  /// release, not the video. The card's own artwork is kept when the audio
+  /// row carries none.
   ShelfItem? _preferAudioVersion(ShelfItem? best, _SearchGroups groups) {
     if (best is! SongItem) return best;
     final track = best.track;
-    // Already an audio-shelf song: nothing to swap.
-    if (groups.songs.containsKey(track.videoId)) return best;
+    final isVideo = groups.videoIds.contains(track.videoId);
+    // Already a confirmed audio-only song: nothing to swap.
+    if (!isVideo &&
+        (groups.audioIds.contains(track.videoId) ||
+            groups.songs.containsKey(track.videoId))) {
+      return best;
+    }
     final canon = canonicalMetadata(track.title);
     if (canon.isEmpty) return best;
+    Track? fallback;
     for (final audio in groups.songs.values) {
+      if (groups.videoIds.contains(audio.track.videoId)) continue;
       if (canonicalMetadata(audio.track.title) != canon) continue;
-      final t = audio.track;
+      if (_artistsCompatible(audio.track, track)) {
+        final t = audio.track;
 
+        return SongItem(
+          t.thumbnails.isEmpty && track.thumbnails.isNotEmpty
+              ? t.copyWith(thumbnails: track.thumbnails)
+              : t,
+        );
+      }
+      fallback ??= audio.track;
+    }
+    if (fallback != null) {
       return SongItem(
-        t.thumbnails.isEmpty && track.thumbnails.isNotEmpty
-            ? t.copyWith(thumbnails: track.thumbnails)
-            : t,
+        fallback.thumbnails.isEmpty && track.thumbnails.isNotEmpty
+            ? fallback.copyWith(thumbnails: track.thumbnails)
+            : fallback,
       );
     }
 
     return best;
   }
 
-  /// Collects the raw shelves of a search response, and the best-match
-  /// entity of its top-result card shelf.
+  /// Collects the raw shelves of a search response, the best-match entity of
+  /// its top-result card shelf, and which video ids belong to videos vs
+  /// audio-only releases.
   ///
   /// Shelves sit at the top level or inside an `itemSectionRenderer`;
   /// both are collected, and the loose song rows are kept apart.
-  ({Map<String, List<ShelfItem>> raw, ShelfItem? bestMatch})
+  ({
+    Map<String, List<ShelfItem>> raw,
+    ShelfItem? bestMatch,
+    Set<String> videoIds,
+    Set<String> audioIds,
+  })
   _collectSearchShelves(List<dynamic> sections) {
     final raw = <String, List<ShelfItem>>{};
     final directSongs = <SongItem>[];
+    final videoIds = <String>{};
+    final audioIds = <String>{};
     ShelfItem? bestMatch;
     for (final section in sections) {
       if (section is! Map) continue;
@@ -2434,18 +2504,45 @@ class InnerTube {
         if (card != null || candidate.containsKey('musicShelfRenderer')) {
           // The card shelf is the best match: parse the entity the card
           // itself stands for, then its rows like any other shelf.
-          if (card != null) bestMatch ??= parseSearchCardShelf(card);
-          parseSearchShelf(candidate, raw);
+          if (card != null && bestMatch == null) {
+            bestMatch = parseSearchCardShelf(card);
+            if (bestMatch case final SongItem song) {
+              if (isSearchCardVideo(card)) {
+                videoIds.add(song.track.videoId);
+              } else if (isSearchCardAudio(card)) {
+                audioIds.add(song.track.videoId);
+              }
+            }
+          }
+          parseSearchShelf(
+            candidate,
+            raw,
+            videoIds: videoIds,
+            audioIds: audioIds,
+          );
           continue;
         }
-        _collectSearchRow(candidate, raw, directSongs);
+        _collectSearchRow(
+          candidate,
+          raw,
+          directSongs,
+          videoIds: videoIds,
+          audioIds: audioIds,
+        );
       }
     }
     if (directSongs.isNotEmpty) {
       raw.putIfAbsent('Songs', () => []).addAll(directSongs);
     }
+    // Confirmed audio-only ids always win if a song appeared in both shelves.
+    videoIds.removeAll(audioIds);
 
-    return (raw: raw, bestMatch: bestMatch);
+    return (
+      raw: raw,
+      bestMatch: bestMatch,
+      videoIds: videoIds,
+      audioIds: audioIds,
+    );
   }
 
   /// The renderers of one search section, unwrapping the item section.
@@ -2465,12 +2562,19 @@ class InnerTube {
   void _collectSearchRow(
     Map<dynamic, dynamic> candidate,
     Map<String, List<ShelfItem>> raw,
-    List<SongItem> directSongs,
-  ) {
+    List<SongItem> directSongs, {
+    required Set<String> videoIds,
+    required Set<String> audioIds,
+  }) {
     final renderer = candidate['musicResponsiveListItemRenderer'];
     if (renderer == null) return;
     final song = parseListItem(renderer);
     if (song != null) {
+      if (isSearchRowVideo(renderer)) {
+        videoIds.add(song.videoId);
+      } else if (isSearchRowAudio(renderer)) {
+        audioIds.add(song.videoId);
+      }
       directSongs.add(SongItem(song));
 
       return;
@@ -2482,7 +2586,11 @@ class InnerTube {
   }
 
   /// Groups the raw shelves into the stable result categories.
-  _SearchGroups _groupSearchItems(Map<String, List<ShelfItem>> raw) {
+  _SearchGroups _groupSearchItems(
+    Map<String, List<ShelfItem>> raw, {
+    Set<String> videoIds = const {},
+    Set<String> audioIds = const {},
+  }) {
     final songs = <String, SongItem>{};
     final releases = <String, BrowseItem>{};
     final artists = <String, BrowseItem>{};
@@ -2500,14 +2608,21 @@ class InnerTube {
       }
     }
 
-    return _SearchGroups(songs: songs, releases: releases, artists: artists);
+    return _SearchGroups(
+      songs: songs,
+      releases: releases,
+      artists: artists,
+      videoIds: Set<String>.of(videoIds),
+      audioIds: Set<String>.of(audioIds),
+    );
   }
 
   /// Completes the result set for a query that names a recording.
   ///
   /// Fills in the tracks of a matching single/EP, pulls the named
-  /// recording from the artist's catalog when the results lack it, and
-  /// ranks everything by text match.
+  /// recording from the artist's catalog when the results lack it, drops
+  /// video duplicates when an audio-only release is present, and ranks
+  /// everything by audio-only preference + text match.
   Future<void> _completeSearchMatches(
     String query,
     _SearchGroups groups,
@@ -2518,6 +2633,7 @@ class InnerTube {
 
     await _addMatchingReleaseTracks(queryCanon, groups, isDominantRelease);
     await _addArtistTrackMatches(queryCanon, groups);
+    _dedupeVideoDuplicates(groups);
     _rankSearchGroups(query, groups, dominantNames, isDominantRelease);
   }
 
@@ -2561,6 +2677,10 @@ class InnerTube {
     final distinct = <String, SongItem>{
       for (final t in fresh) t.videoId: SongItem(t),
     };
+    for (final t in fresh) {
+      groups.audioIds.add(t.videoId);
+      groups.videoIds.remove(t.videoId);
+    }
     for (final entry in groups.songs.entries) {
       distinct.putIfAbsent(entry.key, () => entry.value);
     }
@@ -2605,6 +2725,10 @@ class InnerTube {
       final merged = <String, SongItem>{
         for (final track in hits) track.videoId: SongItem(track),
       };
+      for (final track in hits) {
+        groups.audioIds.add(track.videoId);
+        groups.videoIds.remove(track.videoId);
+      }
       for (final entry in groups.songs.entries) {
         merged.putIfAbsent(entry.key, () => entry.value);
       }
@@ -2667,6 +2791,7 @@ class InnerTube {
       query,
       dominantIds: groups.dominantArtistIds,
       dominantNames: dominantNames,
+      videoIds: groups.videoIds,
     );
     groups.songs.clear();
     for (final song in ranked) {
@@ -3610,7 +3735,10 @@ class _SearchGroups {
     required this.songs,
     required this.releases,
     required this.artists,
-  });
+    Set<String>? videoIds,
+    Set<String>? audioIds,
+  }) : videoIds = videoIds ?? <String>{},
+       audioIds = audioIds ?? <String>{};
 
   /// The songs, keyed by video id.
   final Map<String, SongItem> songs;
@@ -3620,6 +3748,14 @@ class _SearchGroups {
 
   /// The artists, keyed by browse id.
   final Map<String, BrowseItem> artists;
+
+  /// Video ids known to come from music-video / UGC rows (`OMV`/`UGC` or
+  /// the `Videos` shelf) rather than audio-only releases.
+  final Set<String> videoIds;
+
+  /// Video ids confirmed as audio-only releases (`MUSIC_VIDEO_TYPE_ATV`, the
+  /// `Songs` shelf, or album/artist catalog lookups).
+  final Set<String> audioIds;
 
   /// The browse ids of the artists in the result.
   Set<String> get dominantArtistIds =>

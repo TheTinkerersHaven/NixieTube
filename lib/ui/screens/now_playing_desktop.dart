@@ -6,8 +6,6 @@
 // as separate parts, and a static badge in the middle of the buttons broke
 // the run they form, so the stream's quality rides with the source instead.
 
-import 'dart:async';
-
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart' hide RepeatMode;
@@ -19,8 +17,6 @@ import 'package:nixietube/ui/state/app_state_provider.dart';
 import 'package:nixietube/ui/state/player_providers.dart';
 import 'package:nixietube/ui/widgets/more_menu_button.dart';
 import 'package:nixietube/ui/widgets/player_dock.dart';
-import 'package:nixietube/ui/widgets/share_action.dart';
-import 'package:nixietube/ui/widgets/track_row.dart';
 
 /// The stage's tabs in the order the desktop shows them: the same running
 /// order as the phone's sheet (Up next, then Lyrics, then Info), which is
@@ -80,22 +76,25 @@ const double _lyricsToolsWidth = 264.0;
 ///
 /// The selected segment morphs into a full pill on M3E's expressive spatial
 /// spring, so switching panes stretches rather than eases.
-M3EToggleButtonDecoration _paneStripDecoration(ColorScheme scheme) {
+M3EToggleButtonDecoration _paneStripDecoration(
+  ColorScheme scheme, {
+  required bool overCanvas,
+}) {
   return M3EToggleButtonDecoration(
     backgroundColor: WidgetStateProperty.resolveWith(
       (states) => states.contains(WidgetState.selected)
           ? scheme.primary
-          : nowPlayingGlass(),
+          : nowPlayingGlass(overCanvas: overCanvas),
     ),
     foregroundColor: WidgetStateProperty.resolveWith(
       (states) => states.contains(WidgetState.selected)
           ? scheme.onPrimary
-          : scheme.onSurfaceVariant,
+          : (overCanvas ? Colors.white : scheme.onSurfaceVariant),
     ),
     side: WidgetStateProperty.resolveWith(
       (states) => states.contains(WidgetState.selected)
           ? BorderSide.none
-          : nowPlayingGlassEdge(),
+          : nowPlayingGlassEdge(overCanvas: overCanvas),
     ),
     // Outer corners full-round, inner seams tight: the connected group's
     // silhouette stays a stadium however the selection moves.
@@ -116,6 +115,7 @@ class NowPlayingDesktop extends ConsumerWidget {
     required this.hasQueue,
     required this.sleepMode,
     required this.sleepEndsAt,
+    this.hasCanvas = false,
   });
 
   /// The track playing, which the header's lockup names and every action of
@@ -141,6 +141,10 @@ class NowPlayingDesktop extends ConsumerWidget {
   /// When a timed sleep timer runs out, in milliseconds since the Unix epoch;
   /// null in every other mode.
   final int? sleepEndsAt;
+
+  /// Whether a live Spotify Canvas video is currently visible in the left
+  /// backdrop of the desktop stage.
+  final bool hasCanvas;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -185,10 +189,16 @@ class NowPlayingDesktop extends ConsumerWidget {
                             _HeaderIconButton(
                               icon: Icons.keyboard_arrow_down_rounded,
                               tooltip: 'Close',
+                              overCanvas: hasCanvas,
                               onPressed: state.closeNow,
                             ),
                             const SizedBox(width: 14),
-                            Flexible(child: _SourceLockup(source: sourceName)),
+                            Flexible(
+                              child: _SourceLockup(
+                                source: sourceName,
+                                overCanvas: hasCanvas,
+                              ),
+                            ),
                           ],
                         ),
                       ),
@@ -198,6 +208,7 @@ class NowPlayingDesktop extends ConsumerWidget {
                     // left or right cluster widths.
                     _DesktopTabStrip(
                       tab: tab,
+                      overCanvas: hasCanvas,
                       onSelect: (value) => state.nowPlayingTabIndex = value,
                     ),
 
@@ -225,12 +236,14 @@ class NowPlayingDesktop extends ConsumerWidget {
                                         LyricsProviderButton(
                                           state: state,
                                           height: _headerControlHeight,
+                                          overCanvas: hasCanvas,
                                         ),
                                         const SizedBox(width: _headerToolGap),
                                       ],
                                       _HeaderIconButton(
                                         icon: Icons.fullscreen_rounded,
                                         tooltip: 'Fullscreen lyrics',
+                                        overCanvas: hasCanvas,
                                         onPressed: state.expandLyrics,
                                       ),
                                     ],
@@ -247,6 +260,7 @@ class NowPlayingDesktop extends ConsumerWidget {
                             hasQueue: hasQueue,
                             sleepMode: sleepMode,
                             sleepEndsAt: sleepEndsAt,
+                            overCanvas: hasCanvas,
                           ),
                         ],
                       ),
@@ -268,7 +282,7 @@ class NowPlayingDesktop extends ConsumerWidget {
               40,
               playerBarHeight + 12 + MediaQuery.viewPaddingOf(context).bottom,
             ),
-            child: NowStage(track: track, tab: tab),
+            child: NowStage(track: track, tab: tab, hasCanvas: hasCanvas),
           ),
         ),
       ],
@@ -279,16 +293,24 @@ class NowPlayingDesktop extends ConsumerWidget {
 /// The Lyrics / Up next / Info strip: a connected M3E group in the header,
 /// reading and writing the shared Now Playing tab index.
 class _DesktopTabStrip extends StatelessWidget {
-  const _DesktopTabStrip({required this.tab, required this.onSelect});
+  const _DesktopTabStrip({
+    required this.tab,
+    required this.onSelect,
+    required this.overCanvas,
+  });
 
   final int tab;
   final ValueChanged<int> onSelect;
+  final bool overCanvas;
 
   @override
   Widget build(BuildContext context) {
     final index = _desktopTabOrder.indexOf(tab);
     final selected = index < 0 ? 0 : index;
 
+    // Smoked dark glass over a live Canvas keeps the strip crisp and
+    // consistent with the rest of the header without paying BackdropFilter
+    // readbacks on Linux.
     return M3EToggleButtonGroup(
       key: const ValueKey('now-pane-strip'),
       type: M3EButtonGroupType.connected,
@@ -311,7 +333,10 @@ class _DesktopTabStrip extends StatelessWidget {
             label: Text(_desktopTabLabels[i]),
           ),
       ],
-      decoration: _paneStripDecoration(Theme.of(context).colorScheme),
+      decoration: _paneStripDecoration(
+        Theme.of(context).colorScheme,
+        overCanvas: overCanvas,
+      ),
     );
   }
 }
@@ -323,11 +348,13 @@ class _HeaderIconButton extends StatelessWidget {
     required this.icon,
     required this.tooltip,
     required this.onPressed,
+    required this.overCanvas,
   });
 
   final IconData icon;
   final String tooltip;
   final VoidCallback onPressed;
+  final bool overCanvas;
 
   @override
   Widget build(BuildContext context) {
@@ -338,11 +365,11 @@ class _HeaderIconButton extends StatelessWidget {
       tooltip: tooltip,
       onPressed: Haptics.tapThen(onPressed),
       style: IconButton.styleFrom(
-        // The mobile view's glass over the cover-tinted wash, with the same
-        // hairline edge: neutral, so the accent stays on the pane in view.
-        backgroundColor: nowPlayingGlass(),
-        foregroundColor: scheme.onSurfaceVariant,
-        side: nowPlayingGlassEdge(),
+        // Smoked dark glass over a live Canvas keeps the glyph crisp on
+        // bright frames without paying a BackdropFilter readback on Linux.
+        backgroundColor: nowPlayingGlass(overCanvas: overCanvas),
+        foregroundColor: overCanvas ? Colors.white : scheme.onSurfaceVariant,
+        side: nowPlayingGlassEdge(overCanvas: overCanvas),
         fixedSize: const Size.square(_headerControlHeight),
         minimumSize: const Size.square(_headerControlHeight),
         padding: EdgeInsets.zero,
@@ -352,18 +379,26 @@ class _HeaderIconButton extends StatelessWidget {
   }
 }
 
+/// Opacity of the muted eyebrow label when drawn over a Canvas video.
+const double _canvasEyebrowAlpha = 0.88;
+
 /// Where the queue comes from, stacked as an editorial lockup: the eyebrow
 /// names the relationship and the source carries the weight.
 class _SourceLockup extends StatelessWidget {
-  const _SourceLockup({required this.source});
+  const _SourceLockup({required this.source, this.overCanvas = false});
 
   final String source;
+  final bool overCanvas;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final muted = scheme.onSurfaceVariant;
+    final muted = overCanvas
+        ? Colors.white.withValues(alpha: _canvasEyebrowAlpha)
+        : scheme.onSurfaceVariant;
+    final titleColor = overCanvas ? Colors.white : null;
+    final shadows = overCanvas ? nowPlayingCanvasShadows : null;
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -377,6 +412,7 @@ class _SourceLockup extends StatelessWidget {
             letterSpacing: 1.1,
             fontWeight: FontWeight.w700,
             height: 1.1,
+            shadows: shadows,
           ),
         ),
         const SizedBox(height: 2),
@@ -385,8 +421,10 @@ class _SourceLockup extends StatelessWidget {
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           style: theme.textTheme.titleMedium?.copyWith(
+            color: titleColor,
             fontWeight: FontWeight.w700,
             height: 1.2,
+            shadows: shadows,
           ),
         ),
       ],
@@ -404,6 +442,7 @@ class _NowMenuButton extends ConsumerWidget {
     required this.hasQueue,
     required this.sleepMode,
     required this.sleepEndsAt,
+    required this.overCanvas,
   });
 
   final Track track;
@@ -412,26 +451,40 @@ class _NowMenuButton extends ConsumerWidget {
   final bool hasQueue;
   final SleepTimerMode sleepMode;
   final int? sleepEndsAt;
+  final bool overCanvas;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final seamless = ref.watch(
       configStateProvider.select((s) => s.seamlessPlayback),
     );
+    final spotifyCanvas = ref.watch(
+      configStateProvider.select(
+        (s) => (
+          connected: s.spotifyConnected,
+          enabled: s.spotifyCanvasEnabled,
+        ),
+      ),
+    );
     final scheme = Theme.of(context).colorScheme;
     final state = ref.read(appStateProvider.notifier);
-    final download = downloadEntry(state, track);
 
-    // The same glass circle as the other header controls, and the same
-    // MoreMenuButton component the phone and the album/playlist pages use;
-    // only the trigger's container is the header's.
+    // The same smoked/neutral glass circle as the other header controls, and
+    // the same MoreMenuButton component the phone and album/playlist pages
+    // use; skips BackdropFilter on desktop so Linux stays smooth over video.
     return MoreMenuButton(
       menuStyle: const M3EMenuStyle(maxWidth: 360),
       onOpen: Haptics.tap,
       triggerStyle: ButtonStyle(
-        foregroundColor: WidgetStatePropertyAll(scheme.onSurfaceVariant),
-        backgroundColor: WidgetStatePropertyAll(nowPlayingGlass()),
-        side: WidgetStatePropertyAll(nowPlayingGlassEdge()),
+        foregroundColor: WidgetStatePropertyAll(
+          overCanvas ? Colors.white : scheme.onSurfaceVariant,
+        ),
+        backgroundColor: WidgetStatePropertyAll(
+          nowPlayingGlass(overCanvas: overCanvas),
+        ),
+        side: WidgetStatePropertyAll(
+          nowPlayingGlassEdge(overCanvas: overCanvas),
+        ),
         shape: const WidgetStatePropertyAll(StadiumBorder()),
         padding: const WidgetStatePropertyAll(EdgeInsets.zero),
         minimumSize: const WidgetStatePropertyAll(
@@ -439,89 +492,19 @@ class _NowMenuButton extends ConsumerWidget {
         ),
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
       ),
-      menuChildren: [
-        M3EMenuItemButton(
-          leadingIcon: const Icon(Icons.link_rounded),
-          onPressed: () {
-            Haptics.tap();
-            unawaited(handleNowMenu(context, NowMenuAction.shareLink, track));
-          },
-          child: const Text('Copy link'),
-        ),
-        if (shareEntryAvailable())
-          M3EMenuItemButton(
-            leadingIcon: const Icon(Icons.share_rounded),
-            onPressed: Haptics.tapThen(
-              () => unawaited(
-                shareOrCopy(
-                  context,
-                  shareTextForTrack(track, template: shareTemplateOf(context)),
-                  subject: track.title,
-                ),
-              ),
-            ),
-            child: const Text('Share'),
-          ),
-        M3EMenuItemButton(
-          leadingIcon: const Icon(Icons.open_in_new_rounded),
-          onPressed: Haptics.tapThen(
-            () => unawaited(
-              handleNowMenu(context, NowMenuAction.openYoutube, track),
-            ),
-          ),
-          child: const Text('Open in YouTube'),
-        ),
-        if (signedIn && libraryAvailable)
-          M3EMenuItemButton(
-            leadingIcon: const Icon(Icons.playlist_add_rounded),
-            onPressed: () => unawaited(state.openPlaylistDialog(track)),
-            child: const Text('Add to playlist'),
-          ),
-        // Asked when the menu opens, so it says where the track stands now
-        // rather than what it stood at the last paint.
-        if (download case final entry?)
-          M3EMenuItemButton(
-            leadingIcon: Icon(entry.icon),
-            onPressed: Haptics.tapThen(entry.onTap),
-            child: Text(entry.label, overflow: TextOverflow.ellipsis),
-          ),
-        if (hasQueue)
-          M3EMenuItemButton(
-            leadingIcon: const Icon(Icons.delete_sweep_outlined),
-            onPressed: () => unawaited(
-              handleNowMenu(context, NowMenuAction.clearUpNext, track),
-            ),
-            child: const Text('Clear up next'),
-          ),
-        M3EMenuItemButton(
-          leadingIcon: Icon(
-            seamless
-                ? Icons.check_box_rounded
-                : Icons.check_box_outline_blank_rounded,
-          ),
-          onPressed: () {
-            Haptics.toggle(!seamless);
-            unawaited(
-              handleNowMenu(context, NowMenuAction.seamlessPlayback, track),
-            );
-          },
-          child: const Text('Seamless playback'),
-        ),
-        M3EMenuItemButton(
-          leadingIcon: Icon(
-            sleepMode != SleepTimerMode.off
-                ? Icons.bedtime_rounded
-                : Icons.bedtime_outlined,
-          ),
-          onPressed: () => unawaited(
-            handleNowMenu(context, NowMenuAction.sleepTimer, track),
-          ),
-          child: Text(
-            sleepMenuLabel(sleepMode, sleepEndsAt),
-            overflow: TextOverflow.ellipsis,
-          ),
-        ),
-      ],
+      menuChildren: nowMenuItems(
+        context,
+        state: state,
+        track: track,
+        signedIn: signedIn,
+        libraryAvailable: libraryAvailable,
+        hasQueue: hasQueue,
+        seamless: seamless,
+        spotifyConnected: spotifyCanvas.connected,
+        spotifyCanvasEnabled: spotifyCanvas.enabled,
+        sleepMode: sleepMode,
+        sleepEndsAt: sleepEndsAt,
+      ),
     );
   }
 }

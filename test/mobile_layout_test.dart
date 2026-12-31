@@ -100,6 +100,20 @@ void main() {
       expect(find.byType(AppShellMobile), findsOneWidget);
       expect(find.byType(AppShellDesktop), findsNothing);
       expect(find.byType(NavigationBar), findsOneWidget);
+      final navClip = tester.widget<ClipRRect>(
+        find
+            .ancestor(
+              of: find.byType(NavigationBar),
+              matching: find.byType(ClipRRect),
+            )
+            .first,
+      );
+      expect(
+        navClip.borderRadius,
+        const BorderRadius.vertical(
+          top: Radius.circular(ExpressiveCorners.largeIncreased),
+        ),
+      );
       expect(find.byType(NavigationRail), findsNothing);
       expect(find.byType(PlayerBarMobile), findsOneWidget);
       expect(find.byTooltip('Settings'), findsNothing);
@@ -460,7 +474,7 @@ void main() {
       expect(find.text('Settings'), findsOneWidget);
       expect(find.byTooltip('Back'), findsOneWidget);
       expect(tester.takeException(), isNull);
-      expect(find.text('Account'), findsOneWidget);
+      expect(find.text('Accounts'), findsOneWidget);
       expect(find.text('Connections'), findsOneWidget);
       // Controls live behind their category, not on the index.
       expect(find.text('Scrobble to Last.fm'), findsNothing);
@@ -481,7 +495,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       await tester.pump();
       expect(find.text('Settings'), findsOneWidget);
-      expect(find.text('Account'), findsOneWidget);
+      expect(find.text('Accounts'), findsOneWidget);
 
       // The scrobblers sit on that same page, each a single named row
       // with no separate service heading.
@@ -494,7 +508,7 @@ void main() {
       // The page's own back button returns to the index too.
       await tester.tap(find.byTooltip('Back'));
       await tester.pump();
-      expect(find.text('Account'), findsOneWidget);
+      expect(find.text('Accounts'), findsOneWidget);
 
       // Settings belongs to the library tab it was opened from.
       final nav = tester.widget<NavigationBar>(find.byType(NavigationBar));

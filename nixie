@@ -139,6 +139,14 @@ cmd_run_linux() {
 cmd_run_android() {
   local version
   version="$(app_version)"
+  cat >&2 <<'EOF'
+Note: `run android` installs a universal release APK (versionCode without ABI prefix).
+If a split-ABI release APK (from `./nixie build android` or GitHub Releases) is already
+installed on the device, Android will reject the install with a version downgrade
+conflict (split-ABI APKs use higher versionCodes, e.g. 2000+N). Uninstall the existing
+release app first, or build and install a split-ABI APK via `./nixie build android`.
+
+EOF
   if has_device_flag "$@"; then
     flutter run --release --dart-define="APP_VERSION=$version" "$@"
   else

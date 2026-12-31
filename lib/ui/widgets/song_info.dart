@@ -14,14 +14,50 @@ import 'package:nixietube/ui/state/player_providers.dart';
 import 'package:nixietube/ui/state/service_providers.dart';
 import 'package:silky_scroll/silky_scroll.dart';
 
-/// The song-info rows for one track: title, artists, album, year, duration,
-/// likes, and the genres, release context and article the metadata sources
-/// fill in.
+/// Shared geometry and surface alphas for the M3 Expressive info layouts.
+const double infoHeroRadius = 24;
+
+/// Corner radius for grouped info cards.
+const double infoSectionRadius = 20;
+
+/// Corner radius for quick-stat tiles.
+const double infoStatTileRadius = 16;
+
+/// Vertical spacing between info cards/sections.
+const double infoSectionGap = 12;
+
+/// Horizontal spacing between quick-stat tiles.
+const double infoStatGap = 8;
+
+/// Fallback text shown when a numeric or text stat is unavailable.
+const String infoMissingValueDash = '—';
+
+/// Default size for loading indicators inside info views.
+const double infoLoadingIndicatorSize = 32;
+
+const double _cardPadH = 18;
+const double _cardPadV = 16;
+const double _cardSurfaceAlpha = 0.42;
+const double _cardBorderAlpha = 0.16;
+const double _dividerAlpha = 0.22;
+const double _chipSurfaceAlpha = 0.55;
+const double _aboutLineHeight = 1.55;
+const double _aboutTextAlpha = 0.9;
+const double _sourcePillPadH = 10;
+const double _sourcePillPadV = 3;
+const double _detailRowPadV = 12;
+const double _detailIconSize = 18;
+const double _statIconSize = 16;
+const double _explicitIconSize = 16;
+const double _albumIconSize = 15;
+const double _msPerSecond = 1000;
+
+/// Song info view for one track: an identity hero card, a compact quick-stats
+/// strip (duration, likes, plays), genre chips, release details, and an
+/// editorial biography card filled in from keyless metadata sources.
 ///
-/// A row that a list could not fill in — the album year and the like count —
-/// is fetched on first build, and a track swapped in from the same row
-/// replaces only what the new one carries, so the panel updates in place
-/// while the Now Playing track is enriched.
+/// Missing year and like count values are fetched on first build, and track
+/// updates enrich the displayed values in place without resetting layout.
 class SongInfoView extends ConsumerStatefulWidget {
   /// Creates the view for a track, drawn with `theme` when the host wants it
   /// to differ from the ambient theme.
@@ -41,17 +77,15 @@ class SongInfoView extends ConsumerStatefulWidget {
   final ThemeData? theme;
 
   /// Called just before the view opens an artist or album. Hosts that
-  /// show this in a dialog or a bottom sheet (the song card, the song-info
-  /// dialog, the mobile Now Playing sheet) pass a callback that dismisses
-  /// themselves, so the page they open is not hidden behind it.
+  /// show this in a dialog or a bottom sheet dismiss themselves here.
   final VoidCallback? onNavigate;
 
-  /// Whether to show the Title/Artists rows at the top. The song card shows
-  /// them in its header and passes false so they aren't repeated.
+  /// Whether to show the Title/Artists/Album hero card at the top. The song
+  /// card shows them in its header and passes false so they aren't repeated.
   final bool showIdentity;
 
-  /// Whether the rows scroll in their own list. The song card puts the
-  /// header and the rows in one scroll view, so it passes false.
+  /// Whether the sections scroll in their own list. The song card puts the
+  /// header and these sections in one scroll view, so it passes false.
   final bool scrollable;
 
   @override
@@ -71,10 +105,7 @@ class _SongInfoViewState extends ConsumerState<SongInfoView> {
     unawaited(_loadMissing());
   }
 
-  /// Fills the year and like count a list row can lack. Rows carry only
-  /// what the list parsed, while these two fields need a watch-next read
-  /// (like count) and the album page (year). A late answer for a track
-  /// the user already navigated away from is dropped.
+  /// Fills the year and like count a list row can lack.
   Future<void> _loadMissing() async {
     final missingYear = _track.album?.year.trim().isEmpty ?? true;
     if (!missingYear && _likeCount != null) return;
@@ -97,8 +128,6 @@ class _SongInfoViewState extends ConsumerState<SongInfoView> {
       _likeCount = widget.track.likeCount >= 0 ? widget.track.likeCount : null;
       unawaited(_loadMissing());
     } else if (oldWidget.track != widget.track) {
-      // A later state update can carry the fields the first paint lacked
-      // (the now-playing panel enriches the current track in place).
       final incoming = widget.track;
       final currentYear = _track.album?.year.trim() ?? '';
       final incomingYear = incoming.album?.year.trim() ?? '';
@@ -115,11 +144,7 @@ class _SongInfoViewState extends ConsumerState<SongInfoView> {
   @override
   Widget build(BuildContext context) {
     final track = _track;
-    // Commands (navigate, close) read the instance; the rendered values
-    // come from the narrow selection below.
     final appState = ref.read(appStateProvider.notifier);
-    // Only the fields this row renders; a config or transport change that
-    // does not touch them does not rebuild it.
     final snapshot = ref.watch(
       playerStateProvider.select(
         (state) => (
@@ -131,146 +156,46 @@ class _SongInfoViewState extends ConsumerState<SongInfoView> {
     final underlineLinks = ref.watch(
       configStateProvider.select((c) => c.underlineLinks),
     );
-    // Duration latches 0 -> actual once the engine reports, but only for
-    // the track that is actually playing; other tracks fall back to their
-    // own duration.
     final durationMs = snapshot.currentVideoId == track.videoId
         ? snapshot.durationMs
         : 0;
     final shownMs = durationMs > 0
         ? durationMs
-        : (track.durationSec > 0 ? track.durationSec * 1000 : 0);
+        : (track.durationSec > 0
+              ? (track.durationSec * _msPerSecond).round()
+              : 0);
     final linkDecoration = underlineLinks
         ? TextDecoration.underline
         : TextDecoration.none;
     final theme = widget.theme ?? Theme.of(context);
-    Widget row(String label, String value, {VoidCallback? onTap}) {
-      final scheme = theme.colorScheme;
+    final likesText = compactCount(_likeCount ?? track.likeCount);
 
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                SelectionContainer.disabled(
-                  child: Text(
-                    label,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: scheme.onSurfaceVariant,
-                    ),
-                  ),
-                ),
-                if (onTap != null)
-                  GestureDetector(
-                    onTap: Haptics.tapThen(onTap),
-                    child: Text(
-                      value.isEmpty ? 'Unknown' : value,
-                      style: theme.textTheme.bodyLarge?.copyWith(
-                        color: scheme.primary,
-                        decoration: linkDecoration,
-                      ),
-                    ),
-                  )
-                else
-                  Text(
-                    value.isEmpty ? 'Unknown' : value,
-                    style: theme.textTheme.bodyLarge?.copyWith(
-                      color: scheme.onSurface,
-                      decoration: TextDecoration.none,
-                    ),
-                  ),
-              ],
-            ),
-          ),
-          Divider(color: scheme.surfaceContainerHigh, height: 1),
-        ],
-      );
-    }
-
-    final children = <Widget>[
-      if (widget.showIdentity) row('Title', track.title),
-      if (widget.showIdentity && track.artists.isEmpty) row('Artists', ''),
-      if (widget.showIdentity && track.artists.isNotEmpty)
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Padding(
-              padding: const EdgeInsets.symmetric(
-                horizontal: 4,
-                vertical: 6,
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  SelectionContainer.disabled(
-                    child: Text(
-                      'Artists',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-                  SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      children: [
-                        for (var i = 0; i < track.artists.length; i++) ...[
-                          GestureDetector(
-                            onTap: Haptics.tapThen(() {
-                              widget.onNavigate?.call();
-                              appState.closeNow();
-                              unawaited(
-                                appState.openArtist(track.artists[i], track),
-                              );
-                            }),
-                            child: Text(
-                              track.artists[i].name,
-                              style: theme.textTheme.bodyLarge?.copyWith(
-                                color: theme.colorScheme.primary,
-                                decoration: linkDecoration,
-                              ),
-                            ),
-                          ),
-                          if (i != track.artists.length - 1)
-                            Text(', ', style: theme.textTheme.bodyLarge),
-                        ],
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            Divider(
-              color: theme.colorScheme.surfaceContainerHigh,
-              height: 1,
-            ),
-          ],
+    final sections = <Widget>[
+      if (widget.showIdentity) ...[
+        _HeroIdentityCard(
+          track: track,
+          theme: theme,
+          linkDecoration: linkDecoration,
+          onOpenArtist: (artist) {
+            widget.onNavigate?.call();
+            appState.closeNow();
+            unawaited(appState.openArtist(artist, track));
+          },
+          onOpenAlbum: (album) {
+            widget.onNavigate?.call();
+            appState.closeNow();
+            unawaited(appState.openAlbum(track, album));
+          },
         ),
-      if (track.album case final album?)
-        row(
-          album.kind?.label ?? 'Album',
-          album.name,
-          onTap: album.browseId == null
-              ? null
-              : () {
-                  widget.onNavigate?.call();
-                  appState.closeNow();
-                  unawaited(appState.openAlbum(track, album));
-                },
-        )
-      else
-        row('Album', ''),
-      row('Year', track.album?.year ?? ''),
-      row('Duration', shownMs > 0 ? formatClock(shownMs) : ''),
-      row('Likes', compactCount(_likeCount ?? track.likeCount)),
-      _SongFacts(
-        track: track,
+        const SizedBox(height: infoSectionGap),
+      ],
+      _SongFactsSection(
         key: ValueKey(track.videoId),
+        track: track,
         theme: theme,
-        row: row,
+        durationText: shownMs > 0 ? formatClock(shownMs) : infoMissingValueDash,
+        likesText: likesText.isEmpty ? infoMissingValueDash : likesText,
+        showReleaseIdentity: !widget.showIdentity,
       ),
     ];
 
@@ -281,45 +206,364 @@ class _SongInfoViewState extends ConsumerState<SongInfoView> {
               scrollSpeed: 1.5,
               silkyScrollDuration: const Duration(milliseconds: 700),
               animationCurve: Curves.easeOutQuart,
-              padding: const EdgeInsets.symmetric(vertical: 8),
-              children: children,
+              padding: const EdgeInsets.fromLTRB(4, 6, 4, 16),
+              children: sections,
             )
-          : Column(children: children),
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: sections,
+            ),
     );
   }
 }
 
-/// One track's assembled info: the keyless facts and the YTM play count.
-typedef _SongInfo = ({TrackFacts facts, String plays});
-
-/// The rows the metadata sources fill in: genres, release context and a
-/// paragraph about the artist.
-///
-/// [FactsService] keeps its own answers — on disk, for a fortnight — so the
-/// widget asks again on every mount and only the first one costs a request.
-class _SongFacts extends ConsumerStatefulWidget {
-  const _SongFacts({
+/// Shared rounded tonal container for Info sections.
+class InfoCard extends StatelessWidget {
+  /// Wraps [child] in the shared M3E tonal card chrome.
+  const InfoCard({
     super.key,
+    required this.theme,
+    required this.child,
+    this.radius = infoSectionRadius,
+    this.padding = const EdgeInsets.symmetric(
+      horizontal: _cardPadH,
+      vertical: _cardPadV,
+    ),
+  });
+
+  /// Theme used to resolve container and outline colors.
+  final ThemeData theme;
+
+  /// Content laid out inside the card.
+  final Widget child;
+
+  /// Corner radius of the card.
+  final double radius;
+
+  /// Inner padding around [child].
+  final EdgeInsetsGeometry padding;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = theme.colorScheme;
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHigh.withValues(alpha: _cardSurfaceAlpha),
+        borderRadius: BorderRadius.all(Radius.circular(radius)),
+        border: Border.all(
+          color: scheme.outlineVariant.withValues(alpha: _cardBorderAlpha),
+        ),
+      ),
+      child: Padding(padding: padding, child: child),
+    );
+  }
+}
+
+/// Top card displaying the track title, explicit marker, wrapped clickable
+/// artist links, and release/album metadata.
+class _HeroIdentityCard extends StatelessWidget {
+  const _HeroIdentityCard({
     required this.track,
     required this.theme,
-    required this.row,
+    required this.linkDecoration,
+    required this.onOpenArtist,
+    required this.onOpenAlbum,
   });
 
   final Track track;
-
-  /// Theme captured by [SongInfoView] so rows style identically to the
-  /// rest of the list even inside the song-info dialog.
   final ThemeData theme;
-
-  /// The same label/value row builder the static rows use, so the metadata
-  /// rows share the padding, divider and selection treatment.
-  final Widget Function(String label, String value) row;
+  final TextDecoration linkDecoration;
+  final ValueChanged<ArtistRef> onOpenArtist;
+  final ValueChanged<AlbumRef> onOpenAlbum;
 
   @override
-  ConsumerState<_SongFacts> createState() => _SongFactsState();
+  Widget build(BuildContext context) {
+    final scheme = theme.colorScheme;
+    final album = track.album;
+    final year = album?.year.trim() ?? '';
+
+    return InfoCard(
+      theme: theme,
+      radius: infoHeroRadius,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Text(
+                  track.title,
+                  style: theme.textTheme.titleLarge?.copyWith(
+                    color: scheme.onSurface,
+                    fontWeight: FontWeight.w700,
+                    height: 1.2,
+                  ),
+                ),
+              ),
+              if (track.explicit) ...[
+                const SizedBox(width: 8),
+                SelectionContainer.disabled(
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 3),
+                    child: Icon(
+                      Icons.explicit_rounded,
+                      size: _explicitIconSize,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+          if (track.artists.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                for (var i = 0; i < track.artists.length; i++) ...[
+                  GestureDetector(
+                    onTap: Haptics.tapThen(
+                      () => onOpenArtist(track.artists[i]),
+                    ),
+                    child: Text(
+                      track.artists[i].name,
+                      style: theme.textTheme.bodyLarge?.copyWith(
+                        color: scheme.primary,
+                        fontWeight: FontWeight.w500,
+                        decoration: linkDecoration,
+                      ),
+                    ),
+                  ),
+                  if (i != track.artists.length - 1)
+                    SelectionContainer.disabled(
+                      child: Text(
+                        ', ',
+                        style: theme.textTheme.bodyLarge?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                ],
+              ],
+            ),
+          ],
+          if (album != null && album.name.trim().isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                SelectionContainer.disabled(
+                  child: Icon(
+                    Icons.album_outlined,
+                    size: _albumIconSize,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: album.browseId != null
+                      ? GestureDetector(
+                          onTap: Haptics.tapThen(() => onOpenAlbum(album)),
+                          child: Text(
+                            album.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: scheme.primary,
+                              decoration: linkDecoration,
+                            ),
+                          ),
+                        )
+                      : Text(
+                          album.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                ),
+                if (year.isNotEmpty) ...[
+                  SelectionContainer.disabled(
+                    child: Text(
+                      '  ·  $year',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
 }
 
-class _SongFactsState extends ConsumerState<_SongFacts> {
+/// Compact 3-tile row for Duration, Likes, and Plays.
+class _QuickStatsStrip extends StatelessWidget {
+  const _QuickStatsStrip({
+    required this.theme,
+    required this.durationText,
+    required this.likesText,
+    required this.playsText,
+  });
+
+  final ThemeData theme;
+  final String durationText;
+  final String likesText;
+  final String playsText;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Expanded(
+          child: InfoStatTile(
+            theme: theme,
+            icon: Icons.schedule_rounded,
+            label: 'Duration',
+            value: durationText,
+          ),
+        ),
+        const SizedBox(width: infoStatGap),
+        Expanded(
+          child: InfoStatTile(
+            theme: theme,
+            icon: Icons.thumb_up_outlined,
+            label: 'Likes',
+            value: likesText,
+          ),
+        ),
+        const SizedBox(width: infoStatGap),
+        Expanded(
+          child: InfoStatTile(
+            theme: theme,
+            icon: Icons.play_arrow_rounded,
+            label: 'Plays',
+            value: playsText,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// One rounded tonal stat tile used across song and album info strips.
+class InfoStatTile extends StatelessWidget {
+  /// Creates a stat tile with [icon], [label], and tabular [value].
+  const InfoStatTile({
+    super.key,
+    required this.theme,
+    required this.icon,
+    required this.label,
+    required this.value,
+  });
+
+  /// Theme used to resolve surface and typography styles.
+  final ThemeData theme;
+
+  /// Leading muted icon for the stat.
+  final IconData icon;
+
+  /// Short metric label shown beside [icon].
+  final String label;
+
+  /// Metric value displayed in tabular figures.
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = theme.colorScheme;
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHigh.withValues(alpha: _cardSurfaceAlpha),
+        borderRadius: const BorderRadius.all(
+          Radius.circular(infoStatTileRadius),
+        ),
+        border: Border.all(
+          color: scheme.outlineVariant.withValues(alpha: _cardBorderAlpha),
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SelectionContainer.disabled(
+              child: Row(
+                children: [
+                  Icon(
+                    icon,
+                    size: _statIconSize,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 5),
+                  Flexible(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              value,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.titleMedium?.copyWith(
+                color: scheme.onSurface,
+                fontWeight: FontWeight.w600,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// One key/value detail line inside [InfoDetailsCard].
+typedef InfoDetailEntry = ({IconData icon, String label, String value});
+
+/// One track's assembled info: the keyless facts and the YTM play count.
+typedef _SongInfo = ({TrackFacts facts, String plays});
+
+/// Renders the quick-stats strip immediately (with duration and likes) and
+/// fills in plays, genres, release details, and biography as metadata resolves.
+class _SongFactsSection extends ConsumerStatefulWidget {
+  const _SongFactsSection({
+    super.key,
+    required this.track,
+    required this.theme,
+    required this.durationText,
+    required this.likesText,
+    required this.showReleaseIdentity,
+  });
+
+  final Track track;
+  final ThemeData theme;
+  final String durationText;
+  final String likesText;
+  final bool showReleaseIdentity;
+
+  @override
+  ConsumerState<_SongFactsSection> createState() => _SongFactsSectionState();
+}
+
+class _SongFactsSectionState extends ConsumerState<_SongFactsSection> {
   _SongInfo? _cached;
   Future<_SongInfo>? _future;
 
@@ -329,8 +573,6 @@ class _SongFactsState extends ConsumerState<_SongFacts> {
     _load();
   }
 
-  /// Starts the facts and the play count together: they come from different
-  /// services, and the panel shows both at once.
   void _load() {
     final FactsService facts;
     final AppState state;
@@ -360,8 +602,6 @@ class _SongFactsState extends ConsumerState<_SongFacts> {
       return;
     }
     _cached = null;
-    // List rows carry "1.2M plays"-style strings; queue rows have nothing,
-    // so the canonical count is fetched once and cached in [AppState].
     final plays = syncPlays != null
         ? Future<String>.value(syncPlays)
         : state
@@ -382,65 +622,316 @@ class _SongFactsState extends ConsumerState<_SongFacts> {
     return (facts: resolved, plays: await plays);
   }
 
+  List<InfoDetailEntry> _buildDetails(TrackFacts facts) {
+    final details = <InfoDetailEntry>[];
+    final album = widget.track.album;
+    if (widget.showReleaseIdentity &&
+        album != null &&
+        album.name.trim().isNotEmpty) {
+      details.add((
+        icon: Icons.album_outlined,
+        label: album.kind?.label ?? 'Album',
+        value: album.name,
+      ));
+    } else if (album == null && facts.album.isNotEmpty) {
+      details.add((
+        icon: Icons.album_outlined,
+        label: 'Album (${facts.releaseSource.label})',
+        value: facts.album,
+      ));
+    }
+    if (facts.released.isNotEmpty) {
+      details.add((
+        icon: Icons.calendar_today_rounded,
+        label: 'Released',
+        value: formatReleaseDate(facts.released),
+      ));
+    } else if (album != null &&
+        album.year.trim().isNotEmpty &&
+        widget.showReleaseIdentity) {
+      details.add((
+        icon: Icons.calendar_today_rounded,
+        label: 'Year',
+        value: album.year.trim(),
+      ));
+    }
+    if (facts.label.isNotEmpty) {
+      details.add((
+        icon: Icons.business_outlined,
+        label: 'Label',
+        value: facts.label,
+      ));
+    }
+
+    return details;
+  }
+
   @override
   Widget build(BuildContext context) {
     final future = _future;
     final cached = _cached;
-    if (future == null && cached == null) return const SizedBox.shrink();
+    final theme = widget.theme;
+    final scheme = theme.colorScheme;
+
+    if (future == null && cached == null) {
+      return _QuickStatsStrip(
+        theme: theme,
+        durationText: widget.durationText,
+        likesText: widget.likesText,
+        playsText: infoMissingValueDash,
+      );
+    }
 
     return FutureBuilder<_SongInfo>(
       initialData: cached,
       future: future,
       builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting &&
-            !snapshot.hasData) {
-          // Centered M3E morphing shapes, no text; the rows below
-          // appear in place once the lookups settle.
-          return Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Center(
-              child: M3ELoadingIndicator(
-                constraints: const BoxConstraints.tightFor(
-                  width: 36,
-                  height: 36,
-                ),
-                color: widget.theme.colorScheme.onSurfaceVariant,
-              ),
-            ),
-          );
-        }
+        final waiting =
+            snapshot.connectionState == ConnectionState.waiting &&
+            !snapshot.hasData;
         final (:facts, :plays) =
             snapshot.data ?? (facts: const TrackFacts(), plays: '');
-        const dash = '—';
-        final rows = <Widget>[
-          widget.row(
-            'Genres',
-            facts.genres.isEmpty ? dash : facts.genres.join(', '),
-          ),
-          widget.row('YTM plays', plays.isEmpty ? dash : plays),
-        ];
-        // A YouTube upload without album metadata gets the release a source
-        // names, marked with the one that named it.
-        if (widget.track.album == null && facts.album.isNotEmpty) {
-          rows.add(
-            widget.row('Album (${facts.releaseSource.label})', facts.album),
-          );
-        }
-        if (facts.released.isNotEmpty) {
-          rows.add(widget.row('Released', formatReleaseDate(facts.released)));
-        }
-        if (facts.label.isNotEmpty) rows.add(widget.row('Label', facts.label));
-        if (facts.about.isNotEmpty) {
-          rows.add(
-            widget.row('About (${facts.aboutSource.label})', facts.about),
-          );
-        }
+        final details = _buildDetails(facts);
 
         return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: rows,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _QuickStatsStrip(
+              theme: theme,
+              durationText: widget.durationText,
+              likesText: widget.likesText,
+              playsText: plays.isEmpty ? infoMissingValueDash : plays,
+            ),
+            if (waiting) ...[
+              const SizedBox(height: infoSectionGap),
+              Center(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  child: M3ELoadingIndicator(
+                    constraints: const BoxConstraints.tightFor(
+                      width: infoLoadingIndicatorSize,
+                      height: infoLoadingIndicatorSize,
+                    ),
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            ] else ...[
+              if (facts.genres.isNotEmpty) ...[
+                const SizedBox(height: infoSectionGap),
+                InfoGenreChips(theme: theme, genres: facts.genres),
+              ],
+              if (details.isNotEmpty) ...[
+                const SizedBox(height: infoSectionGap),
+                InfoDetailsCard(theme: theme, entries: details),
+              ],
+              if (facts.about.isNotEmpty) ...[
+                const SizedBox(height: infoSectionGap),
+                InfoAboutCard(
+                  theme: theme,
+                  sourceLabel: facts.aboutSource.label,
+                  text: facts.about,
+                ),
+              ],
+            ],
+          ],
         );
       },
+    );
+  }
+}
+
+/// Horizontal wrap of rounded tonal genre chips.
+class InfoGenreChips extends StatelessWidget {
+  /// Renders [genres] as stadium tonal pills.
+  const InfoGenreChips({super.key, required this.theme, required this.genres});
+
+  /// Theme used to resolve chip container and text colors.
+  final ThemeData theme;
+
+  /// Genre labels to render.
+  final List<String> genres;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = theme.colorScheme;
+
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        for (final genre in genres)
+          DecoratedBox(
+            decoration: BoxDecoration(
+              color: scheme.secondaryContainer.withValues(
+                alpha: _chipSurfaceAlpha,
+              ),
+              borderRadius: const BorderRadius.all(Radius.circular(999)),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              child: Text(
+                genre,
+                style: theme.textTheme.labelMedium?.copyWith(
+                  color: scheme.onSecondaryContainer,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// Grouped release details card with subtle hairline dividers only between
+/// rows.
+class InfoDetailsCard extends StatelessWidget {
+  /// Creates a grouped details card from [entries].
+  const InfoDetailsCard({
+    super.key,
+    required this.theme,
+    required this.entries,
+  });
+
+  /// Theme used to resolve card, icon, and text colors.
+  final ThemeData theme;
+
+  /// Detail rows to display in order.
+  final List<InfoDetailEntry> entries;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = theme.colorScheme;
+
+    return InfoCard(
+      theme: theme,
+      padding: const EdgeInsets.symmetric(horizontal: _cardPadH, vertical: 4),
+      child: Column(
+        children: [
+          for (var i = 0; i < entries.length; i++) ...[
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: _detailRowPadV),
+              child: Row(
+                children: [
+                  SelectionContainer.disabled(
+                    child: Icon(
+                      entries[i].icon,
+                      size: _detailIconSize,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  SelectionContainer.disabled(
+                    child: Text(
+                      entries[i].label,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 16),
+                  Expanded(
+                    child: Text(
+                      entries[i].value,
+                      textAlign: TextAlign.end,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: scheme.onSurface,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (i != entries.length - 1)
+              Divider(
+                height: 1,
+                color: scheme.outlineVariant.withValues(alpha: _dividerAlpha),
+              ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// Editorial biography/context card with an optional tonal source badge.
+class InfoAboutCard extends StatelessWidget {
+  /// Creates an About card for [text] with an optional [sourceLabel] pill.
+  const InfoAboutCard({
+    super.key,
+    required this.theme,
+    required this.text,
+    this.sourceLabel = '',
+  });
+
+  /// Theme used to resolve card, badge, and prose colors.
+  final ThemeData theme;
+
+  /// Optional metadata source name shown as a pill (hidden when empty).
+  final String sourceLabel;
+
+  /// Body text of the About section.
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = theme.colorScheme;
+
+    return InfoCard(
+      theme: theme,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SelectionContainer.disabled(
+            child: Row(
+              children: [
+                Text(
+                  'About',
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    color: scheme.onSurface,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                if (sourceLabel.isNotEmpty) ...[
+                  const Spacer(),
+                  DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: scheme.surfaceContainerHighest.withValues(
+                        alpha: _chipSurfaceAlpha,
+                      ),
+                      borderRadius: const BorderRadius.all(
+                        Radius.circular(999),
+                      ),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: _sourcePillPadH,
+                        vertical: _sourcePillPadV,
+                      ),
+                      child: Text(
+                        sourceLabel,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
+          Text(
+            text,
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: scheme.onSurface.withValues(alpha: _aboutTextAlpha),
+              height: _aboutLineHeight,
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

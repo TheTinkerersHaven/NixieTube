@@ -8,16 +8,20 @@
 
 import 'dart:async' show unawaited;
 
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/models/audio_quality.dart';
 import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/core/player/loudness.dart' show NormalizationLevel;
 import 'package:nixietube/core/player/stream_proxy.dart';
 import 'package:nixietube/sys/discord.dart';
 import 'package:nixietube/sys/haptics.dart';
 import 'package:nixietube/sys/listenbrainz.dart';
+import 'package:nixietube/sys/log.dart';
 import 'package:nixietube/sys/platform_features.dart';
+import 'package:nixietube/sys/spotify_canvas.dart';
 import 'package:nixietube/sys/sys_config.dart';
 import 'package:nixietube/sys/version.dart';
 import 'package:nixietube/ui/a11y.dart';
@@ -33,6 +37,7 @@ import 'package:nixietube/ui/widgets/lastfm_auth_actions.dart';
 import 'package:nixietube/ui/widgets/page_swap.dart';
 import 'package:nixietube/ui/widgets/screen_list.dart';
 import 'package:nixietube/ui/widgets/share_action.dart';
+import 'package:nixietube/ui/widgets/spotify_login_dialog.dart';
 
 /// Whether the settings list has the MPRIS row at all: MPRIS is a Linux
 /// session-bus interface, so on any other host the integrations section
@@ -46,48 +51,51 @@ class SettingsScreen extends ConsumerStatefulWidget {
   ConsumerState<SettingsScreen> createState() => _SettingsScreenState();
 }
 
-/// One entry of the settings index: what the category is called, what it
-/// holds, and the icon its row shows.
+/// Settings index categories: title, short summary, icon and visual group.
 enum _SettingsCategory {
-  account(
-    'Account',
-    'Sign in to YouTube Music and manage your session.',
-    Icons.person_rounded,
+  accounts(
+    'Accounts',
+    'YouTube Music, Spotify, Last.fm, ListenBrainz',
+    Icons.manage_accounts_rounded,
   ),
   playback(
     'Playback',
-    'Transitions, output and offline audio.',
+    'Transitions, audio output and cache',
     Icons.play_circle_rounded,
   ),
-  downloads(
-    'Downloads',
-    'Songs you saved for offline listening.',
-    Icons.download_rounded,
+  offline(
+    'Offline',
+    'Offline mode and saved songs',
+    Icons.offline_pin_rounded,
   ),
   appearance(
     'Appearance',
-    'Colour source, seed and manual overrides.',
+    'Theme colours, Canvases and artist logos',
     Icons.palette_rounded,
-  ),
-  accessibility(
-    'Accessibility',
-    'Contrast, motion and link styling.',
-    Icons.accessibility_new_rounded,
   ),
   connections(
     'Connections',
-    'Listening history, scrobbling and integrations.',
+    'History, scrobbling, Discord and sharing',
     Icons.hub_rounded,
+  ),
+  accessibility(
+    'Accessibility',
+    'Contrast, motion, haptics and links',
+    Icons.accessibility_new_rounded,
   ),
   updates(
     'App updates',
-    'Check for and install new releases.',
+    'Check for and install new releases',
     Icons.system_update_rounded,
   ),
-  debug('Debug', 'Cache and diagnostic actions.', Icons.bug_report_rounded),
+  debug(
+    'Debug',
+    'Caches, logs and diagnostics',
+    Icons.bug_report_rounded,
+  ),
   setup(
     'Setup',
-    'Run the first-run wizard again.',
+    'Run the first-run wizard again',
     Icons.rocket_launch_rounded,
   );
 
@@ -96,10 +104,17 @@ enum _SettingsCategory {
   /// The category name, used both by its index row and its page title.
   final String title;
 
-  /// One line saying what the category holds, under the row's title.
+  /// Short summary shown under the title.
   final String subtitle;
 
   final IconData icon;
+
+  /// Whether this category belongs to the secondary system/advanced cluster
+  /// on the settings index.
+  bool get isSecondary => switch (this) {
+    accessibility || updates || debug || setup => true,
+    _ => false,
+  };
 }
 
 /// Whether the index offers [category] on this host.
@@ -138,10 +153,18 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       if (_offeredHere(category)) category,
   ];
 
-  /// The first screen: one row per category, each opening its own page.
+  /// The first screen: grouped M3E category cards, each opening its own page.
   Widget _index(BuildContext context, AppState state) {
     final scheme = Theme.of(context).colorScheme;
     final categories = _categories();
+    final primary = [
+      for (final category in categories)
+        if (!category.isSecondary) category,
+    ];
+    final secondary = [
+      for (final category in categories)
+        if (category.isSecondary) category,
+    ];
 
     return _page(
       context,
@@ -153,22 +176,38 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         _SettingsSegments(
           // The list owns the tap, so the whole segment is the target —
           // padding included — and the press animation covers it.
-          onTap: (i) => _openCategory(categories[i]),
+          onTap: (i) => _openCategory(primary[i]),
           children: [
-            for (final category in categories) _CategoryRow(category: category),
+            for (final category in primary) _CategoryRow(category: category),
+          ],
+        ),
+        const SizedBox(height: 16),
+        _SettingsSegments(
+          onTap: (i) => _openCategory(secondary[i]),
+          children: [
+            for (final category in secondary) _CategoryRow(category: category),
           ],
         ),
         const SizedBox(height: 24),
-        Text(
-          '${_shortVersion(appVersionLabel)} - build '
-          '${_buildNumber(appVersionLabel)}',
-          style: Theme.of(context).textTheme.bodySmall
-              ?.copyWith(color: scheme.onSurfaceVariant),
-        ),
-        Text(
-          'Made with ♥  by TheTinkerersHaven :3',
-          style: Theme.of(context).textTheme.bodySmall
-              ?.copyWith(color: scheme.onSurfaceVariant),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'NixieTube ${_shortVersion(appVersionLabel)} '
+                '(build ${_buildNumber(appVersionLabel)})',
+                style: Theme.of(context).textTheme.bodySmall
+                    ?.copyWith(color: scheme.onSurfaceVariant),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                'Made with ♥ by TheTinkerersHaven :3',
+                style: Theme.of(context).textTheme.bodySmall
+                    ?.copyWith(color: scheme.onSurfaceVariant),
+              ),
+            ],
+          ),
         ),
       ],
     );
@@ -203,7 +242,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final compact = isCompactLayout(context);
     final scheme = Theme.of(context).colorScheme;
     final heading = <Widget>[
-      Text(title, style: Theme.of(context).textTheme.headlineMedium),
+      Text(
+        title,
+        style: Theme.of(context).textTheme.headlineMedium?.copyWith(
+          fontWeight: FontWeight.w600,
+        ),
+      ),
       if (subtitle case final String text) ...[
         const SizedBox(height: 2),
         Text(
@@ -294,20 +338,26 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     _SettingsCategory category,
   ) {
     switch (category) {
-      case _SettingsCategory.account:
+      case _SettingsCategory.accounts:
         return [
           const _SettingsGroup(
-            title: 'Session',
-            subtitle: 'The YouTube Music account the app reads and plays with.',
+            title: 'YouTube Music',
             // Not a segmented list: the card owns a text field, and the list
             // rebuilds its children on focus changes.
             segmented: false,
             children: [_AccountCard()],
           ),
+          const _SettingsGroup(
+            title: 'Spotify',
+            segmented: false,
+            children: [_SpotifyAccountCard()],
+          ),
+          const _SettingsGroup(
+            title: 'Scrobbling',
+            children: [_LastFmAccountCard(), _ListenBrainzAccountCard()],
+          ),
         ];
       case _SettingsCategory.playback:
-        // Selected here rather than in build: only this page rebuilds
-        // when a toggle flips.
         final audioCache = ref.watch(
           configStateProvider.select((c) => c.audioCacheEnabled),
         );
@@ -332,31 +382,28 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         final normalize = ref.watch(
           configStateProvider.select((c) => c.loudnessNormalization),
         );
+        final normalizationLevel = ref.watch(
+          configStateProvider.select((c) => c.normalizationLevel),
+        );
         return [
           _SettingsGroup(
-            title: 'Track transitions',
-            subtitle: 'How one song hands over to the next.',
+            title: 'Transitions',
             children: [
               _ToggleRow(
                 title: 'Seamless playback',
                 subtitle: seamless
-                    ? 'One track runs straight into the next, with no gap.'
-                    : 'A pause of ${_formatTrackGap(trackGap)} is left '
-                          'between tracks.',
+                    ? 'Play tracks back-to-back without silence.'
+                    : 'Pause ${_formatTrackGap(trackGap)} between tracks.',
                 value: seamless,
                 onChanged: (v) {
                   state.config.seamlessPlayback = v;
                   state.refreshConfig();
                 },
               ),
-              // Only meaningful once the tracks no longer run together:
-              // the slider sets how long the silence lasts.
               if (!seamless)
                 _SteppedSliderRow(
                   title: 'Gap between tracks',
-                  subtitle:
-                      'Silence before the next track starts, so a playlist '
-                      'breathes.',
+                  subtitle: 'Silence added before the next track starts.',
                   values: trackGapSteps,
                   value: trackGap,
                   format: _formatTrackGap,
@@ -368,13 +415,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             ],
           ),
           _SettingsGroup(
-            title: 'Output',
-            subtitle: 'What the player asks for and what it gives back.',
+            title: 'Audio output',
             children: [
               _ChoiceRow<AudioQuality>(
                 title: 'Audio quality',
-                subtitle:
-                    'What the player asks YouTube for. ${quality.detail}.',
+                subtitle: '${quality.detail}.',
                 value: quality,
                 options: AudioQuality.values,
                 labelOf: (q) => q.label,
@@ -385,24 +430,16 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               ),
               _SteppedSliderRow(
                 title: 'Output attenuation',
-                // A phone has no volume slider in the player, so the trim is
-                // described on its own there instead of under a control that
-                // is not on screen.
                 subtitle: supportsVolumeSlider(currentPlatform())
-                    ? 'Takes this much off every track, under the volume '
-                          'slider, for a mix that sits too hot or a system '
-                          'that needs the headroom.'
-                    : 'Takes this much off every track, for a mix that sits '
-                          'too hot or a system that needs the headroom. The '
-                          'volume keys still set the level.',
+                    ? 'Lower output level under the volume slider to prevent '
+                          'clipping.'
+                    : 'Lower output level to prevent clipping. Hardware volume '
+                          'keys still control overall loudness.',
                 values: attenuationDbSteps,
                 value: attenuationDb,
                 format: _formatAttenuation,
                 onChanged: (v) {
                   state.config.audioAttenuationDb = v;
-                  // The engine hears the change now rather than at the next
-                  // track boundary: the volume is the one control nobody
-                  // expects to wait for.
                   state.player.refreshGain();
                   state.refreshConfig();
                 },
@@ -410,12 +447,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               _ToggleRow(
                 title: 'Volume normalization',
                 subtitle: normalize
-                    ? "Tracks sit at YouTube's reference level: a loudly "
-                          'mastered song is brought down and a quiet one '
-                          'brought up, so they match. The correction stops '
-                          'at 12 dB either way.'
-                    : 'Each track plays at the level it was mastered at, so '
-                          'some are noticeably louder than others.',
+                    ? 'Targets ${normalizationLevel.label.toLowerCase()} '
+                          'loudness (${normalizationLevel.targetLufs.round()} LUFS), '
+                          'cutting loud tracks and boosting quiet ones up to +6 dB.'
+                    : 'Play tracks at their original loudness.',
                 value: normalize,
                 onChanged: (v) {
                   state.config.loudnessNormalization = v;
@@ -423,19 +458,28 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   state.refreshConfig();
                 },
               ),
+              if (normalize)
+                _ChoiceRow<NormalizationLevel>(
+                  title: 'Normalization level',
+                  subtitle: '${normalizationLevel.detail}.',
+                  value: normalizationLevel,
+                  options: NormalizationLevel.values,
+                  labelOf: (l) => l.label,
+                  onChanged: (level) {
+                    state.config.normalizationLevel = level;
+                    state.player.refreshGain();
+                    state.refreshConfig();
+                  },
+                ),
             ],
           ),
           _SettingsGroup(
-            title: 'Offline',
-            subtitle: 'Songs kept on disk so the queue survives the network.',
+            title: 'Audio cache',
             children: [
               _ToggleRow(
                 title: 'Keep audio on disk',
                 subtitle: _keptAudioLine(state.downloads?.usage()),
                 value: audioCache,
-                // Always offered: with the cache off, this button is the
-                // only thing that can reclaim what is already on disk (up to
-                // the 4 GB cap), and it used to disappear with the toggle.
                 action: M3ETextButton(
                   onPressed: Haptics.tapThen(() {
                     unawaited(StreamProxy.instance.cache?.clear());
@@ -447,15 +491,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   state.refreshConfig();
                 },
               ),
-              // Both only make sense while the cache is on, and each
-              // shows its current value on its own row: the toggle's
-              // subtitle names the feature, not a number.
               if (audioCache) ...[
                 _SteppedSliderRow(
                   title: 'Cache size',
                   subtitle:
-                      'What the stored tracks may use on disk. The oldest '
-                      'are deleted first.',
+                      'Maximum disk space for cached audio. Oldest files '
+                      'are removed first.',
                   values: audioCacheMbSteps,
                   value: cacheMb,
                   format: _formatCacheSize,
@@ -466,9 +507,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 ),
                 _SteppedSliderRow(
                   title: 'Songs downloaded ahead',
-                  subtitle:
-                      'Rows after the playing one kept complete on disk, '
-                      'so a skip works with no connection.',
+                  subtitle: 'Upcoming tracks pre-cached for instant playback.',
                   values: [for (var i = 1; i <= maxAudioDownloadAhead; i++) i],
                   value: downloadAhead,
                   format: (v) => v == 1 ? '1 song' : '$v songs',
@@ -481,7 +520,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             ],
           ),
         ];
-      case _SettingsCategory.downloads:
+      case _SettingsCategory.offline:
         final downloads = state.downloads;
         final offline = ref.watch(
           appShellStateProvider.select((s) => s.offline),
@@ -490,13 +529,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         return [
           _SettingsGroup(
             title: 'Offline mode',
-            subtitle: 'Use only the downloaded songs, with no network.',
             children: [
               _ToggleRow(
                 title: 'Work offline',
                 subtitle: offline
-                    ? 'The downloaded library is showing.'
-                    : 'The app is online; turn this on to use downloads only.',
+                    ? 'Showing saved songs only.'
+                    : 'Switch on to use saved songs with no network requests.',
                 value: offline,
                 onChanged: (v) => v ? state.goOffline() : state.goOnline(),
               ),
@@ -504,28 +542,28 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           ),
           _SettingsGroup(
             title: 'Saved songs',
-            subtitle:
-                'Songs downloaded for offline listening. Each can be '
-                'fetched again or removed.',
-            // The rows carry their own buttons, so they are one surface
-            // rather than segments of a list that rebuilds on focus.
             segmented: false,
             children: [
               if (downloads == null)
-                const Text('Downloads are not available in this build.')
+                const Text('Offline downloads are not available in this build.')
               else
                 DownloadsManager(downloads: downloads),
             ],
           ),
         ];
       case _SettingsCategory.appearance:
-        final artistLogos = ref.watch(
-          configStateProvider.select((c) => c.showArtistLogos),
+        final appearance = ref.watch(
+          configStateProvider.select(
+            (c) => (
+              artistLogos: c.showArtistLogos,
+              spotifyConnected: c.spotifyConnected,
+              spotifyCanvasEnabled: c.spotifyCanvasEnabled,
+            ),
+          ),
         );
         return [
           const _SettingsGroup(
-            title: 'Colour',
-            subtitle: 'Where the palette comes from and how it is tuned.',
+            title: 'Theme',
             // The card keeps state of its own — which accordion is open and
             // which row's editor is unfolded — and a segmented list rebuilds
             // its children on focus changes, which would close them.
@@ -533,16 +571,36 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             children: [_ThemeCard()],
           ),
           _SettingsGroup(
-            title: 'Artist pages',
-            subtitle: 'What the hero draws where the artist name would be.',
+            title: 'Visuals',
             children: [
+              _ToggleRow(
+                title: 'Spotify Canvases',
+                subtitle: appearance.spotifyConnected
+                    ? 'Show looping vertical videos behind Now Playing.'
+                    : 'Connect Spotify in Accounts to enable.',
+                value:
+                    appearance.spotifyCanvasEnabled &&
+                    appearance.spotifyConnected,
+                enabled: appearance.spotifyConnected,
+                onChanged: (v) {
+                  state.config.spotifyCanvasEnabled = v;
+                  state.refreshConfig();
+                },
+                onSettings: () {
+                  unawaited(
+                    showHapticDialog<void>(
+                      context: context,
+                      builder: (context) => const _SpotifyCanvasConfigDialog(),
+                    ),
+                  );
+                },
+              ),
               _ToggleRow(
                 title: 'Artist logos',
                 subtitle:
-                    'Draws the artist wordmark, from Wikidata or '
-                    'TheAudioDB, where the name would go — only when the logo '
-                    'is a cut-out. Off keeps the name everywhere.',
-                value: artistLogos,
+                    'Show artist wordmarks on artist pages when a transparent '
+                    'logo is available.',
+                value: appearance.artistLogos,
                 onChanged: (v) {
                   state.config.showArtistLogos = v;
                   state.refreshConfig();
@@ -567,13 +625,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         return [
           _SettingsGroup(
             title: 'Display',
-            subtitle: 'How much the interface leans on colour and motion.',
             children: [
               _ToggleRow(
                 title: 'High contrast',
-                subtitle:
-                    'Brighter text, stronger borders and more '
-                    'distinct surfaces.',
+                subtitle: 'Increase text, border and surface contrast.',
                 value: highContrast,
                 onChanged: (v) {
                   state.config.highContrast = v;
@@ -582,9 +637,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               ),
               _ToggleRow(
                 title: 'Reduce motion',
-                subtitle:
-                    'Freezes the shimmer, crossfades and slide '
-                    'transitions.',
+                subtitle: 'Disable shimmer, crossfade and slide animations.',
                 value: reducedMotion,
                 onChanged: (v) {
                   state.config.reducedMotion = v;
@@ -593,9 +646,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               ),
               _ToggleRow(
                 title: 'Haptics',
-                subtitle:
-                    'Light feedback for taps, switches, choices and '
-                    'dialogs, when the device supports it.',
+                subtitle: 'Tactile feedback on supported devices.',
                 value: haptics,
                 onChanged: (v) {
                   state.config.haptics = v;
@@ -607,13 +658,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           ),
           _SettingsGroup(
             title: 'Links',
-            subtitle: 'How tappable text reads in the info tab.',
             children: [
               _ToggleRow(
                 title: 'Underline links',
-                subtitle:
-                    'Underlines tappable links in the info tab. '
-                    'Off keeps them plain primary-colored text.',
+                subtitle: 'Underline tappable links in song and album info.',
                 value: underlineLinks,
                 onChanged: (v) {
                   state.config.underlineLinks = v;
@@ -630,22 +678,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           const _SettingsSegments(children: [_AppUpdatesCard()]),
         ];
       case _SettingsCategory.debug:
-        return [
-          _SettingsSegments(
-            children: [
-              _DebugCard(
-                onClearArtwork: () {
-                  state.clearArtworkCache();
-                  reportAppMessage(
-                    context,
-                    'Artwork cache cleared.',
-                    kind: AppMessageKind.success,
-                  );
-                },
-              ),
-            ],
-          ),
-        ];
+        return [const _DebugSegments()];
       case _SettingsCategory.setup:
         return [
           const _SettingsSegments(children: [_OnboardingCard()]),
@@ -696,9 +729,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   }
 }
 
-/// An index row: the category's icon, its name and what it holds. The
-/// segment itself is the tap target and says it opens a page through the
-/// list's own press animation, so no chevron is drawn.
+/// An index row: M3E tonal circular icon badge, title and short summary.
 class _CategoryRow extends StatelessWidget {
   const _CategoryRow({required this.category});
 
@@ -707,24 +738,36 @@ class _CategoryRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
 
     return Row(
       children: [
-        Icon(category.icon, color: scheme.primary),
-        const SizedBox(width: 16),
+        Container(
+          width: 40,
+          height: 40,
+          decoration: BoxDecoration(
+            color: scheme.secondaryContainer,
+            shape: BoxShape.circle,
+          ),
+          child: Icon(
+            category.icon,
+            size: 20,
+            color: scheme.onSecondaryContainer,
+          ),
+        ),
+        const SizedBox(width: 14),
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
                 category.title,
-                style: Theme.of(context).textTheme.titleMedium,
+                style: text.titleMedium?.copyWith(fontWeight: FontWeight.w500),
               ),
               const SizedBox(height: 2),
               Text(
                 category.subtitle,
-                style: Theme.of(context).textTheme.bodySmall
-                    ?.copyWith(color: scheme.onSurfaceVariant),
+                style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
               ),
             ],
           ),
@@ -762,13 +805,11 @@ const EdgeInsets _settingsSurfacePadding = EdgeInsets.symmetric(
 class _SettingsGroup extends StatelessWidget {
   const _SettingsGroup({
     required this.title,
-    this.subtitle,
     required this.children,
     this.segmented = true,
   });
 
   final String title;
-  final String? subtitle;
   final List<Widget> children;
 
   /// Whether the rows are segments of one list.
@@ -787,27 +828,14 @@ class _SettingsGroup extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: const EdgeInsets.only(left: 8, right: 8, bottom: 8),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                title,
-                style: theme.textTheme.titleSmall?.copyWith(
-                  color: scheme.primary,
-                  letterSpacing: 0.2,
-                ),
-              ),
-              if (subtitle case final String text) ...[
-                const SizedBox(height: 2),
-                Text(
-                  text,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: scheme.onSurfaceVariant,
-                  ),
-                ),
-              ],
-            ],
+          padding: const EdgeInsets.only(left: 12, right: 12, bottom: 8),
+          child: Text(
+            title,
+            style: theme.textTheme.titleSmall?.copyWith(
+              color: scheme.primary,
+              fontWeight: FontWeight.w600,
+              letterSpacing: 0.2,
+            ),
           ),
         ),
         if (segmented)
@@ -944,9 +972,53 @@ class _ChoiceRow<T> extends StatelessWidget {
           ),
         ),
         const SizedBox(width: 12),
-        M3ETextButton(
-          onPressed: () => _pick(context),
+        M3EFilledButton.tonal(
+          onPressed: Haptics.tapThen(() => unawaited(_pick(context))),
           child: Text(labelOf(value)),
+        ),
+      ],
+    );
+  }
+}
+
+/// A settings row that triggers a one-shot action (e.g. clearing a cache).
+class _ActionRow extends StatelessWidget {
+  const _ActionRow({
+    required this.title,
+    required this.subtitle,
+    required this.actionLabel,
+    required this.onPressed,
+  });
+
+  final String title;
+  final String subtitle;
+  final String actionLabel;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+
+    return Row(
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(title, style: text.titleMedium),
+              const SizedBox(height: 2),
+              Text(
+                subtitle,
+                style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 12),
+        M3EFilledButton.tonal(
+          onPressed: Haptics.tapThen(onPressed),
+          child: Text(actionLabel),
         ),
       ],
     );
@@ -1027,18 +1099,15 @@ class _ToggleRow extends StatelessWidget {
   }
 }
 
-/// What the Offline toggle says under itself: how much is stored, when
-/// anything is, and otherwise what the switch does.
+/// Subtitle for the audio cache toggle.
 String _keptAudioLine(({int count, int bytes})? usage) {
   final count = usage?.count ?? 0;
   if (usage == null || count == 0) {
-    return 'Stores played tracks and the next few in the queue, '
-        'so a weak connection does not stop the music.';
+    return 'Cache played and upcoming tracks for faster playback.';
   }
   final songs = count == 1 ? '1 song' : '$count songs';
 
-  return '$songs on disk, ${_formatStoredBytes(usage.bytes)}. Played tracks '
-      'and the next few in the queue are kept here.';
+  return '$songs · ${_formatStoredBytes(usage.bytes)} cached.';
 }
 
 /// Human size for what the cache holds: whole gigabytes once it gets there.
@@ -2368,37 +2437,305 @@ class _SwatchDot extends StatelessWidget {
   }
 }
 
-/// Debug-only actions (artwork cache invalidation).
-class _DebugCard extends StatelessWidget {
-  const _DebugCard({required this.onClearArtwork});
+/// Debug tools: diagnostics summary, log viewer, verbose logging and cache
+/// reset actions.
+class _DebugSegments extends ConsumerStatefulWidget {
+  const _DebugSegments();
 
-  final VoidCallback onClearArtwork;
+  @override
+  ConsumerState<_DebugSegments> createState() => _DebugSegmentsState();
+}
+
+class _DebugSegmentsState extends ConsumerState<_DebugSegments> {
+  String _buildDiagnosticsText(AppState state) {
+    final platform = currentPlatform().name;
+    final usage = state.downloads?.usage();
+    final saved = state.downloads?.downloaded() ?? const [];
+    final savedBytes = saved.fold<int>(0, (sum, item) => sum + item.bytes);
+    final spotifyConnected = state.config.spotifySpDc.trim().isNotEmpty;
+    final lastfmSignedIn = state.config.lastfmSessionKey.trim().isNotEmpty;
+    final listenbrainzSet = state.config.listenbrainzToken.trim().isNotEmpty;
+
+    return [
+      'NixieTube $appVersionLabel',
+      'Platform: $platform',
+      'YouTube Music: ${state.loginValid ? 'connected' : 'not connected'}',
+      'Spotify: ${spotifyConnected ? 'connected' : 'not connected'}',
+      'Last.fm: ${lastfmSignedIn ? 'connected' : 'not connected'}',
+      'ListenBrainz: ${listenbrainzSet ? 'token set' : 'not connected'}',
+      'Audio cache: ${usage?.count ?? 0} songs (${_formatStoredBytes(usage?.bytes ?? 0)})',
+      'Saved offline: ${saved.length} songs (${_formatStoredBytes(savedBytes)})',
+      'Log file: $logFilePath',
+    ].join('\n');
+  }
+
+  Future<void> _copyDiagnostics(BuildContext context, AppState state) async {
+    await Clipboard.setData(ClipboardData(text: _buildDiagnosticsText(state)));
+    if (!context.mounted) return;
+    reportAppMessage(
+      context,
+      'Diagnostics copied to clipboard.',
+      kind: AppMessageKind.success,
+    );
+  }
+
+  Future<void> _showLogViewer(BuildContext context) async {
+    final logs = readRecentLogs();
+    await showHapticDialog<void>(
+      context: context,
+      builder: (context) => _LogViewerDialog(logs: logs),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final state = ref.read(appStateProvider.notifier);
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final usage = state.downloads?.usage();
+    final savedCount = state.downloads?.downloaded().length ?? 0;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _SettingsGroup(
+          title: 'Diagnostics',
+          segmented: false,
+          children: [
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _DiagnosticLine(label: 'Version', value: appVersionLabel),
+                _DiagnosticLine(
+                  label: 'Platform',
+                  value: currentPlatform().name,
+                ),
+                _DiagnosticLine(
+                  label: 'Audio cache',
+                  value:
+                      '${usage?.count ?? 0} songs · '
+                      '${_formatStoredBytes(usage?.bytes ?? 0)}',
+                ),
+                _DiagnosticLine(
+                  label: 'Saved offline',
+                  value: savedCount == 1 ? '1 song' : '$savedCount songs',
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Log file: $logFilePath',
+                  style: text.bodySmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  alignment: WrapAlignment.end,
+                  children: [
+                    M3EOutlinedButton.icon(
+                      onPressed: Haptics.tapThen(
+                        () => unawaited(_showLogViewer(context)),
+                      ),
+                      icon: const Icon(Icons.article_outlined),
+                      label: const Text('View logs'),
+                    ),
+                    M3EFilledButton.tonal(
+                      onPressed: Haptics.tapThen(
+                        () => unawaited(_copyDiagnostics(context, state)),
+                      ),
+                      child: const Text('Copy diagnostics'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ],
+        ),
+        _SettingsGroup(
+          title: 'Logging',
+          children: [
+            _ToggleRow(
+              title: 'Verbose console logs',
+              subtitle: 'Print debug-level logs to console and logcat.',
+              value: verboseConsoleLogging,
+              onChanged: (v) {
+                setState(() => verboseConsoleLogging = v);
+              },
+            ),
+          ],
+        ),
+        _SettingsGroup(
+          title: 'Caches & resets',
+          children: [
+            _ActionRow(
+              title: 'Artwork cache',
+              subtitle: 'Remove cached covers and re-fetch them.',
+              actionLabel: 'Clear',
+              onPressed: () {
+                state.clearArtworkCache();
+                reportAppMessage(
+                  context,
+                  'Artwork cache cleared.',
+                  kind: AppMessageKind.success,
+                );
+              },
+            ),
+            _ActionRow(
+              title: 'Audio cache',
+              subtitle: 'Remove cached streams. Keeps saved offline songs.',
+              actionLabel: 'Clear',
+              onPressed: () {
+                unawaited(StreamProxy.instance.cache?.clear());
+                reportAppMessage(
+                  context,
+                  'Audio cache cleared.',
+                  kind: AppMessageKind.success,
+                );
+              },
+            ),
+            _ActionRow(
+              title: 'Lyrics cache',
+              subtitle: 'Drop cached lyrics and reload the current track.',
+              actionLabel: 'Clear',
+              onPressed: () {
+                state.clearLyricsCache();
+                reportAppMessage(
+                  context,
+                  'Lyrics cache cleared.',
+                  kind: AppMessageKind.success,
+                );
+              },
+            ),
+            _ActionRow(
+              title: 'Spotify Canvas session',
+              subtitle: 'Clear cached Spotify tokens and Canvas lookups.',
+              actionLabel: 'Reset',
+              onPressed: () {
+                ref.read(spotifyCanvasServiceProvider).resetSession();
+                reportAppMessage(
+                  context,
+                  'Spotify Canvas session reset.',
+                  kind: AppMessageKind.success,
+                );
+              },
+            ),
+            _ActionRow(
+              title: 'Search history',
+              subtitle: 'Remove recent search queries.',
+              actionLabel: 'Clear',
+              onPressed: () {
+                state.clearSearchHistory();
+                reportAppMessage(
+                  context,
+                  'Search history cleared.',
+                  kind: AppMessageKind.success,
+                );
+              },
+            ),
+            _ActionRow(
+              title: 'Library sync',
+              subtitle: 'Force a full refresh from YouTube Music.',
+              actionLabel: 'Sync',
+              onPressed: () {
+                unawaited(state.loadLibrary());
+                reportAppMessage(
+                  context,
+                  'Refreshing library…',
+                );
+              },
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class _DiagnosticLine extends StatelessWidget {
+  const _DiagnosticLine({required this.label, required this.value});
+
+  final String label;
+  final String value;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text('Artwork cache', style: Theme.of(context).textTheme.titleMedium),
-        const SizedBox(height: 4),
-        Text(
-          'Delete every cached cover (raw downloads + rendered tiles + '
-          'square-cover map), reset failed-download skips, and drop decoded '
-          'images from memory, so all artwork re-fetches and re-renders '
-          'from scratch on the next display.',
-          style: Theme.of(context).textTheme.bodySmall
-              ?.copyWith(color: scheme.onSurfaceVariant),
-        ),
-        const SizedBox(height: 12),
-        Align(
-          alignment: Alignment.centerRight,
-          child: M3EOutlinedButton.icon(
-            onPressed: Haptics.tapThen(onClearArtwork),
-            icon: const Icon(Icons.cleaning_services_rounded),
-            label: const Text('Clear artwork cache'),
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      child: Row(
+        children: [
+          Text(
+            label,
+            style: text.bodyMedium?.copyWith(color: scheme.onSurfaceVariant),
           ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              value,
+              textAlign: TextAlign.end,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: text.bodyMedium,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _LogViewerDialog extends StatelessWidget {
+  const _LogViewerDialog({required this.logs});
+
+  final String logs;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final hasLogs = logs.trim().isNotEmpty;
+
+    return AlertDialog(
+      title: const Text('Recent logs'),
+      content: SizedBox(
+        width: 560,
+        height: 360,
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: scheme.surfaceContainerLowest,
+            borderRadius: const BorderRadius.all(Radius.circular(12)),
+          ),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(12),
+            child: SelectableText(
+              hasLogs ? logs : 'No log entries recorded yet.',
+              style: text.bodySmall?.copyWith(
+                fontFamily: 'monospace',
+                color: hasLogs ? scheme.onSurface : scheme.onSurfaceVariant,
+              ),
+            ),
+          ),
+        ),
+      ),
+      actions: [
+        if (hasLogs)
+          M3ETextButton(
+            onPressed: Haptics.tapThen(() {
+              unawaited(Clipboard.setData(ClipboardData(text: logs)));
+              reportAppMessage(
+                context,
+                'Logs copied to clipboard.',
+                kind: AppMessageKind.success,
+              );
+            }),
+            child: const Text('Copy'),
+          ),
+        M3ETextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Close'),
         ),
       ],
     );
@@ -2432,9 +2769,6 @@ class _ConnectionsSegments extends ConsumerWidget {
     final reportPlayback = ref.watch(
       configStateProvider.select((c) => c.reportPlayback),
     );
-    // MPRIS is a Linux session-bus interface: on any other host the
-    // service reports itself unsupported and the row is dropped rather
-    // than shown dead.
     final showMpris = mpris.supported;
 
     return Column(
@@ -2442,13 +2776,10 @@ class _ConnectionsSegments extends ConsumerWidget {
       children: [
         _SettingsGroup(
           title: 'Listening history',
-          subtitle: 'What the app tells YouTube Music about your plays.',
           children: [
             _ToggleRow(
               title: 'Report listening history',
-              subtitle:
-                  'Send watchtime beacons so plays appear in your '
-                  'YouTube history.',
+              subtitle: 'Sync plays to your YouTube Music history.',
               value: reportPlayback,
               onChanged: (v) {
                 state.config.setBool('reportPlayback', v);
@@ -2459,14 +2790,10 @@ class _ConnectionsSegments extends ConsumerWidget {
         ),
         const _SettingsGroup(
           title: 'Scrobbling',
-          subtitle: 'Where else your plays are counted.',
-          children: [_LastFmCard(), _ListenBrainzCard()],
+          children: [_LastFmScrobbleRow(), _ListenBrainzScrobbleRow()],
         ),
         _SettingsGroup(
           title: 'Integrations',
-          // "the desktop" was wrong on a phone, where the same rows exist:
-          // MPRIS on Linux, Discord presence on desktop and Android.
-          subtitle: 'What the app tells the rest of the system.',
           children: [
             if (showMpris)
               _ToggleRow(
@@ -2510,6 +2837,203 @@ class _ConnectionsSegments extends ConsumerWidget {
             ),
             const _ShareMessageRow(),
           ],
+        ),
+      ],
+    );
+  }
+}
+
+/// Spotify account card in Settings → Accounts.
+class _SpotifyAccountCard extends ConsumerWidget {
+  const _SpotifyAccountCard();
+
+  Future<void> _connect(BuildContext context, WidgetRef ref) async {
+    final result = await showSpotifyLoginDialog(context);
+    if (!context.mounted || result == null || result.spDc.trim().isEmpty) {
+      return;
+    }
+    final state = ref.read(appStateProvider.notifier);
+    await state.config.setCredential('spotify.spDc', result.spDc.trim());
+    final service = ref.read(spotifyCanvasServiceProvider)..resetSession();
+    if (result.token case final token?) {
+      service.seedSession(
+        accessToken: token.accessToken,
+        expiresAtMs: token.expiresAtMs,
+        clientId: token.clientId,
+        clientToken: token.clientToken,
+      );
+    }
+    state.refreshConfig();
+    if (!context.mounted) return;
+    reportAppMessage(
+      context,
+      'Spotify connected.',
+      kind: AppMessageKind.success,
+    );
+  }
+
+  void _disconnect(BuildContext context, WidgetRef ref) {
+    final state = ref.read(appStateProvider.notifier);
+    state.config.remove('spotify.spDc');
+    ref.read(spotifyCanvasServiceProvider).resetSession();
+    state.refreshConfig();
+    reportAppMessage(context, 'Spotify disconnected.');
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final connected = ref.watch(
+      configStateProvider.select((c) => c.spotifyConnected),
+    );
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(child: Text('Spotify', style: text.titleMedium)),
+            _AuthStatus(
+              connected: connected,
+              label: connected ? 'Connected' : 'Not connected',
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        Text(
+          connected
+              ? 'Used for Canvas video backgrounds on Now Playing. Session '
+                    'cookie is stored in your system secret store.'
+              : 'Sign in with Spotify to enable looping Canvas video '
+                    'backgrounds on Now Playing.',
+          style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+        ),
+        const SizedBox(height: 12),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          alignment: WrapAlignment.end,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            M3EFilledButton.tonal(
+              onPressed: Haptics.tapThen(
+                () => unawaited(_connect(context, ref)),
+              ),
+              child: Text(connected ? 'Reconnect' : 'Connect Spotify'),
+            ),
+            if (connected)
+              M3ETextButton(
+                onPressed: Haptics.tapThen(() => _disconnect(context, ref)),
+                child: const Text('Sign out'),
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+/// Optional overrides for Spotify's persisted GraphQL `canvas` query hash
+/// and remote config JSON URL.
+class _SpotifyCanvasConfigDialog extends ConsumerStatefulWidget {
+  const _SpotifyCanvasConfigDialog();
+
+  @override
+  ConsumerState<_SpotifyCanvasConfigDialog> createState() =>
+      _SpotifyCanvasConfigDialogState();
+}
+
+class _SpotifyCanvasConfigDialogState
+    extends ConsumerState<_SpotifyCanvasConfigDialog> {
+  late TextEditingController _hash;
+  late TextEditingController _remoteUrl;
+  bool _ready = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_ready) return;
+    final config = ref.read(appStateProvider.notifier).config;
+    _hash = TextEditingController(text: config.spotifyCanvasHash);
+    _remoteUrl = TextEditingController(text: config.spotifyRemoteConfigUrl);
+    _ready = true;
+  }
+
+  @override
+  void dispose() {
+    if (_ready) {
+      _hash.dispose();
+      _remoteUrl.dispose();
+    }
+    super.dispose();
+  }
+
+  void _save() {
+    final state = ref.read(appStateProvider.notifier);
+    state.config.spotifyCanvasHash = _hash.text.trim();
+    state.config.spotifyRemoteConfigUrl = _remoteUrl.text.trim();
+    ref.read(spotifyCanvasServiceProvider).resetSession();
+    state.refreshConfig();
+    Navigator.of(context).pop();
+  }
+
+  void _reset() {
+    _hash.clear();
+    _remoteUrl.clear();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+
+    return AlertDialog(
+      title: const Text('Spotify Canvas configuration'),
+      content: SizedBox(
+        width: 440,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Leave blank to use the built-in persisted query hash. Set a '
+              'custom hash or a remote JSON URL if Spotify rotates it.',
+              style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+            ),
+            const SizedBox(height: 16),
+            TextField(
+              controller: _hash,
+              decoration: const InputDecoration(
+                labelText: 'Canvas sha256Hash override',
+                hintText: defaultSpotifyCanvasSha256Hash,
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _remoteUrl,
+              decoration: const InputDecoration(
+                labelText: 'Remote config JSON URL (optional)',
+                hintText: 'https://example.com/spotify-canvas.json',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        M3ETextButton(
+          onPressed: Haptics.tapThen(_reset),
+          child: const Text('Reset defaults'),
+        ),
+        M3ETextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        M3EFilledButton(
+          onPressed: Haptics.tapThen(_save),
+          child: const Text('Save'),
         ),
       ],
     );
@@ -2560,7 +3084,7 @@ class _DiscordAppIdDialogState extends ConsumerState<_DiscordAppIdDialog> {
               ),
               const SizedBox(height: 8),
               Text(
-                'The line Discord shows for the activity.',
+                'Status text shown in Discord.',
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
                   color: Theme.of(context).colorScheme.onSurfaceVariant,
                 ),
@@ -2569,7 +3093,7 @@ class _DiscordAppIdDialogState extends ConsumerState<_DiscordAppIdDialog> {
               _DiscordStatusLinePicker(config: state.config),
               const SizedBox(height: 16),
               Text(
-                'Presence is withdrawn after a track stays paused for:',
+                'Hide presence after staying paused for:',
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(
                   color: Theme.of(context).colorScheme.onSurfaceVariant,
                 ),
@@ -2761,8 +3285,8 @@ class _ShareMessageDialogState extends ConsumerState<_ShareMessageDialog> {
                 Text('Share message', style: theme.textTheme.titleLarge),
                 const SizedBox(height: 8),
                 Text(
-                  'What Share sends, with the keywords filled in from '
-                  'the song or record being shared.',
+                  'Customize the text copied or shared when sharing a song, '
+                  'album or playlist.',
                   style: theme.textTheme.bodySmall?.copyWith(
                     color: theme.colorScheme.onSurfaceVariant,
                   ),
@@ -2967,18 +3491,12 @@ class _AccountCardState extends ConsumerState<_AccountCard> {
         const SizedBox(height: 6),
         Text(
           connected
-              ? 'Signed in. Unlocks playback, listening '
-                    'history (watchtime) and the InnerTube '
-                    'library.'
+              ? 'Signed in. Playback, listening history and library are active.'
               : hasCookieSession
-              ? 'This cookie has expired — YouTube treats '
-                    'the session as signed out, so listening '
-                    'history stops recording. Log in again below '
-                    'for a fresh session.'
-              : 'Required for playback, listening history '
-                    '(watchtime) and the InnerTube library. '
-                    'InnerTube needs a cookie + SAPISIDHASH — '
-                    'an OAuth token will not work for these.',
+              ? 'Session expired. Sign in again to restore library access and '
+                    'listening history.'
+              : 'Sign in with a browser cookie session to enable playback, '
+                    'listening history and your library.',
           style: Theme.of(context).textTheme.bodySmall
               ?.copyWith(color: scheme.onSurfaceVariant),
         ),
@@ -3120,8 +3638,7 @@ class _OnboardingCard extends ConsumerWidget {
         Text('First-run setup', style: Theme.of(context).textTheme.titleMedium),
         const SizedBox(height: 6),
         Text(
-          'Walks through the welcome, the sign-in and the appearance '
-          'choices once more.',
+          'Re-run the welcome, sign-in and theme setup wizard.',
           style: Theme.of(context).textTheme.bodySmall
               ?.copyWith(color: scheme.onSurfaceVariant),
         ),
@@ -3176,20 +3693,100 @@ class _AuthStatus extends StatelessWidget {
   }
 }
 
-/// Last.fm scrobbling card: enable toggle,
-/// API key/secret fields, browser-approval login, and sign-out.
-class _LastFmCard extends ConsumerStatefulWidget {
-  const _LastFmCard();
+/// Last.fm account card in Settings → Accounts: connection status,
+/// browser-approval login, sign-out and optional custom API keys.
+class _LastFmAccountCard extends ConsumerWidget {
+  const _LastFmAccountCard();
 
   @override
-  ConsumerState<_LastFmCard> createState() => _LastFmCardState();
+  Widget build(BuildContext context, WidgetRef ref) {
+    final service = ref.watch(lastfmServiceProvider);
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+
+    return ListenableBuilder(
+      listenable: service,
+      builder: (context, _) {
+        final config = ref.read(appStateProvider.notifier).config;
+        final status = service.status;
+        final hasSession = config.lastfmSessionKey.trim().isNotEmpty;
+        final username = config.lastfmUsername.trim();
+        final signedIn = hasSession || status.startsWith('signed in as');
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Last.fm', style: text.titleMedium),
+                      const SizedBox(height: 2),
+                      Text(
+                        signedIn
+                            ? (username.isNotEmpty
+                                  ? 'Signed in as $username'
+                                  : 'Signed in')
+                            : 'Sign in to scrobble your plays to Last.fm.',
+                        style: text.bodySmall?.copyWith(
+                          color: status.startsWith('error')
+                              ? scheme.error
+                              : scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.settings_rounded),
+                  tooltip: 'Advanced settings',
+                  onPressed: () {
+                    unawaited(
+                      showHapticDialog<void>(
+                        context: context,
+                        builder: (context) => const _LastFmKeysDialog(),
+                      ),
+                    );
+                  },
+                ),
+                _AuthStatus(
+                  connected: signedIn,
+                  label: signedIn ? 'Connected' : 'Not connected',
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            if (signedIn)
+              Align(
+                alignment: Alignment.centerRight,
+                child: M3ETextButton(
+                  onPressed: Haptics.tapThen(service.logout),
+                  child: const Text('Sign out'),
+                ),
+              )
+            else
+              const LastFmAuthActions(),
+          ],
+        );
+      },
+    );
+  }
 }
 
-class _LastFmCardState extends ConsumerState<_LastFmCard> {
+/// Last.fm scrobbling toggle in Settings → Connections.
+class _LastFmScrobbleRow extends ConsumerStatefulWidget {
+  const _LastFmScrobbleRow();
+
+  @override
+  ConsumerState<_LastFmScrobbleRow> createState() => _LastFmScrobbleRowState();
+}
+
+class _LastFmScrobbleRowState extends ConsumerState<_LastFmScrobbleRow> {
   late bool _enabled;
   bool _enabledLoaded = false;
 
-  /// Persists the toggle.
   void _save({bool? enabled}) {
     final config = ref.read(appStateProvider.notifier).config;
     if (enabled != null) {
@@ -3211,11 +3808,6 @@ class _LastFmCardState extends ConsumerState<_LastFmCard> {
 
   @override
   Widget build(BuildContext context) {
-    // The service owns the status and notifies when it changes, so the card
-    // listens to it directly: there is no second notifier mirroring the
-    // string, and a sign-in/out refresh rebuilds this card on its own. The
-    // app always provides the client; a scope without one fails loudly,
-    // like the other service providers.
     final service = ref.watch(lastfmServiceProvider);
 
     return ListenableBuilder(
@@ -3223,40 +3815,13 @@ class _LastFmCardState extends ConsumerState<_LastFmCard> {
       builder: (context, _) {
         final status = service.status;
         final scheme = Theme.of(context).colorScheme;
-        final signedIn = status.startsWith('signed in as');
 
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _ToggleRow(
-              title: 'Scrobble to Last.fm',
-              subtitle: 'Status: $status',
-              subtitleColor: status.startsWith('error') ? scheme.error : null,
-              value: _enabled,
-              onChanged: (v) => _save(enabled: v),
-              onSettings: () {
-                unawaited(
-                  showHapticDialog<void>(
-                    context: context,
-                    builder: (context) => const _LastFmKeysDialog(),
-                  ),
-                );
-              },
-              action: signedIn
-                  ? M3ETextButton(
-                      onPressed: Haptics.tapThen(() {
-                        service.logout();
-                        setState(() {});
-                      }),
-                      child: const Text('Sign out'),
-                    )
-                  : null,
-            ),
-            if (!signedIn) ...[
-              const SizedBox(height: 12),
-              const LastFmAuthActions(),
-            ],
-          ],
+        return _ToggleRow(
+          title: 'Scrobble to Last.fm',
+          subtitle: 'Status: $status',
+          subtitleColor: status.startsWith('error') ? scheme.error : null,
+          value: _enabled,
+          onChanged: (v) => _save(enabled: v),
         );
       },
     );
@@ -3339,25 +3904,135 @@ class _LastFmKeysDialogState extends ConsumerState<_LastFmKeysDialog> {
   }
 }
 
-/// ListenBrainz scrobbling card: enable toggle, token status, and a
-/// dialog for the user token from listenbrainz.org/settings.
-class _ListenBrainzCard extends ConsumerStatefulWidget {
-  const _ListenBrainzCard();
+/// ListenBrainz account card in Settings → Accounts: token management and
+/// status badge.
+class _ListenBrainzAccountCard extends ConsumerStatefulWidget {
+  const _ListenBrainzAccountCard();
 
   @override
-  ConsumerState<_ListenBrainzCard> createState() => _ListenBrainzCardState();
+  ConsumerState<_ListenBrainzAccountCard> createState() =>
+      _ListenBrainzAccountCardState();
 }
 
-class _ListenBrainzCardState extends ConsumerState<_ListenBrainzCard> {
-  late bool _enabled;
-  bool _enabledLoaded = false;
-
-  /// The service this row listens to, so saving a token (or a status
-  /// refresh) repaints it. Without this the row kept saying "token
-  /// needed" until something unrelated rebuilt the card.
+class _ListenBrainzAccountCardState
+    extends ConsumerState<_ListenBrainzAccountCard> {
   ListenBrainzService? _watched;
 
-  /// Persists the toggle.
+  ListenBrainzService? _service() {
+    try {
+      return ref.read(listenBrainzServiceProvider);
+    } on Object catch (_) {
+      return null;
+    }
+  }
+
+  void _onServiceChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final service = _service();
+    if (identical(service, _watched)) return;
+    _watched?.removeListener(_onServiceChanged);
+    _watched = service;
+    _watched?.addListener(_onServiceChanged);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final config = ref.read(appStateProvider.notifier).config;
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final hasToken = config.listenbrainzToken.trim().isNotEmpty;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('ListenBrainz', style: text.titleMedium),
+                  const SizedBox(height: 2),
+                  Text(
+                    hasToken
+                        ? 'User token saved in your secret store.'
+                        : 'Add your user token from listenbrainz.org/settings.',
+                    style: text.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            _AuthStatus(
+              connected: hasToken,
+              label: hasToken ? 'Connected' : 'Not connected',
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          alignment: WrapAlignment.end,
+          children: [
+            M3EFilledButton.tonal(
+              onPressed: Haptics.tapThen(() {
+                unawaited(
+                  showHapticDialog<void>(
+                    context: context,
+                    builder: (context) => const _ListenBrainzTokenDialog(),
+                  ).then((_) {
+                    if (mounted) setState(() {});
+                  }),
+                );
+              }),
+              child: Text(hasToken ? 'Edit token' : 'Add token'),
+            ),
+            if (hasToken)
+              M3ETextButton(
+                onPressed: Haptics.tapThen(() {
+                  ref.read(appStateProvider.notifier).config.listenbrainzToken =
+                      '';
+                  _service()?.logout();
+                  setState(() {});
+                }),
+                child: const Text('Remove'),
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  @override
+  void dispose() {
+    _watched?.removeListener(_onServiceChanged);
+    super.dispose();
+  }
+}
+
+/// ListenBrainz scrobbling toggle in Settings → Connections.
+class _ListenBrainzScrobbleRow extends ConsumerStatefulWidget {
+  const _ListenBrainzScrobbleRow();
+
+  @override
+  ConsumerState<_ListenBrainzScrobbleRow> createState() =>
+      _ListenBrainzScrobbleRowState();
+}
+
+class _ListenBrainzScrobbleRowState
+    extends ConsumerState<_ListenBrainzScrobbleRow> {
+  late bool _enabled;
+  bool _enabledLoaded = false;
+  ListenBrainzService? _watched;
+
   void _save({bool? enabled}) {
     final config = ref.read(appStateProvider.notifier).config;
     if (enabled != null) {
@@ -3368,8 +4043,6 @@ class _ListenBrainzCardState extends ConsumerState<_ListenBrainzCard> {
     setState(() {});
   }
 
-  /// The service when it is wired; Settings also runs in tests and
-  /// previews without it, where the card still edits the config.
   ListenBrainzService? _service() {
     try {
       return ref.read(listenBrainzServiceProvider);
@@ -3405,41 +4078,14 @@ class _ListenBrainzCardState extends ConsumerState<_ListenBrainzCard> {
         ? 'disabled'
         : hasToken
         ? 'token set'
-        : 'token needed';
+        : 'token needed (add in Accounts)';
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _ToggleRow(
-          title: 'Scrobble to ListenBrainz',
-          subtitle: 'Status: $status',
-          subtitleColor: status == 'token needed' ? scheme.error : null,
-          value: _enabled,
-          onChanged: (v) => _save(enabled: v),
-          onSettings: () {
-            unawaited(
-              showHapticDialog<void>(
-                context: context,
-                builder: (context) => const _ListenBrainzTokenDialog(),
-              ),
-            );
-          },
-          action: hasToken
-              ? M3ETextButton(
-                  onPressed: Haptics.tapThen(() {
-                    ref
-                            .read(appStateProvider.notifier)
-                            .config
-                            .listenbrainzToken =
-                        '';
-                    _service()?.logout();
-                    setState(() {});
-                  }),
-                  child: const Text('Remove token'),
-                )
-              : null,
-        ),
-      ],
+    return _ToggleRow(
+      title: 'Scrobble to ListenBrainz',
+      subtitle: 'Status: $status',
+      subtitleColor: status.startsWith('token needed') ? scheme.error : null,
+      value: _enabled,
+      onChanged: (v) => _save(enabled: v),
     );
   }
 

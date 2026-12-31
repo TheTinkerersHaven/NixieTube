@@ -474,6 +474,179 @@ void main() {
       await tube.search('kid again');
       expect(sentParams, isNull);
     });
+
+    test(
+      'deduplicates music videos and ranks audio-only releases first',
+      () async {
+        Map<String, dynamic> videoRow(
+          String title,
+          String id,
+          String artist, {
+          String views = '1.2B views',
+        }) => {
+          'musicResponsiveListItemRenderer': {
+            'playlistItemData': {'videoId': id},
+            'flexColumns': [
+              {
+                'musicResponsiveListItemFlexColumnRenderer': {
+                  'text': {
+                    'runs': [
+                      {
+                        'text': title,
+                        'navigationEndpoint': {
+                          'watchEndpoint': {
+                            'videoId': id,
+                            'watchEndpointMusicSupportedConfigs': {
+                              'watchEndpointMusicConfig': {
+                                'musicVideoType': 'MUSIC_VIDEO_TYPE_OMV',
+                              },
+                            },
+                          },
+                        },
+                      },
+                    ],
+                  },
+                },
+              },
+              {
+                'musicResponsiveListItemFlexColumnRenderer': {
+                  'text': {
+                    'runs': [
+                      {'text': artist},
+                      {'text': ' • '},
+                      {'text': views},
+                      {'text': ' • '},
+                      {'text': '3:30'},
+                    ],
+                  },
+                },
+              },
+            ],
+          },
+        };
+
+        final response = {
+          'contents': {
+            'tabbedSearchResultsRenderer': {
+              'tabs': [
+                {
+                  'tabRenderer': {
+                    'content': {
+                      'sectionListRenderer': {
+                        'contents': [
+                          {
+                            'musicShelfRenderer': {
+                              'title': {
+                                'runs': [_run('Videos')],
+                              },
+                              'contents': [
+                                videoRow('Kid Again', 'MV_DUP', 'Ivycomb'),
+                                videoRow(
+                                  'Kid Again Live',
+                                  'MV_ONLY',
+                                  'Ivycomb',
+                                ),
+                              ],
+                            },
+                          },
+                          {
+                            'musicShelfRenderer': {
+                              'title': {
+                                'runs': [_run('Songs')],
+                              },
+                              'contents': [
+                                _songRow('Kid Again', 'AUDIO_1', 'Ivycomb'),
+                                _songRow(
+                                  'Kid Again (Acoustic)',
+                                  'AUDIO_2',
+                                  'Ivycomb',
+                                ),
+                              ],
+                            },
+                          },
+                        ],
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        };
+
+        final client = mockDio((_) async => (200, jsonEncode(response)));
+        final tube = InnerTube(dio: client);
+        addTearDown(tube.close);
+
+        final result = await tube.search('kid again');
+        final ids = result.sections['Songs']
+            ?.cast<SongItem>()
+            .map((s) => s.track.videoId)
+            .toList();
+        if (ids == null) fail('no Songs section');
+        // The music video duplicate of "Kid Again" is dropped when the
+        // audio-only release is present.
+        expect(ids, isNot(contains('MV_DUP')));
+        // Audio-only releases rank above the remaining video-only fallback,
+        // even though the video has 1.2B views.
+        expect(ids.first, 'AUDIO_1');
+        expect(ids.indexOf('AUDIO_2'), lessThan(ids.indexOf('MV_ONLY')));
+      },
+    );
+
+    test(
+      'swaps a music-video best-match card to audio even when also in Videos',
+      () async {
+        final response = {
+          'contents': {
+            'tabbedSearchResultsRenderer': {
+              'tabs': [
+                {
+                  'tabRenderer': {
+                    'content': {
+                      'sectionListRenderer': {
+                        'contents': [
+                          _songCard(videoId: 'MV_CARD'),
+                          {
+                            'musicShelfRenderer': {
+                              'title': {
+                                'runs': [_run('Videos')],
+                              },
+                              'contents': [
+                                _songRow('Kid Again', 'MV_CARD', 'Ivycomb'),
+                              ],
+                            },
+                          },
+                          {
+                            'musicShelfRenderer': {
+                              'title': {
+                                'runs': [_run('Songs')],
+                              },
+                              'contents': [
+                                _songRow('Kid Again', 'AUDIO_SONG', 'Ivycomb'),
+                              ],
+                            },
+                          },
+                        ],
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        };
+
+        final client = mockDio((_) async => (200, jsonEncode(response)));
+        final tube = InnerTube(dio: client);
+        addTearDown(tube.close);
+
+        final result = await tube.search('kid again');
+        final best = result.bestMatch;
+        if (best is! SongItem) fail('best match is not a song');
+        expect(best.track.videoId, 'AUDIO_SONG');
+      },
+    );
   });
 
   group('InnerTube.searchSuggestions', () {

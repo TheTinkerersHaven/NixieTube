@@ -417,6 +417,36 @@ void main() {
     },
   );
 
+  test('subject classifiers reject songs and doctrines for artists', () {
+    const eltonSong = WikipediaSummary(
+      title: 'Original Sin',
+      description: '2002 single by Elton John',
+      extract:
+          '"Original Sin" is a song by British musician Elton John and '
+          "lyricist Bernie Taupin from John's twenty-sixth studio album.",
+    );
+    expect(eltonSong.isAboutANonArtist, isTrue);
+    expect(eltonSong.isAboutAnArtist, isFalse);
+
+    const doctrine = WikipediaSummary(
+      title: 'Original sin',
+      description: 'Christian doctrine',
+      extract: 'Original sin is the Christian doctrine of a state of sin.',
+    );
+    expect(doctrine.isAboutANonArtist, isTrue);
+    expect(doctrine.isAboutAnArtist, isFalse);
+
+    const artist = WikipediaSummary(
+      title: 'Original Sin (DJ)',
+      description: 'British drum and bass producer and DJ',
+      extract:
+          'Original Sin is a British drum and bass producer whose debut '
+          'album came out in 2009.',
+    );
+    expect(artist.isAboutANonArtist, isFalse);
+    expect(artist.isAboutAnArtist, isTrue);
+  });
+
   test(
     'a subject search answers nothing when no page is the name itself',
     () async {

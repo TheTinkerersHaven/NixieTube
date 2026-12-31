@@ -2,9 +2,12 @@
 // lyrics tab and the full-screen lyrics view: tap-to-seek rows,
 // auto-scroll tracking the song position, optional large type.
 
+import 'dart:async' show unawaited;
 import 'dart:math' show max, min, pi, sin;
 
 import 'package:flutter/foundation.dart' show ValueListenable, setEquals;
+import 'package:flutter/rendering.dart'
+    show RenderAbstractViewport, ScrollDirection;
 import 'package:flutter/scheduler.dart' show Ticker;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:m3e_core/m3e_core.dart';
@@ -60,6 +63,50 @@ const Duration _entranceDuration = Duration(milliseconds: 340);
 /// running long rather than another voice singing.
 const int _maxVoices = 3;
 
+/// How far past an edge the list has to be scrolled before that edge is
+/// fully faded, and the width of the fade band itself.
+const double lyricsFadeDistance = 40.0;
+
+/// The most of a pane one fade band may take (half of it), so a very short
+/// pane still keeps an opaque middle.
+const double _maxEdgeBand = 0.5;
+
+/// The lyrics list's edge mask for a list of [height] at [offset] within
+/// [maxScrollExtent].
+///
+/// An edge only fades once there is something scrolled past it: at the start
+/// of a song the first line sits at the top with nothing above it, and
+/// dimming it read as a rendering bug. Same at the end of the list.
+///
+/// The band is a fixed [lyricsFadeDistance] pixels rather than a share of
+/// the pane, so a short window and a tall one soften their edges by the
+/// same amount.
+LinearGradient lyricsEdgeMask({
+  required double offset,
+  required double maxScrollExtent,
+  required double height,
+}) {
+  double progress(double moved) => (moved / lyricsFadeDistance).clamp(0.0, 1.0);
+  final top = progress(offset);
+  final bottom = progress(maxScrollExtent - offset);
+  final gone = Colors.black.withValues(alpha: 0);
+  final band = height <= 0
+      ? 0.0
+      : (lyricsFadeDistance / height).clamp(0.0, _maxEdgeBand);
+
+  return LinearGradient(
+    begin: Alignment.topCenter,
+    end: Alignment.bottomCenter,
+    colors: [
+      Color.lerp(Colors.black, gone, top) ?? Colors.black,
+      Colors.black,
+      Colors.black,
+      Color.lerp(Colors.black, gone, bottom) ?? Colors.black,
+    ],
+    stops: [0, band, 1 - band, 1],
+  );
+}
+
 /// The synced lines of the playing track, one row each, with the line being
 /// sung swelling and scrolling itself into view.
 class LyricsList extends ConsumerStatefulWidget {
@@ -77,6 +124,7 @@ class LyricsList extends ConsumerStatefulWidget {
     this.visibleTabIndex,
     this.tabController,
     this.animateInitialArrival = true,
+    this.fadeEdges = false,
   });
 
   /// Drives the scroll position, so opening the list can put it back at the
@@ -103,9 +151,8 @@ class LyricsList extends ConsumerStatefulWidget {
   final TextAlign textAlign;
 
   /// Tab index this list lives on, when inside a tab strip. The
-  /// auto-scroll only runs while that tab is selected: scrolling an
-  /// offstage list would page the TabBarView back to it. Null (the
-  /// fullscreen view) always follows.
+  /// auto-scroll only runs while that tab is visible: off-tab updates
+  /// never move the strip. Null (the fullscreen view) always follows.
   final int? visibleTabIndex;
 
   /// The tab strip's controller, when this list lives inside the tab
@@ -118,6 +165,11 @@ class LyricsList extends ConsumerStatefulWidget {
   /// tabs never replays a bottom fade-in; a lyrics load or song swap still
   /// animates in `didUpdateWidget`.
   final bool animateInitialArrival;
+
+  /// Whether the top and bottom edges of the scrolling list soften under a
+  /// vertical gradient mask (desktop pane). Applied to the list alone so the
+  /// floating "Follow" button above it stays crisp.
+  final bool fadeEdges;
 
   @override
   ConsumerState<LyricsList> createState() => _LyricsListState();
@@ -169,6 +221,31 @@ class _LyricsListState extends ConsumerState<LyricsList>
   /// still fits at peak scale.
   static const _compactSwellScale = 0.1;
   static const _swellScale = 0.2;
+
+  /// Distance in tab units below which a tab in a `TabBarView` has entered
+  /// the viewport (including mid-swipe), so lyrics snap to the active line
+  /// as soon as they start sliding into view.
+  static const _tabOffscreenThreshold = 0.99;
+
+  /// Maximum post-frame refinement passes after jumping to an off-screen row
+  /// estimate so the final position lands cleanly on the row's real box.
+  static const _maxFollowRefinements = 2;
+
+  /// Pixel slack within which the list is already considered centred on the
+  /// active row, avoiding redundant follow jumps.
+  static const _followSettleSlack = 0.5;
+
+  /// Styling constants for the floating "Follow" pill shown while detached.
+  static const _followButtonBottomInset = 16.0;
+  static const _followButtonIconSize = 18.0;
+  static const _followButtonHorizontalPadding = 16.0;
+  static const _followButtonVerticalPadding = 10.0;
+  static const _followButtonElevation = 4.0;
+  static const _followButtonShadowAlpha = 0.45;
+  static const _followButtonBorderAlpha = 0.35;
+  static const _followButtonHiddenScale = 0.92;
+  static const _followButtonTransition = Duration(milliseconds: 200);
+  static const _followScrollDuration = Duration(milliseconds: 300);
 
   /// A hue per voice, the voice that sings the most lines taking the lead
   /// accent, or empty when there is only one to colour. The scheme's three
@@ -286,6 +363,10 @@ class _LyricsListState extends ConsumerState<LyricsList>
   final Map<int, double> _estimatedRowHeights = {};
   double _estimatedMeasure = -1;
 
+  /// Actual viewport width of the lyrics list, used to estimate wrapped line
+  /// heights when jumping to an off-screen active row.
+  double _viewportWidth = 0;
+
   @override
   void initState() {
     super.initState();
@@ -328,6 +409,23 @@ class _LyricsListState extends ConsumerState<LyricsList>
   /// the list did the last time it was on screen.
   bool _centred = false;
 
+  /// Whether auto-scroll is currently locked to the active line. Manual user
+  /// scrolling clears this so the reader can browse freely without being
+  /// yanked back; tapping "Follow", tapping a lyric line, changing songs, or
+  /// returning to the tab sets it back to true.
+  bool _following = true;
+
+  /// Generation counter for scheduled follow-scroll callbacks so any
+  /// in-flight estimate refinement stops immediately if the user scrolls
+  /// away, switches tabs, or changes tracks.
+  int _followGen = 0;
+
+  /// Whether the lyrics tab was last seen on screen (even partially during a
+  /// swipe) and the last selected tab index, used to reset [_following] and
+  /// [_centred] only when the user actually leaves or enters the tab.
+  bool _wasPeeking = false;
+  int? _lastTabIndex;
+
   /// The lyrics [_rows] was laid out from, so the layout follows a swap
   /// without being rebuilt on every tick.
   List<LyricLine>? _rowsOf;
@@ -335,6 +433,7 @@ class _LyricsListState extends ConsumerState<LyricsList>
   /// The strip this list lives on, watched so a return to the tab is noticed
   /// even when nothing else rebuilds the list while it is off screen.
   TabController? _tabs;
+  Animation<double>? _tabAnimation;
 
   /// One stable key per row. Rows keep their Element (and their
   /// AnimatedDefaultTextStyle state) as the active line moves, so the
@@ -425,67 +524,232 @@ class _LyricsListState extends ConsumerState<LyricsList>
     _rows = rows;
   }
 
-  /// A tab switch is a chance to put the line being sung back on screen.
-  void _onTabChanged() {
-    if (!mounted) return;
-    // Either the tab is being shown (centre on the spot) or it is going
-    // away (the next visit centres again). Do not replay the fade-in arrival:
-    // the tab transition itself already brings the pane into view.
-    setState(() => _centred = false);
-  }
-
-  /// True while this list is the tab on screen (the fullscreen view has no
-  /// tab strip and always counts as visible).
+  /// Whether the lyrics tab has entered the viewport (either selected or
+  /// sliding into view during a swipe).
   bool _isVisible() {
     final tabIndex = widget.visibleTabIndex;
     if (tabIndex == null) return true;
     final tabs = _tabs;
     if (tabs == null) return true;
+    final anim = _tabAnimation;
+    if (anim != null) {
+      return (anim.value - tabIndex).abs() < _tabOffscreenThreshold;
+    }
 
     return tabs.index == tabIndex && !tabs.indexIsChanging;
   }
 
-  /// Puts line [index] on screen — centred at once when [jump], easing there
-  /// when the song simply moved on to it.
-  void _followLine(int index, {required bool jump}) {
+  /// Reacts to explicit tab index switches (taps / programmatic jumps):
+  /// leaving or re-entering the lyrics tab resets free-scroll so the user
+  /// always lands on the active line.
+  void _onTabChanged() {
+    if (!mounted) return;
+    final tabIndex = widget.visibleTabIndex;
+    final tabs = _tabs;
+    if (tabIndex == null || tabs == null) return;
+    final current = tabs.index;
+    final prev = _lastTabIndex;
+    _lastTabIndex = current;
+    if (current == prev) return;
+    _followGen++;
+    if (current == tabIndex) {
+      setState(() {
+        _centred = false;
+        _following = true;
+      });
+    } else {
+      _centred = false;
+      if (!_following) {
+        setState(() => _following = true);
+      }
+    }
+  }
+
+  /// Reacts to continuous `TabBarView` swipes so the lyrics snap to the
+  /// active line the instant the pane starts sliding into view, without
+  /// resetting if the user merely nudges the page slightly while reading.
+  void _onTabAnimationTick() {
+    if (!mounted) return;
+    final peeking = _isVisible();
+    if (peeking == _wasPeeking) return;
+    _wasPeeking = peeking;
+    _followGen++;
+    if (peeking) {
+      setState(() {
+        _centred = false;
+        _following = true;
+      });
+    } else {
+      _centred = false;
+      if (!_following) {
+        setState(() => _following = true);
+      }
+    }
+  }
+
+  /// Detaches auto-follow when the user scrolls the list manually (touch
+  /// drag, mouse wheel, or trackpad) so they can browse freely without being
+  /// pulled back to the active line.
+  bool _onScrollNotification(ScrollNotification notification) {
+    if (notification.depth != 0) return false;
+    if (notification.metrics.axis != Axis.vertical) return false;
+    if (notification.metrics.maxScrollExtent <= 0) return false;
+    if (!lyricsCarryTiming(widget.lyrics)) return false;
+
+    final userInitiated =
+        (notification is UserScrollNotification &&
+            notification.direction != ScrollDirection.idle) ||
+        (notification is ScrollUpdateNotification &&
+            notification.dragDetails != null);
+    if (!userInitiated) return false;
+
+    _followGen++;
+    if (_following) {
+      setState(() => _following = false);
+    }
+
+    return false;
+  }
+
+  /// Re-attaches auto-follow and smoothly returns to the active line (or the
+  /// top of the lyrics if playback is still before the first timestamp).
+  void _resumeFollowing() {
+    if (!mounted) return;
+    setState(() {
+      _following = true;
+      _centred = true;
+      _autoIndex = _index;
+    });
+    if (_index >= 0) {
+      _followLine(_index, jump: false);
+    } else {
+      _followTop(jump: false);
+    }
+  }
+
+  /// Scrolls back to the start of the list (used when a new track starts
+  /// before its first timestamp, or when resuming follow during an intro).
+  void _followTop({required bool jump}) {
+    final gen = ++_followGen;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
+      if (!mounted || gen != _followGen || !_following) return;
+      final ctrl = widget.ctrl;
+      if (!ctrl.hasClients) return;
+      if (ctrl.offset <= _followSettleSlack) return;
+      if (jump) {
+        ctrl.jumpTo(0);
+      } else {
+        scrollToOffset(context, ctrl, 0);
+      }
+    });
+  }
+
+  /// Exact scroll offset that puts row [index] at [_followAlignment] inside
+  /// this list's own viewport, or null if the row is not currently mounted.
+  ///
+  /// Uses [RenderAbstractViewport.getOffsetToReveal] directly on the vertical
+  /// [ScrollController] instead of [Scrollable.ensureVisible] so scrolling
+  /// never pulls an ancestor `TabBarView` / `PageView`.
+  double? _exactOffsetForRow(int index) {
+    if (index < 0 || index >= _rowKeys.length) return null;
+    final renderObject = _rowKeys[index].currentContext?.findRenderObject();
+    if (renderObject == null || !renderObject.attached) return null;
+    final viewport = RenderAbstractViewport.maybeOf(renderObject);
+    if (viewport == null) return null;
+    final position = widget.ctrl.position;
+    final revealed = viewport.getOffsetToReveal(renderObject, _followAlignment);
+    if (!revealed.offset.isFinite) return null;
+
+    return revealed.offset.clamp(
+      position.minScrollExtent,
+      position.maxScrollExtent,
+    );
+  }
+
+  /// Puts line [index] on screen — centred at once when [jump], easing there
+  /// when the song simply moved on to it or the user tapped "Follow".
+  void _followLine(int index, {required bool jump}) {
+    final gen = ++_followGen;
+    _scheduleFollow(
+      index,
+      jump: jump,
+      gen: gen,
+      remainingRefinements: _maxFollowRefinements,
+    );
+  }
+
+  void _scheduleFollow(
+    int index, {
+    required bool jump,
+    required int gen,
+    required int remainingRefinements,
+  }) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || gen != _followGen || !_following) return;
       final ctrl = widget.ctrl;
       if (!ctrl.hasClients) return;
       // The lyrics may have swapped since this frame was scheduled; the
       // fresh key list may no longer cover the stale index.
       if (index < 0 || index >= _rowKeys.length) return;
-      final rowContext = _rowKeys[index].currentContext;
-      if (rowContext != null) {
-        // A zero duration makes ensureVisible jump instead of animate, which
-        // is what both reduced motion and the first centring ask for.
-        Scrollable.ensureVisible(
-          rowContext,
-          alignment: _followAlignment,
-          duration: jump
-              ? Duration.zero
-              : readMotionDuration(context, const Duration(milliseconds: 300)),
-          curve: Curves.easeOut,
-        );
+      final exact = _exactOffsetForRow(index);
+      if (exact != null) {
+        if ((ctrl.offset - exact).abs() <= _followSettleSlack) return;
+        if (jump) {
+          ctrl.jumpTo(exact);
+        } else {
+          scrollToOffset(context, ctrl, exact);
+        }
 
         return;
       }
-      // The row is off-screen and not built yet: estimate its offset from
-      // each row above it, wrapped lines counted, then the next build has
-      // a real context to fine-tune against.
+      // The row is off-screen and not built yet: move to the estimated
+      // offset, then refine against the row's real render box once it mounts.
+      final position = ctrl.position;
       final target =
           (_estimatedOffsetTo(index) -
-                  ctrl.position.viewportDimension * _followAlignment)
-              .clamp(0.0, ctrl.position.maxScrollExtent);
+                  position.viewportDimension * _followAlignment)
+              .clamp(position.minScrollExtent, position.maxScrollExtent);
       if (jump) {
         ctrl.jumpTo(target);
+        if (remainingRefinements > 0) {
+          _scheduleFollow(
+            index,
+            jump: true,
+            gen: gen,
+            remainingRefinements: remainingRefinements - 1,
+          );
+        }
 
         return;
       }
-      scrollToOffset(
-        context,
-        ctrl,
-        target,
+      final duration = readMotionDuration(context, _followScrollDuration);
+      if (duration == Duration.zero) {
+        ctrl.jumpTo(target);
+        if (remainingRefinements > 0) {
+          _scheduleFollow(
+            index,
+            jump: true,
+            gen: gen,
+            remainingRefinements: remainingRefinements - 1,
+          );
+        }
+
+        return;
+      }
+      unawaited(
+        ctrl
+            .animateTo(target, duration: duration, curve: Curves.easeOut)
+            .whenComplete(() {
+              if (!mounted || gen != _followGen || !_following) return;
+              if (remainingRefinements > 0) {
+                _scheduleFollow(
+                  index,
+                  jump: false,
+                  gen: gen,
+                  remainingRefinements: remainingRefinements - 1,
+                );
+              }
+            }),
       );
     });
   }
@@ -519,13 +783,16 @@ class _LyricsListState extends ConsumerState<LyricsList>
         (layout.height ?? _fallbackLineHeight);
     final compact = isCompactLayout(context);
     final swellScale = compact ? _compactSwellScale : _swellScale;
-    // The column the rows are laid out in, from the viewport the list
-    // scrolls in: the list's own horizontal padding and the row's, then
-    // the same cap and swell divisor as the builder.
+    // The column the rows are laid out in, from the list's actual horizontal
+    // width: the list's own horizontal padding and the row's, then the same
+    // cap and swell divisor as the builder.
     final gutter = compact
         ? _rowCompactGutter
         : _listWideGutter + _rowWideGutter;
-    final available = widget.ctrl.position.viewportDimension - gutter;
+    final width = _viewportWidth > 0
+        ? _viewportWidth
+        : MediaQuery.sizeOf(context).width;
+    final available = max(0.0, width - gutter);
     final measure = min(
       widget.large ? _largeColumnMeasure : _columnMeasure,
       available / (1 + swellScale),
@@ -688,8 +955,13 @@ class _LyricsListState extends ConsumerState<LyricsList>
     final tabs = widget.tabController ?? DefaultTabController.maybeOf(context);
     if (tabs == _tabs) return;
     _tabs?.removeListener(_onTabChanged);
+    _tabAnimation?.removeListener(_onTabAnimationTick);
     _tabs = tabs;
+    _tabAnimation = tabs?.animation;
+    _lastTabIndex = tabs?.index;
+    _wasPeeking = _isVisible();
     _tabs?.addListener(_onTabChanged);
+    _tabAnimation?.addListener(_onTabAnimationTick);
   }
 
   @override
@@ -697,9 +969,15 @@ class _LyricsListState extends ConsumerState<LyricsList>
     super.didUpdateWidget(old);
     if (old.large != widget.large) _estimatedRowHeights.clear();
     if (!identical(old.lyrics, widget.lyrics)) {
+      _followGen++;
       _autoIndex = -1;
+      _centred = false;
+      _following = true;
       _layOutRows();
       _syncActive(_clock.value);
+      if (_index < 0 && _isVisible()) {
+        _followTop(jump: true);
+      }
       // The words that were loading have landed: they arrive, rather than
       // replacing the skeleton in one frame.
       _playEntrance();
@@ -722,12 +1000,15 @@ class _LyricsListState extends ConsumerState<LyricsList>
     // first timestamp nothing is sung yet, so this stays -1 and no line
     // highlights early.
     final currentIndex = _index;
-    // Off-tab lists highlight but never scroll: scrolling an ancestor
-    // PageView would page the TabBarView back here. The next time the tab is
-    // shown, the line being sung is centred again.
+    // Off-tab lists highlight but never scroll, and re-arm auto-follow so
+    // returning to the tab always lands on the line being sung.
     final visible = _isVisible();
-    if (!visible) _centred = false;
+    if (!visible) {
+      _centred = false;
+      _following = true;
+    }
     if (visible &&
+        _following &&
         currentIndex >= 0 &&
         (!_centred || currentIndex != _autoIndex)) {
       final jump = !_centred;
@@ -778,271 +1059,389 @@ class _LyricsListState extends ConsumerState<LyricsList>
 
     // No scrollbar: the list follows playback on its own and a thumb
     // flashing twice a second is visual noise.
-    return ScrollConfiguration(
-      behavior: const ScrollBehavior().copyWith(scrollbars: false),
-      child: _arrival(
-        ListView.builder(
-          controller: ctrl,
-          padding: EdgeInsets.symmetric(
-            vertical: widget.large ? 32 : 24,
-            horizontal: compact ? 0 : 4,
-          ),
-          itemCount: rows.length,
-          itemBuilder: (context, i) {
-            final row = rows[i];
-            if (row is _InterludeRow) {
-              return Padding(
-                // Keyed like a lyric row, and for the same reason: the follow
-                // puts the active row's own box at the same place on screen.
-                // Without the key the passage had no context to scroll to, so
-                // the list fell back to an estimated offset and parked the
-                // squiggle at the top of the viewport.
-                key: _rowKeys[i],
+    final listView = LayoutBuilder(
+      builder: (context, constraints) {
+        _viewportWidth = constraints.maxWidth;
+
+        return NotificationListener<ScrollNotification>(
+          onNotification: _onScrollNotification,
+          child: ScrollConfiguration(
+            behavior: const ScrollBehavior().copyWith(scrollbars: false),
+            child: _arrival(
+              ListView.builder(
+                controller: ctrl,
                 padding: EdgeInsets.symmetric(
-                  vertical: widget.large ? 12 : 8,
-                  horizontal: compact ? 8 : 12,
+                  vertical: widget.large ? 32 : 24,
+                  horizontal: compact ? 0 : 4,
                 ),
-                child: Center(
-                  child: _InterludeLine(
-                    startMs: row.startMs,
-                    endMs: row.endMs,
-                    clock: _clock,
-                    // Only the rows being sung follow the clock; the ones
-                    // below draw an empty track and keep no ticker busy.
-                    active: _active.contains(i),
-                    large: widget.large,
-                    reducedMotion: reducedMotion,
-                    accent: scheme.primary,
-                    track: scheme.onSurfaceVariant,
-                  ),
-                ),
-              );
-            }
-            final lineRow = row as _LineRow;
-            final line = lyrics[lineRow.lineIndex];
-            final active = _active.contains(i);
-            final voiceKey = _voiceKey(line);
-            final voice = voiceColors[voiceKey];
-            // In a duet each voice keeps its side (see [voiceAlignment]);
-            // everything else follows the list's own alignment, active or
-            // not, so a line never jumps sideways when it starts being sung.
-            final lineAlign =
-                voiceAlignment[voiceKey] ??
-                (multiVoice ? TextAlign.start : widget.textAlign);
-            final singerLabel = _singerLabelAt(
-              lyrics,
-              lineRow.lineIndex,
-              voiceColors,
-            );
-            // One set of metrics for the whole list, taken from the sung
-            // style. The line is laid out in it whether it is sung or not,
-            // so its words break in one place and never move: the idle
-            // line is that same layout drawn smaller, and a transform is
-            // the one kind of emphasis that cannot re-wrap anything. The
-            // weight is fixed for the same reason — wght changes glyph
-            // advances, so a lighter idle weight would re-break its words
-            // the moment they were sung.
-            final type = Theme.of(context).textTheme;
-            final idleSize =
-                (widget.large ? type.titleLarge : type.bodyLarge)?.fontSize;
-            final sung =
-                (widget.large ? type.headlineMedium : type.titleLarge) ??
-                DefaultTextStyle.of(context).style;
-            final layout = sung.copyWith(
-              fontWeight: FontWeight.w400,
-              // Rebuild the axis list rather than replacing it: the other
-              // axes (optical size, roundness) are the font's look, and
-              // only the weight is pinned, so that every row shares one
-              // set of advances.
-              fontVariations: [
-                for (final axis
-                    in sung.fontVariations ?? const <FontVariation>[])
-                  if (axis.axis != 'wght') axis,
-                const FontVariation('wght', 400),
-              ],
-            );
-            // How much smaller the idle line is drawn: bodyLarge next to
-            // titleLarge on a phone, titleLarge next to headlineMedium in
-            // the full-screen view.
-            final idleScale = ((idleSize ?? 16) / (layout.fontSize ?? 22))
-                .clamp(0.5, 1.0);
-            // The voice's hue stands in for the accent on this line: full
-            // strength while it is being sung, dimmed while it waits.
-            final sungColor = readableAccent(
-              voice ?? scheme.primary,
-              scheme.surface,
-              scheme,
-            );
-            final waitingColor = (voice ?? mutedText).withValues(alpha: 0.55);
-            final color = active
-                ? sungColor
-                : (timed ? waitingColor : scheme.onSurface);
-
-            return InkWell(
-              key: _rowKeys[i],
-              onTap: line.timeMs >= 0
-                  ? Haptics.tapThen(
-                      () => widget.state.player.seekTo(line.timeMs),
-                    )
-                  : null,
-              child: Padding(
-                padding: EdgeInsets.symmetric(
-                  vertical: widget.large ? 12 : 8,
-                  // Narrow gutters: the capped measure below already keeps
-                  // a wide window readable, and on a phone every dp of
-                  // margin is a dp of lyric.
-                  horizontal: compact ? 8 : 12,
-                ),
-                // Lines are measured against the width they have, not the
-                // window: a lyrics column that runs edge to edge is hard to
-                // read on a phone and unreadable on a wide monitor, so the
-                // text takes a capped measure and the swell is absorbed by
-                // that cap instead of pushing the line off screen.
-                //
-                // One column, centred in the pane, is the whole list's
-                // stage: left lines sit on its left edge, right lines on
-                // its right, centred lines in its middle. The column itself
-                // never moves — only the side a line anchors to does, which
-                // is what keeps a duet's voices reading as two sides of one
-                // block rather than lines thrown to the pane's edges.
-                child: LayoutBuilder(
-                  builder: (context, constraints) {
-                    final measure = min(
-                      widget.large ? _largeColumnMeasure : _columnMeasure,
-                      constraints.maxWidth / (1 + swellScale),
-                    );
-
-                    // The line has one layout for its whole life: being
-                    // sung changes the colour and the scale, never the
-                    // metrics. The row is therefore already the height it
-                    // will be when active, and no line below it moves when
-                    // the highlight arrives.
-                    //
-                    // The column is placed by where the line grows to, not
-                    // where it lays out: [measure] is already divided by
-                    // the swell, so centring the layout box would spill
-                    // the growth past the pane's far edge by half the
-                    // slack. Shifting the layout column toward the line's
-                    // side by that slack centres the painted column
-                    // instead, and the last word is never clipped.
-                    final paintedMeasure = measure * (1 + swellScale);
-                    final slack = (constraints.maxWidth - paintedMeasure) / 2;
-                    final span = constraints.maxWidth - measure;
-                    final sideShift = span > 0 ? (2 * slack) / span - 1 : 0.0;
-
-                    return Align(
-                      // The one column every line shares, centred in the pane
-                      // once grown.
-                      alignment: Alignment(
-                        switch (lineAlign) {
-                          TextAlign.end => -sideShift,
-                          TextAlign.center => 0,
-                          _ => sideShift,
-                        },
-                        0,
+                itemCount: rows.length,
+                itemBuilder: (context, i) {
+                  final row = rows[i];
+                  if (row is _InterludeRow) {
+                    return Padding(
+                      // Keyed like a lyric row, and for the same reason: the follow
+                      // puts the active row's own box at the same place on screen.
+                      // Without the key the passage had no context to scroll to, so
+                      // the list fell back to an estimated offset and parked the
+                      // squiggle at the top of the viewport.
+                      key: _rowKeys[i],
+                      padding: EdgeInsets.symmetric(
+                        vertical: widget.large ? 12 : 8,
+                        horizontal: compact ? 8 : 12,
                       ),
-                      child: SizedBox(
-                        width: measure,
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          // Cross-axis follows the line's side: start for a
-                          // left line so the karaoke Stack's children sit on
-                          // the left, end for a right one. A stretching row
-                          // would hand the Stack the full measure and hang
-                          // the line on the left either way.
-                          crossAxisAlignment: switch (lineAlign) {
-                            TextAlign.end => CrossAxisAlignment.end,
-                            TextAlign.center => CrossAxisAlignment.center,
-                            _ => CrossAxisAlignment.start,
-                          },
-                          children: [
-                            // Whoever starts singing here, named once above
-                            // their first line. Part of the row for good, so
-                            // the line's height never changes while it is
-                            // sung.
-                            if (singerLabel != null)
-                              _SingerLabel(
-                                singerLabel,
-                                color: voiceColors[singerLabel] ?? sungColor,
-                                textAlign: lineAlign,
-                              ),
-                            // A 0.5 damping ratio overshoots by ~16% at the
-                            // first peak and then rings back twice: pop in,
-                            // spring back, spring forward, slight spring
-                            // back. 0.75 cuts the ring to ~3%, which lands
-                            // as a single small overshoot: the swell settles
-                            // instead of rocking.
-                            // Every active line in [_active] gets the swell so
-                            // overlapping lines can grow together.
-                            SingleMotionBuilder(
-                              motion: const M3EMotion.custom(
-                                stiffness: 300,
-                                damping: 0.75,
-                              ).toMotion(),
-                              value: active ? 1.0 : 0.0,
-                              active: !reducedMotion,
-                              builder: (context, scale, _) {
-                                // Idle size → sung size, with the spring's
-                                // overshoot on top so the line swells past its
-                                // resting size and settles back. Both ends are
-                                // the sizes the type scale asks for; only the
-                                // transform moves.
-                                final grow =
-                                    idleScale + (1 - idleScale) * scale;
-
-                                return Transform.scale(
-                                  // Growing from the line's own side, not its
-                                  // centre: a right-side line swells inward
-                                  // from the column's right edge instead of
-                                  // drifting toward the middle as it sings.
-                                  alignment: switch (lineAlign) {
-                                    TextAlign.end => Alignment.centerRight,
-                                    TextAlign.center => Alignment.center,
-                                    _ => Alignment.centerLeft,
-                                  },
-                                  scale: grow * (1 + scale * swellScale),
-                                  child: AnimatedDefaultTextStyle(
-                                    duration: swell,
-                                    curve: Curves.easeOut,
-                                    textAlign: lineAlign,
-                                    // Colour is the only thing that animates:
-                                    // every metric is the same in both states,
-                                    // so the paragraph is laid out once and
-                                    // its words stay where they are.
-                                    style: layout.copyWith(color: color),
-                                    // Only the line being sung needs its words:
-                                    // the rest stay one plain run, which is cheap
-                                    // and measures exactly like the karaoke row.
-                                    child: active && line.wordTimed
-                                        ? _KaraokeText(
-                                            line: line,
-                                            clock: _clock,
-                                            sung: sungColor,
-                                            idle: waitingColor,
-                                            textAlign: lineAlign,
-                                          )
-                                        : Text(line.text),
-                                  ),
-                                );
-                              },
-                            ),
-                          ],
+                      child: Center(
+                        child: _InterludeLine(
+                          startMs: row.startMs,
+                          endMs: row.endMs,
+                          clock: _clock,
+                          // Only the rows being sung follow the clock; the ones
+                          // below draw an empty track and keep no ticker busy.
+                          active: _active.contains(i),
+                          large: widget.large,
+                          reducedMotion: reducedMotion,
+                          accent: scheme.primary,
+                          track: scheme.onSurfaceVariant,
                         ),
                       ),
                     );
-                  },
+                  }
+                  final lineRow = row as _LineRow;
+                  final line = lyrics[lineRow.lineIndex];
+                  final active = _active.contains(i);
+                  final voiceKey = _voiceKey(line);
+                  final voice = voiceColors[voiceKey];
+                  // In a duet each voice keeps its side (see [voiceAlignment]);
+                  // everything else follows the list's own alignment, active or
+                  // not, so a line never jumps sideways when it starts being sung.
+                  final lineAlign =
+                      voiceAlignment[voiceKey] ??
+                      (multiVoice ? TextAlign.start : widget.textAlign);
+                  final singerLabel = _singerLabelAt(
+                    lyrics,
+                    lineRow.lineIndex,
+                    voiceColors,
+                  );
+                  // One set of metrics for the whole list, taken from the sung
+                  // style. The line is laid out in it whether it is sung or not,
+                  // so its words break in one place and never move: the idle
+                  // line is that same layout drawn smaller, and a transform is
+                  // the one kind of emphasis that cannot re-wrap anything. The
+                  // weight is fixed for the same reason — wght changes glyph
+                  // advances, so a lighter idle weight would re-break its words
+                  // the moment they were sung.
+                  final type = Theme.of(context).textTheme;
+                  final idleSize =
+                      (widget.large ? type.titleLarge : type.bodyLarge)
+                          ?.fontSize;
+                  final sung =
+                      (widget.large ? type.headlineMedium : type.titleLarge) ??
+                      DefaultTextStyle.of(context).style;
+                  final layout = sung.copyWith(
+                    fontWeight: FontWeight.w400,
+                    // Rebuild the axis list rather than replacing it: the other
+                    // axes (optical size, roundness) are the font's look, and
+                    // only the weight is pinned, so that every row shares one
+                    // set of advances.
+                    fontVariations: [
+                      for (final axis
+                          in sung.fontVariations ?? const <FontVariation>[])
+                        if (axis.axis != 'wght') axis,
+                      const FontVariation('wght', 400),
+                    ],
+                  );
+                  // How much smaller the idle line is drawn: bodyLarge next to
+                  // titleLarge on a phone, titleLarge next to headlineMedium in
+                  // the full-screen view.
+                  final idleScale = ((idleSize ?? 16) / (layout.fontSize ?? 22))
+                      .clamp(0.5, 1.0);
+                  // The voice's hue stands in for the accent on this line: full
+                  // strength while it is being sung, dimmed while it waits.
+                  final sungColor = readableAccent(
+                    voice ?? scheme.primary,
+                    scheme.surface,
+                    scheme,
+                  );
+                  final waitingColor = (voice ?? mutedText).withValues(
+                    alpha: 0.55,
+                  );
+                  final color = active
+                      ? sungColor
+                      : (timed ? waitingColor : scheme.onSurface);
+
+                  return InkWell(
+                    key: _rowKeys[i],
+                    onTap: line.timeMs >= 0
+                        ? Haptics.tapThen(() {
+                            widget.state.player.seekTo(line.timeMs);
+                            if (!_following) {
+                              setState(() {
+                                _following = true;
+                                _centred = true;
+                                _autoIndex = i;
+                              });
+                            } else {
+                              _centred = true;
+                              _autoIndex = i;
+                            }
+                            _followLine(i, jump: false);
+                          })
+                        : null,
+                    child: Padding(
+                      padding: EdgeInsets.symmetric(
+                        vertical: widget.large ? 12 : 8,
+                        // Narrow gutters: the capped measure below already keeps
+                        // a wide window readable, and on a phone every dp of
+                        // margin is a dp of lyric.
+                        horizontal: compact ? 8 : 12,
+                      ),
+                      // Lines are measured against the width they have, not the
+                      // window: a lyrics column that runs edge to edge is hard to
+                      // read on a phone and unreadable on a wide monitor, so the
+                      // text takes a capped measure and the swell is absorbed by
+                      // that cap instead of pushing the line off screen.
+                      //
+                      // One column, centred in the pane, is the whole list's
+                      // stage: left lines sit on its left edge, right lines on
+                      // its right, centred lines in its middle. The column itself
+                      // never moves — only the side a line anchors to does, which
+                      // is what keeps a duet's voices reading as two sides of one
+                      // block rather than lines thrown to the pane's edges.
+                      child: LayoutBuilder(
+                        builder: (context, constraints) {
+                          final measure = min(
+                            widget.large ? _largeColumnMeasure : _columnMeasure,
+                            constraints.maxWidth / (1 + swellScale),
+                          );
+
+                          // The line has one layout for its whole life: being
+                          // sung changes the colour and the scale, never the
+                          // metrics. The row is therefore already the height it
+                          // will be when active, and no line below it moves when
+                          // the highlight arrives.
+                          //
+                          // The column is placed by where the line grows to, not
+                          // where it lays out: [measure] is already divided by
+                          // the swell, so centring the layout box would spill
+                          // the growth past the pane's far edge by half the
+                          // slack. Shifting the layout column toward the line's
+                          // side by that slack centres the painted column
+                          // instead, and the last word is never clipped.
+                          final paintedMeasure = measure * (1 + swellScale);
+                          final slack =
+                              (constraints.maxWidth - paintedMeasure) / 2;
+                          final span = constraints.maxWidth - measure;
+                          final sideShift = span > 0
+                              ? (2 * slack) / span - 1
+                              : 0.0;
+
+                          return Align(
+                            // The one column every line shares, centred in the pane
+                            // once grown.
+                            alignment: Alignment(
+                              switch (lineAlign) {
+                                TextAlign.end => -sideShift,
+                                TextAlign.center => 0,
+                                _ => sideShift,
+                              },
+                              0,
+                            ),
+                            child: SizedBox(
+                              width: measure,
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                // Cross-axis follows the line's side: start for a
+                                // left line so the karaoke Stack's children sit on
+                                // the left, end for a right one. A stretching row
+                                // would hand the Stack the full measure and hang
+                                // the line on the left either way.
+                                crossAxisAlignment: switch (lineAlign) {
+                                  TextAlign.end => CrossAxisAlignment.end,
+                                  TextAlign.center => CrossAxisAlignment.center,
+                                  _ => CrossAxisAlignment.start,
+                                },
+                                children: [
+                                  // Whoever starts singing here, named once above
+                                  // their first line. Part of the row for good, so
+                                  // the line's height never changes while it is
+                                  // sung.
+                                  if (singerLabel != null)
+                                    _SingerLabel(
+                                      singerLabel,
+                                      color:
+                                          voiceColors[singerLabel] ?? sungColor,
+                                      textAlign: lineAlign,
+                                    ),
+                                  // A 0.5 damping ratio overshoots by ~16% at the
+                                  // first peak and then rings back twice: pop in,
+                                  // spring back, spring forward, slight spring
+                                  // back. 0.75 cuts the ring to ~3%, which lands
+                                  // as a single small overshoot: the swell settles
+                                  // instead of rocking.
+                                  // Every active line in [_active] gets the swell so
+                                  // overlapping lines can grow together.
+                                  SingleMotionBuilder(
+                                    motion: const M3EMotion.custom(
+                                      stiffness: 300,
+                                      damping: 0.75,
+                                    ).toMotion(),
+                                    value: active ? 1.0 : 0.0,
+                                    active: !reducedMotion,
+                                    builder: (context, scale, _) {
+                                      // Idle size → sung size, with the spring's
+                                      // overshoot on top so the line swells past its
+                                      // resting size and settles back. Both ends are
+                                      // the sizes the type scale asks for; only the
+                                      // transform moves.
+                                      final grow =
+                                          idleScale + (1 - idleScale) * scale;
+
+                                      return Transform.scale(
+                                        // Growing from the line's own side, not its
+                                        // centre: a right-side line swells inward
+                                        // from the column's right edge instead of
+                                        // drifting toward the middle as it sings.
+                                        alignment: switch (lineAlign) {
+                                          TextAlign.end =>
+                                            Alignment.centerRight,
+                                          TextAlign.center => Alignment.center,
+                                          _ => Alignment.centerLeft,
+                                        },
+                                        scale: grow * (1 + scale * swellScale),
+                                        child: AnimatedDefaultTextStyle(
+                                          duration: swell,
+                                          curve: Curves.easeOut,
+                                          textAlign: lineAlign,
+                                          // Colour is the only thing that animates:
+                                          // every metric is the same in both states,
+                                          // so the paragraph is laid out once and
+                                          // its words stay where they are.
+                                          style: layout.copyWith(color: color),
+                                          // Only the line being sung needs its words:
+                                          // the rest stay one plain run, which is cheap
+                                          // and measures exactly like the karaoke row.
+                                          child: active && line.wordTimed
+                                              ? _KaraokeText(
+                                                  line: line,
+                                                  clock: _clock,
+                                                  sung: sungColor,
+                                                  idle: waitingColor,
+                                                  textAlign: lineAlign,
+                                                )
+                                              : Text(line.text),
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+        );
+      },
+    );
+
+    final Widget scrolled = widget.fadeEdges
+        ? ListenableBuilder(
+            listenable: ctrl,
+            builder: (context, child) {
+              final position = ctrl.hasClients ? ctrl.position : null;
+
+              return ShaderMask(
+                shaderCallback: (bounds) => lyricsEdgeMask(
+                  offset: position?.pixels ?? 0,
+                  maxScrollExtent: position?.maxScrollExtent ?? 0,
+                  height: bounds.height,
+                ).createShader(bounds),
+                blendMode: BlendMode.dstIn,
+                child: child,
+              );
+            },
+            child: listView,
+          )
+        : listView;
+
+    final showFollow = timed && !_following && rows.isNotEmpty;
+    final buttonDuration = motionDuration(ref, _followButtonTransition);
+
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        scrolled,
+        Positioned(
+          left: 0,
+          right: 0,
+          bottom: _followButtonBottomInset,
+          child: Center(
+            child: AnimatedSwitcher(
+              duration: buttonDuration,
+              switchInCurve: Curves.easeOutCubic,
+              switchOutCurve: Curves.easeInCubic,
+              transitionBuilder: (child, animation) => FadeTransition(
+                opacity: animation,
+                child: ScaleTransition(
+                  scale: Tween<double>(
+                    begin: _followButtonHiddenScale,
+                    end: 1.0,
+                  ).animate(animation),
+                  child: child,
                 ),
               ),
-            );
-          },
+              child: showFollow
+                  ? Tooltip(
+                      key: const ValueKey('lyrics-follow-tooltip'),
+                      message: 'Follow active line',
+                      child: FilledButton.icon(
+                        key: const ValueKey('lyrics-follow-button'),
+                        onPressed: Haptics.tapThen(_resumeFollowing),
+                        icon: const Icon(
+                          Icons.my_location_rounded,
+                          size: _followButtonIconSize,
+                        ),
+                        label: const Text('Follow'),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: scheme.primaryContainer,
+                          foregroundColor: scheme.onPrimaryContainer,
+                          elevation: _followButtonElevation,
+                          shadowColor: Colors.black.withValues(
+                            alpha: _followButtonShadowAlpha,
+                          ),
+                          side: BorderSide(
+                            color: scheme.primary.withValues(
+                              alpha: _followButtonBorderAlpha,
+                            ),
+                          ),
+                          shape: const StadiumBorder(),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: _followButtonHorizontalPadding,
+                            vertical: _followButtonVerticalPadding,
+                          ),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                      ),
+                    )
+                  : const SizedBox.shrink(
+                      key: ValueKey('lyrics-follow-hidden'),
+                    ),
+            ),
+          ),
         ),
-      ),
+      ],
     );
   }
 
   @override
   void dispose() {
+    _followGen++;
     _tabs?.removeListener(_onTabChanged);
+    _tabAnimation?.removeListener(_onTabAnimationTick);
     _ticker?.dispose();
     _entrance.dispose();
     _clock.dispose();

@@ -217,7 +217,11 @@ class LastFmService extends ScrobbleSession {
       }
       _config.lastfmSessionKey = sessionKey;
       _config.lastfmUsername = name;
+      final before = _status;
       refreshStatus();
+      // Even while scrobbling is toggled off (status stays "disabled"),
+      // account-card listeners need to know a session was stored.
+      if (!_disposed && _status == before) notifyListeners();
 
       return true;
     } on Object catch (e) {
@@ -231,7 +235,9 @@ class LastFmService extends ScrobbleSession {
   void logout() {
     _config.lastfmSessionKey = '';
     _config.lastfmUsername = '';
-    _setStatus('signed out');
+    final before = _status;
+    _setStatus(_config.lastfmEnabled ? 'signed out' : 'disabled');
+    if (!_disposed && _status == before) notifyListeners();
   }
 
   /// Refreshes [status] from the current credentials.

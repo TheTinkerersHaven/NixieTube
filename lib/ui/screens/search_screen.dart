@@ -51,7 +51,18 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     _focus.onKeyEvent = _onFieldKey;
   }
 
-  String _filter = 'All';
+  /// One filter chip: display label, section key in search results,
+  /// and optional InnerTube server-side filter token.
+  static const _filterChips =
+      <({String label, String? sectionKey, String? param})>[
+        (label: 'All', sectionKey: null, param: null),
+        (label: 'Songs', sectionKey: 'Songs', param: 'songs'),
+        (label: 'Albums', sectionKey: 'Albums/EP/Singles', param: 'albums'),
+        (label: 'Artists', sectionKey: 'Artists', param: 'artists'),
+      ];
+
+  /// Section key currently selected, or null for All.
+  String? _filterSection;
   String _lastQuery = '';
   Timer? _suggestTimer;
 
@@ -120,6 +131,16 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     _focus.unfocus();
     _setSuggestOpen(false);
     unawaited(state.searchFor(suggestion.trim()));
+  }
+
+  /// Inserts a suggestion into the search bar so the user can keep refining it.
+  void _fillSuggestion(AppState state, String suggestion) {
+    _controller.value = TextEditingValue(
+      text: suggestion,
+      selection: TextSelection.collapsed(offset: suggestion.length),
+    );
+    _focus.requestFocus();
+    _onQueryChanged(state, suggestion);
   }
 
   /// Clears the field and whatever the screen is showing.
@@ -198,18 +219,20 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
 
     return Material(
       key: const ValueKey('search-suggestions'),
-      elevation: 8,
+      elevation: 6,
       color: scheme.surfaceContainerHigh,
       clipBehavior: Clip.antiAlias,
       shape: RoundedRectangleBorder(
-        borderRadius: const BorderRadius.all(Radius.circular(12)),
-        side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.4)),
+        borderRadius: const BorderRadius.all(
+          Radius.circular(ExpressiveCorners.extraLarge),
+        ),
+        side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.35)),
       ),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxHeight: 320),
         child: ListView.builder(
           controller: _suggestionsScroll,
-          padding: const EdgeInsets.symmetric(vertical: 6),
+          padding: const EdgeInsets.symmetric(vertical: 8),
           itemExtent: _suggestionExtent,
           itemCount: suggestions.length,
           itemBuilder: (context, i) {
@@ -217,17 +240,31 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
 
             return ListTile(
               dense: true,
+              contentPadding: const EdgeInsets.only(left: 16, right: 8),
               selected: i == _highlight,
-              selectedTileColor: scheme.primary.withValues(alpha: 0.12),
+              selectedTileColor: scheme.primary.withValues(alpha: 0.14),
               leading: Icon(
                 Icons.search_rounded,
                 size: 20,
-                color: scheme.onSurfaceVariant,
+                color: i == _highlight
+                    ? scheme.primary
+                    : scheme.onSurfaceVariant,
               ),
               title: Text(
                 suggestion,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
+              ),
+              trailing: IconButton(
+                icon: Icon(
+                  Icons.north_west_rounded,
+                  size: 18,
+                  color: scheme.onSurfaceVariant,
+                ),
+                tooltip: 'Refine query',
+                onPressed: Haptics.tapThen(
+                  () => _fillSuggestion(state, suggestion),
+                ),
               ),
               onTap: Haptics.selectThen(
                 () => _applySuggestion(state, suggestion),
@@ -240,37 +277,30 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   }
 
   Widget _filters(BuildContext context, AppState state) {
-    // Server-side filter chips: tapping one re-runs the search with the
-    // `params` token YouTube Music's own chips send, so the category is
-    // ranked and complete server-side rather than carved out of the
-    // "All" response client-side.
-    const chips = <String, String?>{
-      'All': null,
-      'Songs': 'songs',
-      'Albums/EP/Singles': 'albums',
-      'Artists': 'artists',
-    };
+    final gutter = screenGutterOf(context);
 
     return SizedBox(
-      height: 48,
+      height: 44,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: screenPadding),
+        padding: EdgeInsets.symmetric(horizontal: gutter),
         separatorBuilder: (_, _) => const SizedBox(width: 8),
-        itemCount: chips.length,
+        itemCount: _filterChips.length,
         itemBuilder: (context, i) {
-          final key = chips.keys.elementAt(i);
+          final chip = _filterChips[i];
+          final selected = _filterSection == chip.sectionKey;
 
           return FilterChip(
-            label: Text(key),
-            selected: _filter == key,
+            label: Text(chip.label),
+            selected: selected,
+            shape: const StadiumBorder(),
             onSelected: (_) {
-              if (_filter == key) return;
+              if (selected) return;
               Haptics.select();
-              setState(() => _filter = key);
+              setState(() => _filterSection = chip.sectionKey);
               final q = state.search.query;
               if (q.isNotEmpty) {
-                unawaited(state.searchFor(q, filter: chips[key]));
+                unawaited(state.searchFor(q, filter: chip.param));
               }
             },
           );
@@ -289,9 +319,10 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     // by construction, so no later lookup has to re-prove it.
     final shown = [
       for (final MapEntry(:key, :value) in sections.entries)
-        if (_filter == 'All' || _filter == key) (key: key, items: value),
+        if (_filterSection == null || _filterSection == key)
+          (key: key, items: value),
     ];
-    if (_filter == 'All') {
+    if (_filterSection == null) {
       final q = search.query.toLowerCase();
       shown.sort((a, b) {
         bool exact(String k, List<ShelfItem> items) {
@@ -321,19 +352,22 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         return 0;
       });
     }
+    if (search.loading && shown.isEmpty) {
+      return const Center(child: M3ELoadingIndicator());
+    }
     if (shown.isEmpty && !search.loading) {
       return _noResults(context, state);
     }
     final playingId = state.playerState.current?.videoId;
     // The top-result card shelf is the best match: pin its entity as a
     // prominent card above every category on the unfiltered "All" tab.
-    final best = _filter == 'All' ? search.bestMatch : null;
+    final best = _filterSection == null ? search.bestMatch : null;
     // Flatten the sections into a lazy list so off-screen rows (and
     // their artwork decodes) are only built when scrolled into view.
     final rows = <Widget Function(BuildContext)>[
       if (best != null) ...[
         (context) => _bestMatchCard(context, state, best, playingId),
-        (context) => const SizedBox(height: 16),
+        (context) => const SizedBox(height: 20),
       ],
       for (final section in shown) ...[
         (context) => _sectionHeader(context, state, section.key, section.items),
@@ -486,9 +520,9 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           color: scheme.primaryContainer,
           shape: RoundedRectangleBorder(
             borderRadius: const BorderRadius.all(
-              Radius.circular(cardRadius),
+              Radius.circular(ExpressiveCorners.extraLarge),
             ),
-            side: BorderSide(color: scheme.primary.withValues(alpha: 0.4)),
+            side: BorderSide(color: scheme.primary.withValues(alpha: 0.35)),
           ),
           clipBehavior: Clip.antiAlias,
           child: InkWell(
@@ -500,7 +534,6 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                   ArtworkImage(
                     art,
                     size: 96,
-                    radius: rowArtRadius,
                     circular: browse?.browseId.startsWith('UC') ?? false,
                     iconSize: 40,
                     squareCoverKey: song?.videoId,
@@ -511,21 +544,34 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                       mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          'Best match',
-                          style: Theme.of(context).textTheme.labelMedium
-                              ?.copyWith(
-                                color: scheme.primary,
-                                fontWeight: FontWeight.w600,
-                              ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: scheme.primary.withValues(alpha: 0.16),
+                            borderRadius: const BorderRadius.all(
+                              Radius.circular(999),
+                            ),
+                          ),
+                          child: Text(
+                            'Best match',
+                            style: Theme.of(context).textTheme.labelSmall
+                                ?.copyWith(
+                                  color: scheme.primary,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                          ),
                         ),
-                        const SizedBox(height: 4),
+                        const SizedBox(height: 6),
                         Text(
                           title,
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                           style: Theme.of(context).textTheme.titleLarge
                               ?.copyWith(
+                                fontWeight: FontWeight.w600,
                                 color: playing
                                     ? scheme.primary
                                     : scheme.onPrimaryContainer,
@@ -551,11 +597,16 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                   const SizedBox(width: 8),
                   if (song != null)
                     IconButton(
-                      icon: const Icon(Icons.play_arrow_rounded),
+                      icon: Icon(
+                        playing
+                            ? Icons.graphic_eq_rounded
+                            : Icons.play_arrow_rounded,
+                      ),
                       tooltip: 'Play',
                       style: IconButton.styleFrom(
                         backgroundColor: scheme.primary,
                         foregroundColor: scheme.onPrimary,
+                        fixedSize: const Size.square(44),
                       ),
                       onPressed: Haptics.tapThen(onTap),
                     )
@@ -580,13 +631,19 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     List<ShelfItem> items,
   ) {
     final songs = items.whereType<SongItem>().map((e) => e.track).toList();
+    final label = key == 'Albums/EP/Singles' ? 'Albums & singles' : key;
 
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 4),
+      padding: const EdgeInsets.fromLTRB(4, 8, 4, 4),
       child: Row(
         children: [
           Expanded(
-            child: Text(key, style: Theme.of(context).textTheme.titleLarge),
+            child: Text(
+              label,
+              style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                fontWeight: FontWeight.w600,
+              ),
+            ),
           ),
           if (songs.isNotEmpty)
             M3ETextButton(
@@ -618,98 +675,190 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       );
     }
     final b = item as BrowseItem;
+    final isArtist = b.browseId.startsWith('UC');
 
-    return ListTile(
-      contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-      onTap: Haptics.tapThen(() {
-        if (b.isPlaylist) {
-          state.openPlaylistById(b.browseId, item: b);
-        } else {
-          state.go(Screen.detail, detail: b);
-        }
-      }),
-      leading: ArtworkImage(
-        b.thumbnails.isEmpty ? null : b.bestArtwork,
-        size: 48,
-        radius: rowArtRadius,
-        iconSize: 24,
+    return BrowseMenuTarget(
+      item: b,
+      child: ListTile(
+        contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.all(
+            Radius.circular(ExpressiveCorners.medium),
+          ),
+        ),
+        onTap: Haptics.tapThen(() {
+          if (b.isPlaylist) {
+            state.openPlaylistById(b.browseId, item: b);
+          } else {
+            state.go(Screen.detail, detail: b);
+          }
+        }),
+        leading: ArtworkImage(
+          b.thumbnails.isEmpty ? null : b.bestArtwork,
+          size: 48,
+          radius: rowArtRadius,
+          circular: isArtist,
+          iconSize: 24,
+        ),
+        title: Text(b.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+        subtitle: b.subtitle.isEmpty
+            ? null
+            : Text(b.subtitle, maxLines: 1, overflow: TextOverflow.ellipsis),
       ),
-      title: Text(b.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-      subtitle: Text(b.subtitle, maxLines: 1, overflow: TextOverflow.ellipsis),
+    );
+  }
+
+  Widget _emptyStatePrompt(
+    BuildContext context, {
+    required IconData icon,
+    required String title,
+    required String subtitle,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 32, horizontal: 16),
+      child: Column(
+        children: [
+          Container(
+            width: 56,
+            height: 56,
+            decoration: BoxDecoration(
+              color: scheme.secondaryContainer,
+              shape: BoxShape.circle,
+            ),
+            child: Icon(icon, size: 28, color: scheme.onSecondaryContainer),
+          ),
+          const SizedBox(height: 14),
+          Text(
+            title,
+            textAlign: TextAlign.center,
+            style: text.titleMedium?.copyWith(fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            subtitle,
+            textAlign: TextAlign.center,
+            style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+          ),
+        ],
+      ),
     );
   }
 
   Widget _noResults(BuildContext context, AppState state) {
     return screenList(
       children: [
-        const Text('No results found'),
-        const SizedBox(height: 16),
+        _emptyStatePrompt(
+          context,
+          icon: Icons.search_off_rounded,
+          title: 'No results for "${state.search.query}"',
+          subtitle: 'Try a different spelling or switch the filter above.',
+        ),
         _recentSearches(context, state),
       ],
     );
   }
 
-  /// Nothing searched yet: a hint above the recent queries. Live
-  /// suggestions live in the dropdown, not here.
+  /// Nothing searched yet: recent queries when available, or a clean prompt.
   Widget _emptyBody(BuildContext context, AppState state) {
     final typing = _controller.text.trim().isNotEmpty;
+    final hasHistory = state.searchHistory.isNotEmpty;
 
     return screenList(
       children: [
-        if (!typing) const Text('Try searching for songs, artists or albums.'),
-        const SizedBox(height: 16),
-        _recentSearches(context, state),
+        if (!typing && !hasHistory)
+          _emptyStatePrompt(
+            context,
+            icon: Icons.search_rounded,
+            title: 'Search YouTube Music',
+            subtitle: 'Find songs, artists, albums and playlists.',
+          ),
+        if (hasHistory) _recentSearches(context, state),
       ],
     );
   }
 
   Widget _recentSearches(BuildContext context, AppState state) {
-    if (state.searchHistory.isEmpty) {
+    final history = state.searchHistory;
+    if (history.isEmpty) {
       return const SizedBox.shrink();
     }
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
 
-    // History rows (not chips): clock icon reruns the query, the X
-    // drops just that entry.
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                'Recent searches',
-                style: Theme.of(context).textTheme.titleMedium,
+        Padding(
+          padding: const EdgeInsets.only(left: 12, right: 4, bottom: 8),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Recent searches',
+                  style: text.titleSmall?.copyWith(
+                    color: scheme.primary,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 0.2,
+                  ),
+                ),
               ),
-            ),
-            M3ETextButton(
-              onPressed: Haptics.tapThen(state.clearSearchHistory),
-              child: const Text('Clear'),
-            ),
-          ],
-        ),
-        for (final q in state.searchHistory)
-          ListTile(
-            contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-            leading: Icon(
-              Icons.history_rounded,
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
-            ),
-            title: Text(q, maxLines: 1, overflow: TextOverflow.ellipsis),
-            trailing: IconButton(
-              icon: const Icon(Icons.close_rounded),
-              tooltip: 'Remove',
-              onPressed: Haptics.tapThen(
-                () => state.removeSearchHistory(q),
+              M3ETextButton(
+                onPressed: Haptics.tapThen(state.clearSearchHistory),
+                child: const Text('Clear'),
               ),
-            ),
-            onTap: Haptics.tapThen(() {
-              _controller.text = q;
-              _suggestTimer?.cancel();
-              _focus.unfocus();
-              _setSuggestOpen(false);
-              unawaited(state.searchFor(q));
-            }),
+            ],
           ),
+        ),
+        M3ESegmentedList(
+          itemCount: history.length,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+          onTap: (i) {
+            final q = history[i];
+            Haptics.select();
+            _controller.text = q;
+            _suggestTimer?.cancel();
+            _focus.unfocus();
+            _setSuggestOpen(false);
+            unawaited(state.searchFor(q));
+          },
+          itemBuilder: (context, i) {
+            final q = history[i];
+
+            return Row(
+              children: [
+                Icon(
+                  Icons.history_rounded,
+                  size: 20,
+                  color: scheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Text(
+                    q,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: text.bodyLarge,
+                  ),
+                ),
+                IconButton(
+                  icon: Icon(
+                    Icons.close_rounded,
+                    size: 18,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                  tooltip: 'Remove',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: Haptics.tapThen(
+                    () => state.removeSearchHistory(q),
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
       ],
     );
   }
@@ -721,6 +870,8 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     final searchController = ref.watch(searchStateProvider);
     final search = searchController.search;
     final state = ref.read(appStateProvider.notifier);
+    final scheme = Theme.of(context).colorScheme;
+    final gutter = screenGutterOf(context);
     // The controller is local to this screen, but the query lives in
     // AppState: navigating away and back recreates the screen with an
     // empty controller while the results are still there. Keep them in
@@ -728,7 +879,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     // the field is never clobbered by a rebuild.
     if (search.query != _lastQuery) {
       _lastQuery = search.query;
-      _filter = 'All';
+      _filterSection = null;
       if (_controller.text != search.query) {
         _controller.value = TextEditingValue(
           text: search.query,
@@ -741,8 +892,17 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       controller: _controller,
       focusNode: _focus,
       decoration: InputDecoration(
-        labelText: 'Search songs, releases, artists',
-        prefixIcon: const Icon(Icons.search_rounded),
+        hintText: 'Search songs, artists, albums',
+        filled: true,
+        fillColor: scheme.surfaceContainerHigh,
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 16,
+          vertical: 14,
+        ),
+        prefixIcon: Padding(
+          padding: const EdgeInsets.only(left: 8),
+          child: Icon(Icons.search_rounded, color: scheme.onSurfaceVariant),
+        ),
         suffixIcon: ValueListenableBuilder<TextEditingValue>(
           valueListenable: _controller,
           builder: (context, value, _) {
@@ -754,24 +914,38 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
               return const SizedBox.shrink();
             }
 
-            return IconButton(
-              icon: const Icon(Icons.close_rounded),
-              tooltip: 'Clear search',
-              onPressed: Haptics.tapThen(() {
-                _clearAll(state);
-                // Desktop keeps the caret where it was. A phone must not
-                // ask for the focus back — the on-screen keyboard would
-                // rise over the results — whatever width it is laid out
-                // at, since a sideways phone takes the wide layout too.
-                final typedOnScreen = isMobilePlatform(currentPlatform());
-                if (!typedOnScreen && !isCompactLayout(context)) {
-                  _focus.requestFocus();
-                }
-              }),
+            return Padding(
+              padding: const EdgeInsets.only(right: 4),
+              child: IconButton(
+                icon: const Icon(Icons.close_rounded),
+                tooltip: 'Clear search',
+                onPressed: Haptics.tapThen(() {
+                  _clearAll(state);
+                  // Desktop keeps the caret where it was. A phone must not
+                  // ask for the focus back — the on-screen keyboard would
+                  // rise over the results — whatever width it is laid out
+                  // at, since a sideways phone takes the wide layout too.
+                  final typedOnScreen = isMobilePlatform(currentPlatform());
+                  if (!typedOnScreen && !isCompactLayout(context)) {
+                    _focus.requestFocus();
+                  }
+                }),
+              ),
             );
           },
         ),
-        border: const OutlineInputBorder(),
+        border: const OutlineInputBorder(
+          borderRadius: BorderRadius.all(Radius.circular(999)),
+          borderSide: BorderSide.none,
+        ),
+        enabledBorder: const OutlineInputBorder(
+          borderRadius: BorderRadius.all(Radius.circular(999)),
+          borderSide: BorderSide.none,
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: const BorderRadius.all(Radius.circular(999)),
+          borderSide: BorderSide(color: scheme.primary, width: 1.5),
+        ),
       ),
       textInputAction: TextInputAction.search,
       onChanged: (v) => _onQueryChanged(state, v),
@@ -782,7 +956,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final dropdownWidth = constraints.maxWidth - screenPadding * 2;
+        final dropdownWidth = constraints.maxWidth - gutter * 2;
 
         return TapRegion(
           // Tapping the results (or anywhere else) puts the dropdown away
@@ -797,23 +971,20 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                     // The top inset keeps the field below the transparent
                     // status bar; the scaffold colour fills the area behind.
                     padding: EdgeInsets.only(
-                      left: screenPadding,
-                      top:
-                          screenPadding + MediaQuery.viewPaddingOf(context).top,
-                      right: screenPadding,
-                      bottom: screenPadding,
+                      left: gutter,
+                      top: gutter + MediaQuery.viewPaddingOf(context).top,
+                      right: gutter,
+                      bottom: search.query.isNotEmpty ? 10 : 12,
                     ),
                     child: CompositedTransformTarget(
                       link: _fieldLink,
                       child: field,
                     ),
                   ),
-                  if (search.query.isNotEmpty) _filters(context, state),
-                  if (search.loading)
-                    const Padding(
-                      padding: EdgeInsets.all(screenPadding),
-                      child: M3ELoadingIndicator(),
-                    ),
+                  if (search.query.isNotEmpty) ...[
+                    _filters(context, state),
+                    const SizedBox(height: 4),
+                  ],
                   if (search.error case final error?)
                     ErrorBox(
                       message: error,

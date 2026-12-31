@@ -14,6 +14,7 @@ import 'package:nixietube/ui/a11y.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/state/app_state_provider.dart';
 import 'package:nixietube/ui/state/player_providers.dart';
+import 'package:nixietube/ui/state/service_providers.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/artwork_image.dart';
 import 'package:nixietube/ui/widgets/palette_backdrop.dart';
@@ -61,7 +62,11 @@ class PlayerBar extends ConsumerWidget {
     final lyricsFull = ref.watch(
       nowPlayingUiStateProvider.select((s) => s.lyricsFull),
     );
+    final canvasActive = ref.watch(desktopCanvasActiveProvider);
     final expanded = open && !alwaysCompact;
+    // When a desktop Canvas fills the left stage, move the track identity
+    // (cover + title + artists) down into the dock so the video stays clear.
+    final showIdentity = !expanded || canvasActive;
     final state = ref.read(appStateProvider.notifier);
     final scheme = Theme.of(context).colorScheme;
 
@@ -175,15 +180,8 @@ class PlayerBar extends ConsumerWidget {
                                             ],
                                           );
                                         },
-                                    child: expanded
-                                        ? _FullscreenCluster(
-                                            key: const ValueKey(
-                                              'dock-left-expanded',
-                                            ),
-                                            state: state,
-                                            track: track,
-                                          )
-                                        : _CompactIdentity(
+                                    child: showIdentity
+                                        ? _CompactIdentity(
                                             key: const ValueKey(
                                               'dock-left-compact',
                                             ),
@@ -194,6 +192,13 @@ class PlayerBar extends ConsumerWidget {
                                                 : Haptics.tapThen(
                                                     handleExpandOrCollapse,
                                                   ),
+                                          )
+                                        : _FullscreenCluster(
+                                            key: const ValueKey(
+                                              'dock-left-expanded',
+                                            ),
+                                            state: state,
+                                            track: track,
                                           ),
                                   ),
                                 ),
@@ -440,9 +445,11 @@ class _BarAccent extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final palette = ref.watch(
+    final coverPalette = ref.watch(
       nowPlayingUiStateProvider.select((s) => s.coverPalette),
     );
+    final canvasPalette = ref.watch(desktopCanvasPaletteProvider);
+    final palette = canvasPalette ?? coverPalette;
     final theme = Theme.of(context);
     final base = theme.colorScheme;
     final accent = active && !highContrastOf(ref) ? coverAccent(palette) : null;

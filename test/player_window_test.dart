@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:nixietube/core/innertube/stream_resolver.dart';
 import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/core/player/loudness.dart' show OutputGain;
 import 'package:nixietube/core/player/player_controller.dart';
 import 'package:nixietube/core/player/player_engine.dart';
 
@@ -94,7 +95,7 @@ class _Engine implements PlayerEngine {
   Future<void> seekTo(int ms) async {}
 
   @override
-  Future<void> setVolume(int volume) async {}
+  Future<void> setOutputGain(OutputGain gain) async {}
 
   @override
   int positionMs() => 0;

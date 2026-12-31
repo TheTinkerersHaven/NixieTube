@@ -9,38 +9,26 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show Directory, File;
 import 'dart:isolate';
-import 'dart:math' show Random, log, pow;
+import 'dart:math' show Random;
 
 import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/innertube/stream_resolver.dart';
 import 'package:nixietube/core/innertube/track_merge.dart';
 import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/core/models/stream_quality.dart';
+import 'package:nixietube/core/player/loudness.dart';
 import 'package:nixietube/core/player/player_engine.dart';
 import 'package:nixietube/core/player/player_state.dart';
 import 'package:nixietube/sys/atomic_io.dart';
 import 'package:nixietube/sys/paths.dart';
 
-/// Volume the player starts at, as a percentage of the maximum, when the
-/// saved record carries none.
+/// Volume the player starts at on hosts with an in-app slider, as a
+/// percentage of full scale, when the saved record carries none.
 const _defaultVolume = 80;
 
-/// The decibel scale's base and the divisor under it: an amplitude change of
-/// `db` is `10^(db/20)`.
-const _decibelBase = 10;
-const _decibelDivisor = 20;
-
-/// How far loudness normalisation may move a track, in dB, in either
-/// direction. Past this a cut would bury a very loud master, and a boost
-/// would drive a very quiet one into its own peaks — nothing in this stack
-/// limits those, so the correction stops here.
-const _maxNormalizationGainDb = 12.0;
-
-/// The furthest [PlayerController.engineVolume] can go: a full slider under
-/// the loudest correction the normaliser allows, `100 × 10^(12/20)` ≈ 398.
-/// The engine bounds it again to what the host's player takes
-/// (`engineVolumeCeiling`), so this is only the request's own ceiling.
-const _maxEngineVolume = 399;
+/// Full-scale software volume used on mobile hosts whose hardware volume
+/// keys own system loudness (no in-app slider).
+const _unityVolume = 100;
 
 /// Shift that puts the clamp ceiling out of reach: 2^62 ms is longer than
 /// any track, so only a real catalog duration can win the clamp.
@@ -309,7 +297,12 @@ class PlayerController implements PlayerEngineListener {
     int Function()? trackGapMs,
     double Function()? attenuationDb,
     bool Function()? normalizeLoudness,
+    NormalizationLevel Function()? normalizationLevel,
     int Function()? volumeCeilingPercent,
+    double Function()? maxBoostDb,
+    this.fixedUnityVolume = false,
+    double? Function(String videoId)? cachedLoudnessFor,
+    void Function(String videoId, double loudnessDb)? onLoudnessResolved,
     Random? random,
     String? configDirPath,
     this.playTimeout = playOpenTimeout,
@@ -328,7 +321,14 @@ class PlayerController implements PlayerEngineListener {
     _trackGapMs = trackGapMs;
     _attenuationDb = attenuationDb;
     _normalizeLoudness = normalizeLoudness;
+    _normalizationLevel = normalizationLevel;
     _volumeCeilingPercent = volumeCeilingPercent;
+    _maxBoostDb = maxBoostDb;
+    _cachedLoudnessFor = cachedLoudnessFor;
+    _onLoudnessResolved = onLoudnessResolved;
+    if (fixedUnityVolume) {
+      _state = _state.copyWith(volume: _unityVolume);
+    }
     if (resolveStream != null) {
       _resolveStream = resolveStream;
       _refreshStream = refreshStream;
@@ -411,17 +411,27 @@ class PlayerController implements PlayerEngineListener {
   bool Function()? _seamlessPlayback;
   int Function()? _trackGapMs;
 
-  /// Live reads of the output settings: a global trim in dB, and whether a
-  /// track's own loudness is corrected for. Both are applied to the engine
-  /// volume rather than to the state's volume, so the slider still shows
-  /// what the user set.
+  /// Live reads of the output settings: a global trim in dB, whether a
+  /// track's own loudness is corrected for, and the target loudness preset.
   double Function()? _attenuationDb;
   bool Function()? _normalizeLoudness;
+  NormalizationLevel Function()? _normalizationLevel;
 
-  /// The host player's own amplitude ceiling as a percentage (see
-  /// `engineVolumeCeiling`): 100 where the player stops at unity, more
-  /// where it amplifies. Null leaves the correction unbounded by reserve.
+  /// How far above unity this host can boost, either in dB ([_maxBoostDb]) or
+  /// as an amplitude percentage ([_volumeCeilingPercent]). When neither is
+  /// provided, defaults to [maxNormalizationBoostDb].
   int Function()? _volumeCeilingPercent;
+  double Function()? _maxBoostDb;
+
+  /// When true (mobile hosts with hardware volume buttons and no in-app
+  /// volume slider), the software fader stays fixed at 100 % so no headroom
+  /// is silently discarded before normalization runs.
+  final bool fixedUnityVolume;
+
+  /// Reads/stores `loudnessDb` beside cached/downloaded tracks so offline
+  /// playback normalizes cleanly alongside streamed playback.
+  double? Function(String videoId)? _cachedLoudnessFor;
+  void Function(String videoId, double loudnessDb)? _onLoudnessResolved;
 
   /// Most rows [_downloadAhead] may ask for, matching the Settings
   /// slider's top step.
@@ -591,72 +601,60 @@ class PlayerController implements PlayerEngineListener {
   /// Snapshot stream (mirrors the `state` StateFlow).
   Stream<PlayerState> get states => _states.stream;
 
-  /// The volume handed to the engine: the slider, [_attenuationDb] taken off,
-  /// and — when normalisation is on — the current track brought to
-  /// YouTube's reference level.
-  ///
-  /// The correction runs both ways: a quietly mastered track comes up as
-  /// well as a loud one going down, capped at [_maxNormalizationGainDb] in
-  /// either direction. A boost is limited by what the host's player can do
-  /// above unity (`engineVolumeCeiling`) and by the headroom the slider
-  /// leaves before that ceiling, so it never asks for more than the output
-  /// can take; a cut is not limited that way.
-  int get engineVolume {
-    var gain = _amplitudeForGain(-(_attenuationDb?.call() ?? 0));
-    final correction = normalizationGainDb;
-    if (correction != null) gain *= _amplitudeForGain(correction);
+  /// Effective host boost ceiling in decibels.
+  double get _resolvedHostMaxBoostDb {
+    final boost = _maxBoostDb?.call();
+    if (boost != null) return boost;
+    final ceiling = _volumeCeilingPercent?.call();
+    if (ceiling == null || ceiling <= 0) return maxNormalizationBoostDb;
 
-    return (_state.volume * gain).round().clamp(0, _maxEngineVolume);
+    return LoudnessNormalizer.dbForAmplitude(ceiling / _unityVolume);
   }
+
+  /// Active user software volume (always 100 on mobile hosts with no slider).
+  int get _effectiveUserVolume =>
+      fixedUnityVolume ? _unityVolume : _state.volume;
+
+  /// Exact two-stage gain handed to the engine: linear attenuation (`0..1`)
+  /// plus positive loudness boost in dB (`>= 0`).
+  OutputGain get outputGain => _outputGainFor(_state.quality?.loudnessDb);
+
+  OutputGain _outputGainFor(double? loudnessDb) {
+    final attenuation = _attenuationDb?.call() ?? 0.0;
+    final correction = _correctionDbFor(loudnessDb);
+
+    return LoudnessNormalizer.composeOutputGain(
+      userVolume: _effectiveUserVolume,
+      attenuationDb: attenuation,
+      correctionDb: correction,
+      hostMaxBoostDb: _resolvedHostMaxBoostDb,
+    );
+  }
+
+  double? _correctionDbFor(double? loudnessDb) {
+    return LoudnessNormalizer.correctionDb(
+      enabled: _normalizeLoudness?.call() ?? false,
+      loudnessDb: loudnessDb,
+      level: _normalizationLevel?.call() ?? NormalizationLevel.loud,
+      userVolume: _effectiveUserVolume,
+      attenuationDb: _attenuationDb?.call() ?? 0.0,
+      hostMaxBoostDb: _resolvedHostMaxBoostDb,
+    );
+  }
+
+  /// Combined amplitude handed to the engine as a percentage of full scale
+  /// (`100` = unity, `> 100` = boosted above unity).
+  int get engineVolume => LoudnessNormalizer.percentOf(outputGain);
 
   /// The correction loudness normalisation applies to the playing track, in
-  /// dB: negative for a master above YouTube's reference, positive for one
-  /// below it. Null when normalisation is off, or when the track's loudness
-  /// is unknown and there is nothing to correct by.
+  /// dB: negative for a master above the target LUFS, positive for one below
+  /// it. Null when normalisation is off, or when the track's loudness is
+  /// unknown.
   ///
-  /// This is what the UI reports, so the volume can show what is heard
-  /// rather than only the slider's own position.
-  ///
-  /// The correction is capped at [_maxNormalizationGainDb] in either
-  /// direction. A boost is also limited by the host's ceiling and by the
-  /// headroom the slider leaves before it: the engine hears the slider
-  /// times the correction, so a slider at 80 % has less room to lift a
-  /// quiet master than one at full scale. A cut is never limited by
-  /// headroom — turning a loud master down cannot clip — so only the
-  /// boost side gives up anything. A track whose loudness is unknown
-  /// (a downloaded file, an HLS recovery) gets no correction rather than
-  /// an assumed one: a guessed cut would make every such track quieter
-  /// than the user set.
-  double? get normalizationGainDb {
-    if (!(_normalizeLoudness?.call() ?? false)) return null;
-    final loudness = _state.quality?.loudnessDb;
-    if (loudness == null) return null;
-
-    // The response reports how far the master sits *above* the reference,
-    // so the correction that brings it back is the negation of that.
-    final wanted = (-loudness).clamp(
-      -_maxNormalizationGainDb,
-      _maxNormalizationGainDb,
-    );
-    if (_state.volume <= 0) return wanted;
-
-    final ceiling = _volumeCeilingPercent?.call();
-    final hostBoostDb = ceiling == null || ceiling <= 0
-        ? _maxNormalizationGainDb
-        : _dbOfAmplitude(ceiling / 100);
-    // The engine hears the slider times the gain, so the gain may not lift
-    // the signal past the host's ceiling. The slider's own attenuation is
-    // headroom too: at 80 % a quiet track can be lifted by about 1.9 dB
-    // more before the output reaches full scale, and by nothing at full
-    // scale on a unity player. A negative result means no boost fits.
-    final headroomDb = _dbOfAmplitude(_state.volume / 100);
-    final allowedBoost = (hostBoostDb - headroomDb).clamp(
-      0.0,
-      _maxNormalizationGainDb,
-    );
-
-    return wanted.clamp(-_maxNormalizationGainDb, allowedBoost);
-  }
+  /// Reported to the UI (desktop volume tooltip) so the listener can see the
+  /// exact active loudness trim or boost.
+  double? get normalizationGainDb =>
+      _correctionDbFor(_state.quality?.loudnessDb);
 
   /// Waits for pending session saves to land (e.g. before app exit).
   Future<void> flushSession() => _saveChain;
@@ -1806,11 +1804,10 @@ class PlayerController implements PlayerEngineListener {
   }
 
   /// What the resolver picked, as the state and the gain settings want it.
-  /// What the stream is, for the pill beside the transport controls. A
-  /// stream with no bitrate has nothing to say — a downloaded track plays
-  /// from the file, and the rendition it was fetched as is not its own.
+  /// Keeps a cached/downloaded stream's `loudnessDb` even when its `bitrate`
+  /// is 0 so offline tracks still normalize cleanly.
   static StreamQuality? _qualityOf(ResolvedStream? stream) =>
-      stream == null || stream.bitrate <= 0
+      stream == null || (stream.bitrate <= 0 && stream.loudnessDb == null)
       ? null
       : StreamQuality(
           bitrate: stream.bitrate,
@@ -1833,6 +1830,9 @@ class PlayerController implements PlayerEngineListener {
       stream = await _resolveStream(videoId);
     } on Object catch (_) {
       return null;
+    }
+    if (stream?.loudnessDb case final loudness? when !_disposed) {
+      _onLoudnessResolved?.call(videoId, loudness);
     }
     if (updateDuration &&
         !_disposed &&
@@ -2046,7 +2046,9 @@ class PlayerController implements PlayerEngineListener {
       0,
       catalogMs > 0 ? catalogMs : (1 << _unboundedCeilingShift),
     );
-    final volume = cursor.volume.clamp(0, 100);
+    final volume = fixedUnityVolume
+        ? _unityVolume
+        : cursor.volume.clamp(0, 100);
     _playbackRequested = false;
     _resumeVideoId = pos > 0 ? track.videoId : null;
     _resumeAtMs = pos > 0 ? pos : 0;
@@ -2104,19 +2106,17 @@ class PlayerController implements PlayerEngineListener {
     return File('$dir/$name');
   }
 
-  /// The amplitude a signed gain in dB asks for. Negative dB attenuates.
-  static double _amplitudeForGain(double gainDb) =>
-      pow(_decibelBase, gainDb / _decibelDivisor).toDouble();
-
-  /// The gain in dB an amplitude ratio asks for: the inverse of
-  /// [_amplitudeForGain].
-  static double _dbOfAmplitude(double ratio) =>
-      _decibelDivisor * log(ratio) / log(_decibelBase);
-
-  /// Pushes [engineVolume] to the backend.
+  /// Pushes [outputGain] to the backend.
   void _applyGain() {
     if (_disposed) return;
-    unawaited(_engine.setVolume(engineVolume));
+    unawaited(_engine.setOutputGain(outputGain));
+  }
+
+  /// Pre-arms the engine with the incoming track's gain before audio starts
+  /// so the previous track's boost or cut never leaks across the boundary.
+  void _applyGainForLoudness(double? loudnessDb) {
+    if (_disposed) return;
+    unawaited(_engine.setOutputGain(_outputGainFor(loudnessDb)));
   }
 
   /// Applies [update] to the current track and every queue entry,
@@ -2153,7 +2153,12 @@ class PlayerController implements PlayerEngineListener {
       final url = await cachedUrlFor(videoId);
       if (url == null || url.isEmpty) return null;
 
-      return ResolvedStream(url: url, bitrate: 0, cacheable: false);
+      return ResolvedStream(
+        url: url,
+        bitrate: 0,
+        cacheable: false,
+        loudnessDb: _cachedLoudnessFor?.call(videoId),
+      );
     } on Object catch (_) {
       return null;
     }
@@ -2426,6 +2431,9 @@ class PlayerController implements PlayerEngineListener {
     var queuedIndex = _decidedNextIndex();
     var queuedId = _queueRowAt(queuedIndex)?.videoId;
     var queueNext = _nextWindowUrl(stream.url);
+    // Apply the incoming track's gain before audio starts so the previous
+    // track's boost never blasts the opening frames of a loud track.
+    _applyGainForLoudness(stream.loudnessDb);
     var failure = await _playUrl(stream.url, nextUrl: queueNext);
     // URLs can die server-side before expiry (edge 403 on fresh,
     // IP-correct URLs); retry once under a fresh visitor, whether the
@@ -2434,10 +2442,14 @@ class PlayerController implements PlayerEngineListener {
       final fresh = await _resolveFresh(track.videoId);
       if (token != _playToken) return;
       if (fresh != null) {
+        if (fresh.loudnessDb case final loudness?) {
+          _onLoudnessResolved?.call(track.videoId, loudness);
+        }
         stream = fresh;
         queuedIndex = _decidedNextIndex();
         queuedId = _queueRowAt(queuedIndex)?.videoId;
         queueNext = _nextWindowUrl(fresh.url);
+        _applyGainForLoudness(fresh.loudnessDb);
         failure = await _playUrl(fresh.url, nextUrl: queueNext);
       }
     }
@@ -2561,6 +2573,12 @@ class PlayerController implements PlayerEngineListener {
     // the timer is consumed after the adoption instead.
     final stopAfter = _sleepTimerDue();
     final stream = _prefetchedStreams.remove(track.videoId);
+    final adoptedQuality =
+        _qualityOf(stream) ??
+        switch (_cachedLoudnessFor?.call(track.videoId)) {
+          final loudness? => StreamQuality(bitrate: 0, loudnessDb: loudness),
+          null => null,
+        };
     _playbackRequested = true;
     _playToken++;
     _streamRetries = 0;
@@ -2580,7 +2598,7 @@ class PlayerController implements PlayerEngineListener {
         stopped: false,
         positionMs: 0,
         durationMs: track.durationSec * 1000,
-        quality: () => _qualityOf(stream),
+        quality: () => adoptedQuality,
         error: () => null,
       ),
     );

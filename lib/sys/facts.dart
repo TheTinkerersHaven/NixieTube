@@ -449,7 +449,8 @@ class FactsService {
       if (linked != null &&
           linked.extract.isNotEmpty &&
           !linked.isAboutATimeSpan &&
-          !linked.isAboutAName) {
+          !linked.isAboutAName &&
+          !linked.isAboutANonArtist) {
         return (
           text: linked.extract,
           url: linked.url,
@@ -457,22 +458,26 @@ class FactsService {
         );
       }
     }
-    // Nothing linked: a search by name, then the database.
-    final title = await _wikipedia.searchTitle(
+    // Nothing linked: walk every exact-title search hit until one actually
+    // describes a musician/act (skipping songs/albums/doctrines sharing the
+    // artist's name, e.g. Elton John's song "Original Sin"), then fall back
+    // to TheAudioDB.
+    final candidates = await _wikipedia.searchTitles(
       '$artist musician',
       mustMention: artist,
       exactTitle: true,
     );
-    final searched = title == null ? null : await _wikipedia.summary(title);
-    if (searched != null &&
-        searched.extract.isNotEmpty &&
-        !searched.isAboutATimeSpan &&
-        !searched.isAboutAName) {
-      return (
-        text: searched.extract,
-        url: searched.url,
-        source: FactsSource.wikipedia,
-      );
+    for (final title in candidates) {
+      final searched = await _wikipedia.summary(title);
+      if (searched != null &&
+          searched.extract.isNotEmpty &&
+          searched.isAboutAnArtist) {
+        return (
+          text: searched.extract,
+          url: searched.url,
+          source: FactsSource.wikipedia,
+        );
+      }
     }
     final biography = await _audioDb.lookupArtist(artist);
     if (biography != null && biography.biography.isNotEmpty) {

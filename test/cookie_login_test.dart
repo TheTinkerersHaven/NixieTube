@@ -82,7 +82,7 @@ Future<({AppState state, List<String> opened})> _pumpSettings(
     ),
   );
   await tester.pump();
-  await openSettingsCategory(tester, 'Account');
+  await openSettingsCategory(tester, 'Accounts');
 
   return (state: state, opened: opened);
 }

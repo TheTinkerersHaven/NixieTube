@@ -318,6 +318,10 @@ class AudioCache {
   /// keeps its words with no network.
   static const _lyricsSuffix = '.lyrics.json';
 
+  /// Suffix of the loudness measurement (`loudnessDb`) saved beside a cached
+  /// or downloaded audio file so offline playback normalizes cleanly.
+  static const _loudnessSuffix = '.loudness';
+
   /// Bytes per upstream request, in kibibytes: about half a megabyte. The
   /// per-URL budget on the stricter media URLs is about a megabyte, so a
   /// half-megabyte chunk leaves room for the request that follows it.
@@ -340,6 +344,9 @@ class AudioCache {
   /// Video ids with a download running, so a capture does not fight one
   /// for the same file.
   final Set<String> _downloading = {};
+
+  /// In-memory cache of resolved YouTube `loudnessDb` values keyed by videoId.
+  final Map<String, double> _loudness = {};
 
   /// Partials this run wrote bytes into, so a seek is only ever answered
   /// from what this session already pulled down — never from a leftover
@@ -448,11 +455,14 @@ class AudioCache {
         if (info.existsSync()) info.deleteSync();
         final lyrics = File('$path$_lyricsSuffix');
         if (lyrics.existsSync()) lyrics.deleteSync();
+        final loudness = File('$path$_loudnessSuffix');
+        if (loudness.existsSync()) loudness.deleteSync();
         _written.remove(part.path);
       } on Object catch (error) {
         _log.d('remove $videoId failed: $error');
       }
     }
+    _loudness.remove(videoId);
     revision.value++;
   }
 
@@ -531,6 +541,48 @@ class AudioCache {
     }
   }
 
+  /// Remembers [loudnessDb] for [videoId] in memory and beside any stored
+  /// cache/download copy so offline playback normalizes identically to
+  /// streamed playback.
+  void saveLoudness(String videoId, double loudnessDb) {
+    if (videoId.isEmpty || !loudnessDb.isFinite) return;
+    _loudness[videoId] = loudnessDb;
+    if (!enabled) return;
+    try {
+      final path = isDownloaded(videoId)
+          ? _downloadPathOf(videoId)
+          : _pathOf(videoId);
+      final file = File('$path$_loudnessSuffix');
+      file.parent.createSync(recursive: true);
+      file.writeAsStringSync(loudnessDb.toString());
+    } on Object catch (error) {
+      _log.d('saving loudness for $videoId failed: $error');
+    }
+  }
+
+  /// Returns the saved `loudnessDb` for [videoId], checking memory first and
+  /// then the download and cache directories, or `null` when unknown.
+  double? readLoudness(String videoId) {
+    if (videoId.isEmpty) return null;
+    final cached = _loudness[videoId];
+    if (cached != null) return cached;
+    if (!enabled) return null;
+    for (final path in [_downloadPathOf(videoId), _pathOf(videoId)]) {
+      try {
+        final file = File('$path$_loudnessSuffix');
+        if (!file.existsSync()) continue;
+        final parsed = double.tryParse(file.readAsStringSync().trim());
+        if (parsed != null && parsed.isFinite) {
+          _loudness[videoId] = parsed;
+
+          return parsed;
+        }
+      } on Object catch (_) {}
+    }
+
+    return null;
+  }
+
   /// What the cache holds: whole tracks and the bytes they take on disk,
   /// downloaded ones included.
   ({int count, int bytes}) usage() {
@@ -567,6 +619,7 @@ class AudioCache {
       await _clearDir(Directory(path));
     }
     _written.clear();
+    _loudness.clear();
     revision.value++;
   }
 

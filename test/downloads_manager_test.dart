@@ -24,6 +24,8 @@ import 'fakes.dart';
 /// The stored file's bytes, arbitrary but distinctive.
 const _body = [1, 2, 3, 4];
 
+const double _scrollStepPx = 200;
+
 const _saved = Track(
   videoId: 'v1',
   title: 'Saved Song',
@@ -77,7 +79,7 @@ void main() {
     expect(find.textContaining('Nothing saved'), findsOneWidget);
   });
 
-  testWidgets('the settings index opens the downloads page', (tester) async {
+  testWidgets('the settings index opens the offline page', (tester) async {
     final dir = Directory.systemTemp.createTempSync('nt-manager-settings');
     addTearDown(() => dir.deleteSync(recursive: true));
     final tube = FakeTube();
@@ -117,10 +119,15 @@ void main() {
       ),
     );
     await tester.pump();
-    await tester.tap(find.text('Downloads'));
+    await tester.tap(find.text('Offline'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
 
+    await tester.scrollUntilVisible(
+      find.text('Saved songs'),
+      _scrollStepPx,
+      scrollable: find.byType(Scrollable).first,
+    );
     expect(find.text('Saved songs'), findsOneWidget);
     expect(find.textContaining('Nothing saved'), findsOneWidget);
   });

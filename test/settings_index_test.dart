@@ -93,15 +93,29 @@ void main() {
     await tester.tapAt(Offset(rect.right - _hitInsetPx, rect.center.dy));
     await tester.pumpAndSettle();
 
-    expect(find.text('Keep audio on disk'), findsOneWidget);
+    expect(find.text('Seamless playback'), findsOneWidget);
   });
 
-  testWidgets('the whole list is one segmented group', (tester) async {
+  testWidgets('the index groups categories into M3E segmented clusters', (
+    tester,
+  ) async {
     await pumpIndex(tester);
 
-    final list = tester.widget<M3ESegmentedList>(find.byType(M3ESegmentedList));
-    expect(list.onTap, isNotNull);
-    expect(list.itemCount, greaterThan(3));
+    final lists = tester
+        .widgetList<M3ESegmentedList>(find.byType(M3ESegmentedList))
+        .toList();
+    expect(lists.length, 2);
+    for (final list in lists) {
+      expect(list.onTap, isNotNull);
+    }
+    expect(find.text('Accounts'), findsOneWidget);
+    expect(find.text('Offline'), findsOneWidget);
+    expect(find.text('Downloads'), findsNothing);
+    // Accessibility sits after Connections in the secondary cluster.
+    expect(
+      tester.getTopLeft(find.text('Accessibility')).dy,
+      greaterThan(tester.getTopLeft(find.text('Connections')).dy),
+    );
   });
 
   testWidgets('a category carries its own way back on a wide window', (
@@ -119,7 +133,7 @@ void main() {
 
     await tester.tap(find.text('Playback'));
     await tester.pumpAndSettle();
-    expect(find.text('Keep audio on disk'), findsOneWidget);
+    expect(find.text('Seamless playback'), findsOneWidget);
     expect(find.byIcon(Icons.arrow_back_rounded), findsOneWidget);
 
     await tester.tap(find.byIcon(Icons.arrow_back_rounded));
@@ -127,7 +141,7 @@ void main() {
 
     // Back on the index: the category's controls are gone and the
     // list is whole again.
-    expect(find.text('Keep audio on disk'), findsNothing);
+    expect(find.text('Seamless playback'), findsNothing);
     expect(find.text('Connections'), findsOneWidget);
   });
 }

@@ -25,6 +25,7 @@ import 'package:nixietube/ui/widgets/app_message_host.dart';
 import 'package:nixietube/ui/widgets/haptic_dialog.dart';
 import 'package:nixietube/ui/widgets/player_bar.dart';
 import 'package:nixietube/ui/widgets/playlist_dialog.dart';
+import 'package:nixietube/ui/widgets/track_menu_scope.dart';
 
 /// Single-window shell with rail navigation and overlays.
 class AppShell extends ConsumerStatefulWidget {
@@ -108,6 +109,9 @@ class _AppShellState extends ConsumerState<AppShell> {
         // Pinned to the bottom edge, above everything else.
         if (!compact)
           const Positioned(left: 0, right: 0, bottom: 0, child: PlayerBar()),
+        // Root-overlay anchor at window origin (0, 0) so right-click and
+        // overflow menus opened inside nested navigators land at the cursor.
+        const TrackMenuRootAnchor(),
       ],
     );
 

@@ -11,6 +11,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/artwork/artwork_store.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
 import 'package:nixietube/core/models/models.dart';
+import 'package:nixietube/core/player/loudness.dart' show OutputGain;
 import 'package:nixietube/core/player/player_controller.dart';
 import 'package:nixietube/core/player/player_engine.dart';
 import 'package:nixietube/sys/sys_config.dart';
@@ -73,6 +74,16 @@ const double _fadeInStartOpacity = 0.2;
 /// Slack allowed on a row's height while the highlight animates.
 const double _rowHeightTolerancePx = 0.5;
 
+/// Vertical drag distance used to detach the lyrics list from auto-follow.
+const double _manualScrollDragPx = 300.0;
+
+/// Line index used when testing detached scrolling and follow recovery.
+const int _midSongLine = 15;
+const int _laterLine = 22;
+
+/// Tolerance for scroll-offset assertions after follow/refinement settles.
+const double _scrollSlackPx = 2.0;
+
 class _IdleEngine implements PlayerEngine {
   @override
   Future<String?> play(String url, {String? nextUrl}) async => null;
@@ -89,7 +100,7 @@ class _IdleEngine implements PlayerEngine {
   @override
   Future<void> seekTo(int ms) async {}
   @override
-  Future<void> setVolume(int volume) async {}
+  Future<void> setOutputGain(OutputGain gain) async {}
   @override
   int positionMs() => 0;
   @override
@@ -732,5 +743,183 @@ void main() {
     expect(colorOf('five'), isNot(idle));
 
     await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets(
+    'manual scroll detaches auto-follow, shows Follow button, and tapping it re-syncs',
+    (tester) async {
+      final state = await bootAppState(
+        tube: InnerTube(),
+        lyricFetchers: const {},
+      );
+      final lines = [
+        for (var i = 0; i < _fixtureLines; i++)
+          LyricLine(timeMs: i * _msPerLine, text: 'line $i'),
+      ];
+      final ctrl = ScrollController();
+      addTearDown(ctrl.dispose);
+      Widget buildAt(int positionMs) => _scopedLyrics(
+        state,
+        MaterialApp(
+          theme: buildTheme(),
+          home: Scaffold(
+            body: LyricsList(
+              ctrl: ctrl,
+              lyrics: lines,
+              positionMs: positionMs,
+              state: state,
+            ),
+          ),
+        ),
+      );
+
+      final followButton = find.byKey(const ValueKey('lyrics-follow-button'));
+
+      // Opens centred on the active mid-song line with no Follow button.
+      await tester.pumpWidget(buildAt(_midSongLine * _msPerLine));
+      await tester.pumpAndSettle();
+      expect(followButton, findsNothing);
+      final activeOffset = ctrl.offset;
+      expect(activeOffset, greaterThan(0));
+
+      // User scrolls upward manually: detaches and shows the Follow button.
+      await tester.drag(
+        find.byType(ListView),
+        const Offset(0, _manualScrollDragPx),
+      );
+      await tester.pumpAndSettle();
+      final detachedOffset = ctrl.offset;
+      expect(detachedOffset, lessThan(activeOffset));
+      expect(followButton, findsOneWidget);
+
+      // Song advances to a later line: must NOT pull the user back.
+      await tester.pumpWidget(buildAt(_laterLine * _msPerLine));
+      await tester.pumpAndSettle();
+      expect(ctrl.offset, closeTo(detachedOffset, _scrollSlackPx));
+      expect(followButton, findsOneWidget);
+
+      // Tapping Follow scrolls smoothly back to the active line and hides the
+      // button.
+      await tester.tap(followButton);
+      await tester.pumpAndSettle();
+      expect(followButton, findsNothing);
+      expect(ctrl.offset, greaterThan(activeOffset));
+    },
+  );
+
+  testWidgets(
+    'leaving and returning to lyrics tab re-attaches to active line',
+    (
+      tester,
+    ) async {
+      final state = await bootAppState(
+        tube: InnerTube(),
+        lyricFetchers: const {},
+      );
+      final lines = [
+        for (var i = 0; i < _fixtureLines; i++)
+          LyricLine(timeMs: i * _msPerLine, text: 'line $i'),
+      ];
+      final ctrl = ScrollController();
+      addTearDown(ctrl.dispose);
+      late TabController tabs;
+      await tester.pumpWidget(
+        _scopedLyrics(
+          state,
+          MaterialApp(
+            theme: buildTheme(),
+            home: DefaultTabController(
+              length: 3,
+              initialIndex: 1,
+              child: Builder(
+                builder: (context) {
+                  tabs = DefaultTabController.of(context);
+
+                  return Scaffold(
+                    body: TabBarView(
+                      children: [
+                        const SizedBox.shrink(),
+                        LyricsList(
+                          ctrl: ctrl,
+                          lyrics: lines,
+                          positionMs: _midSongLine * _msPerLine,
+                          state: state,
+                          visibleTabIndex: 1,
+                        ),
+                        const SizedBox.shrink(),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final openedOffset = ctrl.offset;
+      final followButton = find.byKey(const ValueKey('lyrics-follow-button'));
+      expect(followButton, findsNothing);
+
+      // Drag away so the list enters free-scroll mode.
+      await tester.drag(
+        find.byType(ListView),
+        const Offset(0, _manualScrollDragPx),
+      );
+      await tester.pumpAndSettle();
+      expect(followButton, findsOneWidget);
+      expect(ctrl.offset, lessThan(openedOffset));
+
+      // Switch to another tab and come back: snaps straight back to the active
+      // line and hides the Follow button.
+      tabs.animateTo(0);
+      await tester.pumpAndSettle();
+      tabs.animateTo(1);
+      await tester.pumpAndSettle();
+
+      expect(followButton, findsNothing);
+      expect(ctrl.offset, closeTo(openedOffset, _scrollSlackPx));
+    },
+  );
+
+  testWidgets('untimed lyrics never show the Follow button when scrolled', (
+    tester,
+  ) async {
+    final state = await bootAppState(
+      tube: InnerTube(),
+      lyricFetchers: const {},
+    );
+    final lines = [
+      for (var i = 0; i < _fixtureLines; i++)
+        LyricLine(timeMs: -1, text: 'plain line $i'),
+    ];
+    final ctrl = ScrollController();
+    addTearDown(ctrl.dispose);
+    await tester.pumpWidget(
+      _scopedLyrics(
+        state,
+        MaterialApp(
+          theme: buildTheme(),
+          home: Scaffold(
+            body: LyricsList(
+              ctrl: ctrl,
+              lyrics: lines,
+              positionMs: _midSongLine * _msPerLine,
+              state: state,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.drag(
+      find.byType(ListView),
+      const Offset(0, -_manualScrollDragPx),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('lyrics-follow-button')), findsNothing);
   });
 }

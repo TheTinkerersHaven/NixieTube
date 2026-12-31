@@ -1170,16 +1170,84 @@ BrowseItem? parseBrowseItem(dynamic li) {
   );
 }
 
+/// Whether a search list row links to a video rather than an audio-only track.
+bool isSearchRowVideo(dynamic li) => _rowPlaysVideo(li);
+
+/// Whether a search list row is explicitly typed as an audio-only track (ATV).
+bool isSearchRowAudio(dynamic li) {
+  for (final watch in _rowWatchEndpoints(li)) {
+    final type = str(
+      nav(watch, const [
+        'watchEndpointMusicSupportedConfigs',
+        'watchEndpointMusicConfig',
+        'musicVideoType',
+      ]),
+    );
+    if (type != null && type.isNotEmpty) return type == audioTrackVideoType;
+  }
+
+  return false;
+}
+
+/// Whether a search top-result card (`musicCardShelfRenderer`) links to a video
+/// rather than an audio-only recording.
+bool isSearchCardVideo(dynamic card) {
+  if (card is! Map) return false;
+  final type = str(
+    nav(card, const [
+      'onTap',
+      'watchEndpoint',
+      'watchEndpointMusicSupportedConfigs',
+      'watchEndpointMusicConfig',
+      'musicVideoType',
+    ]),
+  );
+  if (type != null && type.isNotEmpty) return type != audioTrackVideoType;
+  final segments = splitRunsBySeparator(nav(card, const ['subtitle', 'runs']));
+  final typeLabel = segments.isNotEmpty
+      ? runsText(segments[0]).trim().toLowerCase()
+      : '';
+
+  return typeLabel == 'video' || typeLabel == 'music video';
+}
+
+/// Whether a search top-result card (`musicCardShelfRenderer`) is explicitly
+/// typed as an audio-only track (ATV).
+bool isSearchCardAudio(dynamic card) {
+  if (card is! Map) return false;
+  final type = str(
+    nav(card, const [
+      'onTap',
+      'watchEndpoint',
+      'watchEndpointMusicSupportedConfigs',
+      'watchEndpointMusicConfig',
+      'musicVideoType',
+    ]),
+  );
+
+  return type == audioTrackVideoType;
+}
+
 /// Merges one search-result shelf into the categorized output map.
+///
+/// When [videoIds] or [audioIds] are supplied, each parsed song row is
+/// classified by its shelf title ("Videos" vs "Songs") and `musicVideoType`
+/// (`MUSIC_VIDEO_TYPE_ATV` vs `OMV`/`UGC`) so search can always prefer
+/// audio-only releases over music videos.
 void parseSearchShelf(
   Map<dynamic, dynamic> obj,
-  Map<String, List<ShelfItem>> out,
-) {
+  Map<String, List<ShelfItem>> out, {
+  Set<String>? videoIds,
+  Set<String>? audioIds,
+}) {
   final shelf = obj['musicShelfRenderer'];
   if (shelf is Map) {
     final titleRuns = nav(shelf, const ['title', 'runs']);
     var title = runsText(titleRuns);
     if (title.isEmpty) title = 'Results';
+    final lowerTitle = title.toLowerCase();
+    final isVideoShelf = lowerTitle == 'videos';
+    final isSongShelf = lowerTitle == 'songs';
     addArtistSearchResult(out, shelf, title, titleRuns);
     final contents = nav(shelf, const ['contents']);
     final items = <ShelfItem>[];
@@ -1189,6 +1257,11 @@ void parseSearchShelf(
         if (li == null) continue;
         final song = parseListItem(li);
         if (song != null) {
+          if (isVideoShelf || _rowPlaysVideo(li)) {
+            videoIds?.add(song.videoId);
+          } else if (isSongShelf || isSearchRowAudio(li)) {
+            audioIds?.add(song.videoId);
+          }
           items.add(ShelfItem.song(song));
         } else {
           final b = parseBrowseItem(li);
@@ -1215,6 +1288,11 @@ void parseSearchShelf(
         if (li == null) continue;
         final song = parseListItem(li);
         if (song != null) {
+          if (_rowPlaysVideo(li)) {
+            videoIds?.add(song.videoId);
+          } else if (isSearchRowAudio(li)) {
+            audioIds?.add(song.videoId);
+          }
           rawItems.add(ShelfItem.song(song));
         } else {
           final b = parseBrowseItem(li);
@@ -1475,14 +1553,20 @@ const _titlePhrasePoints = 200;
 const _artistOverlapPoints = 50;
 const _dominantArtistPoints = 25;
 
-/// Orders a search's song results by how well each matches `query`: word hits
-/// in the title and the artists, an exact title, a dominant artist, then the
-/// view count. Ties keep the order YouTube sent.
+/// Bonus for audio-only releases over music videos (`OMV`/`UGC`), larger than
+/// the maximum view-count tie-break so official audio always outranks a
+/// higher-viewed video upload of the same song.
+const _audioOnlyPoints = 300;
+
+/// Orders a search's song results by how well each matches `query`: audio-only
+/// preference, word hits in the title and the artists, an exact title, a
+/// dominant artist, then the view count. Ties keep the order YouTube sent.
 List<SongItem> rankSearchSongs(
   Iterable<SongItem> songs,
   String query, {
   Set<String> dominantIds = const {},
   Set<String> dominantNames = const {},
+  Set<String> videoIds = const {},
 }) {
   final queryCanon = canonicalMetadata(query);
   if (queryCanon.isEmpty) return songs.toList();
@@ -1512,6 +1596,7 @@ List<SongItem> rankSearchSongs(
     final titleHits = titleTokens.where(queryTokens.contains).length;
     final artistHits = artistTokens.where(queryTokens.contains).length;
     var points = titleHits + artistHits;
+    if (!videoIds.contains(s.track.videoId)) points += _audioOnlyPoints;
     if (titleCanon == queryCanon) points += _exactTitlePoints;
     if (queryCanon.contains(titleCanon)) points += _titlePhrasePoints;
     if (titleTokens.every(queryTokens.contains)) points += 100;

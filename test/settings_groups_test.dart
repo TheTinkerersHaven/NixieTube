@@ -80,11 +80,56 @@ void main() {
     await pumpSettings(tester);
     await openSettingsCategory(tester, 'Playback');
 
-    for (final heading in ['Track transitions', 'Output', 'Offline']) {
+    for (final heading in ['Transitions', 'Audio output', 'Audio cache']) {
       expect(find.text(heading), findsOneWidget, reason: heading);
     }
     // The history row moved out of here.
     expect(find.text('Report listening history'), findsNothing);
+  });
+
+  testWidgets('accounts holds all service logins', (tester) async {
+    await pumpSettings(tester);
+    await openSettingsCategory(tester, 'Accounts');
+
+    expect(find.text('YouTube Music'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('Connect Spotify'),
+      _scrollDeltaPx,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('Connect Spotify'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('ListenBrainz'),
+      _scrollDeltaPx,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('Last.fm'), findsOneWidget);
+    expect(find.text('ListenBrainz'), findsOneWidget);
+  });
+
+  testWidgets('debug exposes diagnostics, logging and cache resets', (
+    tester,
+  ) async {
+    await pumpSettings(tester);
+    await openSettingsCategory(tester, 'Debug');
+
+    expect(find.text('Diagnostics'), findsOneWidget);
+    expect(find.text('View logs'), findsOneWidget);
+    expect(find.text('Copy diagnostics'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('Verbose console logs'),
+      _scrollDeltaPx,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('Verbose console logs'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('Lyrics cache'),
+      _scrollDeltaPx,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('Artwork cache'), findsOneWidget);
+    expect(find.text('Audio cache'), findsNWidgets(2));
+    expect(find.text('Lyrics cache'), findsOneWidget);
   });
 
   testWidgets('the history toggle sits with the connections', (tester) async {

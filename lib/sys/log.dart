@@ -7,6 +7,7 @@
 
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:logger/logger.dart';
 
 import 'package:nixietube/sys/paths.dart';
@@ -22,6 +23,37 @@ Logger _logger = _create();
 
 /// True once [initLogging] has wired the file sink.
 bool _fileLogging = false;
+
+/// Whether debug-level log lines are also printed to the console/logcat.
+///
+/// Controlled from Settings → Debug; defaults to false so normal runs only
+/// emit info/warning/error to the console while the log file keeps debug lines.
+bool _verboseConsoleLogging = false;
+
+/// Whether debug-level log lines are mirrored to the console.
+bool get verboseConsoleLogging => _verboseConsoleLogging;
+
+/// Enables or disables debug-level console logging at runtime.
+set verboseConsoleLogging(bool value) => _verboseConsoleLogging = value;
+
+/// Path to the active rotating log file.
+String get logFilePath => '${logDir().path}/nixietube.log';
+
+/// Reads up to the last [maxLines] lines from the current log file.
+///
+/// Returns an empty string when no log file exists yet or if reading fails.
+String readRecentLogs({int maxLines = 150}) {
+  try {
+    final file = File(logFilePath);
+    if (!file.existsSync()) return '';
+    final lines = file.readAsLinesSync();
+    if (lines.length <= maxLines) return lines.join('\n');
+
+    return lines.sublist(lines.length - maxLines).join('\n');
+  } on Object catch (_) {
+    return '';
+  }
+}
 
 /// The app-wide logger. Before [initLogging] runs it only writes to the
 /// console, so tests and tooling never touch the user's log file.
@@ -117,13 +149,19 @@ class _LinePrinter extends LogPrinter {
   }
 }
 
-/// Writes to stdout, leaving debug/trace lines to the file only.
+/// Writes to stdout (or `debugPrint` on Android, where raw `stdout` does not
+/// reach `logcat` / `flutter run`), leaving debug/trace lines to the file only.
 class _ConsoleSink extends LogOutput {
   @override
   void output(OutputEvent event) {
-    if (event.level < Level.info) return;
+    final minLevel = _verboseConsoleLogging ? Level.debug : Level.info;
+    if (event.level < minLevel) return;
     for (final line in event.lines) {
-      stdout.writeln(line);
+      if (Platform.isAndroid) {
+        debugPrint(line);
+      } else {
+        stdout.writeln(line);
+      }
     }
   }
 }

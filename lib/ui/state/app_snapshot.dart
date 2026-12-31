@@ -14,6 +14,7 @@ import 'package:nixietube/core/models/audio_quality.dart' show AudioQuality;
 import 'package:nixietube/core/models/models.dart'
     show AccountPlaylist, BrowseItem, LyricLine, Shelf, ShelfItem, Track;
 import 'package:nixietube/core/player/downloads.dart' show Downloads;
+import 'package:nixietube/core/player/loudness.dart' show NormalizationLevel;
 import 'package:nixietube/sys/updater.dart' show UpdateInfo;
 import 'package:nixietube/ui/state/navigation_state.dart' show NavEntry, Screen;
 import 'package:nixietube/ui/state/search_state.dart' show SearchUiState;
@@ -122,7 +123,12 @@ typedef ConfigSnapshot = ({
   int trackGapMs,
   int audioAttenuationDb,
   bool loudnessNormalization,
+  NormalizationLevel normalizationLevel,
   bool showArtistLogos,
+  bool spotifyCanvasEnabled,
+  bool spotifyConnected,
+  String spotifyCanvasHash,
+  String spotifyRemoteConfigUrl,
   bool haptics,
   bool highContrast,
   bool reducedMotion,
@@ -225,6 +231,8 @@ typedef LyricsSnapshot = ({
   List<LyricLine> lyrics,
   bool lyricsLoading,
   LyricsSource? lyricsProvider,
+  int lyricsProvidersDone,
+  int lyricsProvidersTotal,
 });
 
 /// The playlist picker dialog's track and per-playlist membership state.

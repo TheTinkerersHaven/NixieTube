@@ -2,6 +2,7 @@
 // Up-next/Lyrics/Info tabs. Shows nothing when no track is loaded.
 
 import 'dart:async';
+import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/rendering.dart' show RenderProxyBox;
 import 'package:flutter/services.dart';
@@ -13,6 +14,7 @@ import 'package:nixietube/core/models/models.dart';
 import 'package:nixietube/core/player/downloads.dart';
 import 'package:nixietube/core/player/player_state.dart';
 import 'package:nixietube/sys/haptics.dart';
+import 'package:nixietube/sys/log.dart';
 import 'package:nixietube/ui/a11y.dart';
 import 'package:nixietube/ui/app_state.dart';
 import 'package:nixietube/ui/format.dart';
@@ -21,9 +23,11 @@ import 'package:nixietube/ui/screens/now_playing_desktop.dart';
 import 'package:nixietube/ui/screens/now_playing_mobile.dart';
 import 'package:nixietube/ui/state/app_state_provider.dart';
 import 'package:nixietube/ui/state/player_providers.dart';
+import 'package:nixietube/ui/state/service_providers.dart';
 import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/app_message.dart';
 import 'package:nixietube/ui/widgets/artwork_image.dart';
+import 'package:nixietube/ui/widgets/canvas_backdrop.dart';
 import 'package:nixietube/ui/widgets/haptic_dialog.dart';
 import 'package:nixietube/ui/widgets/loading_placeholders.dart';
 import 'package:nixietube/ui/widgets/lyrics_list.dart';
@@ -31,32 +35,93 @@ import 'package:nixietube/ui/widgets/lyrics_providers_dialog.dart';
 import 'package:nixietube/ui/widgets/palette_backdrop.dart';
 import 'package:nixietube/ui/widgets/player_bar.dart';
 import 'package:nixietube/ui/widgets/seek_slider.dart';
+import 'package:nixietube/ui/widgets/share_action.dart';
 import 'package:nixietube/ui/widgets/sleep_timer.dart';
+import 'package:nixietube/ui/widgets/song_card.dart';
 import 'package:nixietube/ui/widgets/song_info.dart';
 import 'package:nixietube/ui/widgets/track_row.dart';
 import 'package:skeletonizer/skeletonizer.dart';
 
-/// The Now Playing glass: a translucent white wash with a hairline edge,
-/// worn over the cover-tinted backdrop instead of an opaque tonal fill.
-///
-/// The phone's action pills and the desktop header's controls share it, so
-/// the two layouts read as one surface. A control layered inside the glass
-/// (a button in the pill) is [nowPlayingGlassLayer].
-Color nowPlayingGlass() => Colors.white.withValues(alpha: _glassFillAlpha);
+export 'package:nixietube/ui/widgets/lyrics_list.dart'
+    show lyricsEdgeMask, lyricsFadeDistance;
+
+/// The Now Playing glass: a translucent wash with a hairline edge, worn over
+/// the cover-tinted backdrop or smoked dark over a live Canvas video so white
+/// labels and icons stay legible on bright frames.
+Color nowPlayingGlass({bool overCanvas = false}) => overCanvas
+    ? Colors.black.withValues(alpha: _canvasGlassFillAlpha)
+    : Colors.white.withValues(alpha: _glassFillAlpha);
 
 /// The fill of a control layered inside [nowPlayingGlass].
-Color nowPlayingGlassLayer() =>
-    Colors.white.withValues(alpha: _glassLayerAlpha);
+Color nowPlayingGlassLayer({bool overCanvas = false}) => Colors.white
+    .withValues(alpha: overCanvas ? _canvasGlassLayerAlpha : _glassLayerAlpha);
 
 /// The hairline edge that makes the wash read as a pane.
-BorderSide nowPlayingGlassEdge() =>
-    BorderSide(color: Colors.white.withValues(alpha: _glassEdgeAlpha));
+BorderSide nowPlayingGlassEdge({bool overCanvas = false}) => BorderSide(
+  color: Colors.white.withValues(
+    alpha: overCanvas ? _canvasGlassEdgeAlpha : _glassEdgeAlpha,
+  ),
+);
 
-/// White over the artwork at these alphas: the wash of a glass control, the
-/// layer a pressed control paints into it, and its hairline edge.
-const double _glassFillAlpha = 0.08;
-const double _glassLayerAlpha = 0.12;
-const double _glassEdgeAlpha = 0.1;
+/// Soft dark shadow applied to bare text and icons drawn over a Canvas video.
+const List<Shadow> nowPlayingCanvasShadows = <Shadow>[
+  Shadow(offset: Offset(0, 1), blurRadius: 10, color: Color(0xB3000000)),
+];
+
+/// Alpha values for glass controls over the cover backdrop vs over a live
+/// Canvas video (smoked dark glass keeps white text readable on bright frames).
+const double _glassFillAlpha = 0.1;
+const double _glassLayerAlpha = 0.14;
+const double _glassEdgeAlpha = 0.14;
+const double _canvasGlassFillAlpha = 0.28;
+const double _canvasGlassLayerAlpha = 0.1;
+const double _canvasGlassEdgeAlpha = 0.18;
+const double _canvasSecondaryAlpha = 0.88;
+
+/// Blur sigma behind Now Playing's translucent glass controls.
+const double _glassBlurSigma = 10;
+
+/// Stadium radius large enough to round any pill or circular glass control.
+const BorderRadius _glassPillRadius = BorderRadius.all(Radius.circular(999));
+
+/// Clips [child] to [borderRadius] and blurs whatever sits behind it so the
+/// translucent glass controls read as frosted glass over the Canvas video or
+/// cover-tinted backdrop.
+class NowPlayingFrostedGlass extends StatelessWidget {
+  /// Wraps [child] in a clipped backdrop blur; defaults to a full pill
+  /// radius so stadium pills and circles need no extra geometry.
+  const NowPlayingFrostedGlass({
+    super.key,
+    required this.child,
+    this.borderRadius = _glassPillRadius,
+    this.enabled = true,
+  });
+
+  static final ImageFilter _blurFilter = ImageFilter.blur(
+    sigmaX: _glassBlurSigma,
+    sigmaY: _glassBlurSigma,
+  );
+
+  /// The translucent glass control drawn over the blurred backdrop.
+  final Widget child;
+
+  /// Clip shape for the backdrop blur.
+  final BorderRadius borderRadius;
+
+  /// Whether to apply the GPU backdrop blur; callers disable this over flat
+  /// non-Canvas gradients to skip unnecessary offscreen blur passes.
+  final bool enabled;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!enabled) return child;
+
+    return ClipRRect(
+      borderRadius: borderRadius,
+      child: BackdropFilter(filter: _blurFilter, child: child),
+    );
+  }
+}
 
 /// The identity block under the Now Playing cover: the title's size lives in
 /// [nowPlayingTitleStyle]; these are the two tiers below it, and the gaps
@@ -66,7 +131,8 @@ const double _artistLineSize = 15;
 const double _artistLineOpacity = 0.8;
 const double _releaseLineSize = 12.5;
 const double _releaseLineOpacity = 0.72;
-const double _albumIconOpacity = 0.65;
+const double _canvasArtistOpacity = 0.88;
+const double _canvasAlbumOpacity = 0.78;
 const double _coverToIdentityGap = 18;
 const double _titleToArtistGap = 4;
 const double _artistToAlbumGap = 7;
@@ -127,14 +193,134 @@ const double _lineEndSlack = 0.5;
 /// travelling line never meet.
 const double _maxFadeShare = 0.5;
 
+/// Share of the desktop Now Playing width reserved for the left-side Canvas.
+const double _desktopCanvasWidthFactor = 0.48;
+
+/// Fade duration for the desktop darkening veil drawn over a Canvas video.
+const Duration _desktopCanvasScrimFade = Duration(milliseconds: 420);
+
+/// Horizontal stop where the left-side video darkening reaches 100% solid
+/// color. Kept slightly left of [_desktopCanvasWidthFactor] so the solid
+/// right panel overlaps the Canvas box edge completely with zero subpixel
+/// hairline and keeps queue, lyrics, and info strictly on the solid half.
+const double _desktopCanvasSolidStart = 0.46;
+const double _desktopCanvasFadeStart = 0.32;
+
 /// Full Now Playing view with cover, transport, and tabs.
-class NowPlayingScreen extends ConsumerWidget {
+class NowPlayingScreen extends ConsumerStatefulWidget {
   /// Builds the view, reading the track, its palette and the queue from the
   /// player provider (and the account/palette from the app state above).
   const NowPlayingScreen({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<NowPlayingScreen> createState() => _NowPlayingScreenState();
+}
+
+class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
+  static const _canvasLog = TaggedLog('spotify_canvas');
+
+  String? _canvasTrackId;
+  String? _canvasUrl;
+  bool _canvasReady = false;
+  List<Color>? _canvasPalette;
+  int _canvasLookupGen = 0;
+  String? _lastBlockedTrackId;
+  bool _lastDesktopCanvasActive = false;
+  List<Color>? _lastDesktopCanvasPalette;
+
+  void _publishDesktopCanvasActive(bool value) {
+    if (_lastDesktopCanvasActive == value) return;
+    _lastDesktopCanvasActive = value;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      ref.read(desktopCanvasActiveProvider.notifier).setActive(value);
+    });
+  }
+
+  void _publishDesktopCanvasPalette(List<Color>? value) {
+    if (_lastDesktopCanvasPalette == value) return;
+    _lastDesktopCanvasPalette = value;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      ref.read(desktopCanvasPaletteProvider.notifier).setPalette(value);
+    });
+  }
+
+  @override
+  void dispose() {
+    if (_lastDesktopCanvasActive) {
+      try {
+        ref.read(desktopCanvasActiveProvider.notifier).setActive(false);
+      } on Object catch (_) {}
+    }
+    if (_lastDesktopCanvasPalette != null) {
+      try {
+        ref.read(desktopCanvasPaletteProvider.notifier).setPalette(null);
+      } on Object catch (_) {}
+    }
+    super.dispose();
+  }
+
+  void _syncCanvas(
+    Track track, {
+    required bool enabled,
+    required bool connected,
+    required bool reducedMotion,
+  }) {
+    final allowed = enabled && connected && !reducedMotion;
+    if (!allowed) {
+      if (_lastBlockedTrackId != track.videoId) {
+        _lastBlockedTrackId = track.videoId;
+        _canvasLog.i(
+          'now playing skipped canvas for "${track.title}" '
+          '(enabled=$enabled, connected=$connected, '
+          'reducedMotion=$reducedMotion)',
+        );
+      }
+      if (_canvasTrackId != null ||
+          _canvasUrl != null ||
+          _canvasReady ||
+          _canvasPalette != null) {
+        _canvasLookupGen++;
+        _canvasTrackId = null;
+        _canvasUrl = null;
+        _canvasReady = false;
+        _canvasPalette = null;
+      }
+
+      return;
+    }
+    _lastBlockedTrackId = null;
+
+    if (_canvasTrackId == track.videoId) return;
+    _canvasTrackId = track.videoId;
+    final gen = ++_canvasLookupGen;
+    final service = ref.read(spotifyCanvasServiceProvider);
+    final cached = service.peek(track.videoId);
+    _canvasUrl = cached;
+    _canvasPalette = null;
+    if (cached == null) _canvasReady = false;
+
+    if (service.hasCached(track.videoId)) return;
+
+    unawaited(
+      service.resolveForTrack(track).then((url) {
+        if (!mounted || gen != _canvasLookupGen) return;
+        if (_canvasUrl != url) {
+          setState(() {
+            _canvasUrl = url;
+            if (url == null) {
+              _canvasReady = false;
+              _canvasPalette = null;
+            }
+          });
+        }
+      }),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final player = ref.watch(playerStateProvider);
     final track = player.current;
     if (track == null) return const SizedBox.shrink();
@@ -143,13 +329,36 @@ class NowPlayingScreen extends ConsumerWidget {
         (s) => (palette: s.coverPalette, full: s.lyricsFull),
       ),
     );
+    final canvasConfig = ref.watch(
+      configStateProvider.select(
+        (c) => (
+          enabled: c.spotifyCanvasEnabled,
+          connected: c.spotifyConnected,
+          reducedMotion: c.reducedMotion,
+        ),
+      ),
+    );
+    final allowCanvas =
+        canvasConfig.enabled &&
+        canvasConfig.connected &&
+        !canvasConfig.reducedMotion;
+    _syncCanvas(
+      track,
+      enabled: canvasConfig.enabled,
+      connected: canvasConfig.connected,
+      reducedMotion: canvasConfig.reducedMotion,
+    );
+
     final account = ref.watch(
       accountStateProvider.select(
         (s) =>
             (signedIn: s.account != null, libraryAvailable: s.libraryAvailable),
       ),
     );
-    final palette = nowPlaying.palette;
+    final canvasPalette = _canvasPalette;
+    final palette = (allowCanvas && _canvasReady && canvasPalette != null)
+        ? canvasPalette
+        : nowPlaying.palette;
     final full = nowPlaying.full;
     final signedIn = account.signedIn;
     final libraryAvailable = account.libraryAvailable;
@@ -168,10 +377,14 @@ class NowPlayingScreen extends ConsumerWidget {
       );
     }
     final compact = isCompactLayout(context);
+    final windowVisible = ref.watch(desktopWindowVisibleProvider);
+    final desktopCanvasActive = !compact && allowCanvas && _canvasReady;
+    _publishDesktopCanvasActive(desktopCanvasActive);
+    _publishDesktopCanvasPalette(desktopCanvasActive ? _canvasPalette : null);
     // The transport, chips, and slider take the cover's accent over the wash
     // derived from the same palette. The player bar and navigation sit
     // outside this, on the scheme's own accent.
-    Widget page = Scaffold(
+    final Widget page = Scaffold(
       backgroundColor: backdrop,
       body: Stack(
         fit: StackFit.expand,
@@ -179,47 +392,149 @@ class NowPlayingScreen extends ConsumerWidget {
           // Own layer: the 600ms palette wash animation repaints here
           // without touching the cover and transport above it.
           RepaintBoundary(child: PaletteBackdrop(palette: palette)),
+          // On mobile/compact layouts, the Canvas runs full-bleed behind the
+          // controls. On desktop, it sits left-aligned and fully opaque along
+          // the left side of the stage, filling its full height without
+          // letterboxing; a directional darkening veil sits on top of it so
+          // the video never blends transparently into the colored backdrop.
+          if (allowCanvas && _canvasUrl != null)
+            if (compact)
+              CanvasBackdrop(
+                url: _canvasUrl,
+                playing: player.playing,
+                enabled: allowCanvas,
+                windowVisible: windowVisible,
+                scrimPalette: palette,
+                onReadyChanged: (ready) {
+                  if (!mounted || _canvasReady == ready) return;
+                  setState(() {
+                    _canvasReady = ready;
+                    if (!ready) _canvasPalette = null;
+                  });
+                },
+                onPaletteExtracted: (extracted) {
+                  if (!mounted) return;
+                  setState(() => _canvasPalette = extracted);
+                },
+              )
+            else
+              // Keep the opaque Canvas video and its darkening + solid right
+              // panel inside the same fade layer so the raw video never
+              // flashes with hard edges before the veil appears.
+              IgnorePointer(
+                child: AnimatedOpacity(
+                  opacity: _canvasReady ? 1.0 : 0.0,
+                  duration: _desktopCanvasScrimFade,
+                  curve: Curves.easeOutCubic,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: FractionallySizedBox(
+                          widthFactor: _desktopCanvasWidthFactor,
+                          heightFactor: 1.0,
+                          child: CanvasBackdrop(
+                            url: _canvasUrl,
+                            playing: player.playing,
+                            enabled: allowCanvas,
+                            windowVisible: windowVisible,
+                            compact: false,
+                            alignment: Alignment.centerLeft,
+                            showScrim: false,
+                            fadeIn: false,
+                            scrimPalette: palette,
+                            onReadyChanged: (ready) {
+                              if (!mounted || _canvasReady == ready) return;
+                              setState(() {
+                                _canvasReady = ready;
+                                if (!ready) _canvasPalette = null;
+                              });
+                            },
+                            onPaletteExtracted: (extracted) {
+                              if (!mounted) return;
+                              setState(() => _canvasPalette = extracted);
+                            },
+                          ),
+                        ),
+                      ),
+                      Builder(
+                        builder: (context) {
+                          final solidColor = canvasScrimBaseColor(palette);
+                          final leftDimAlpha = adaptiveCanvasScrimAlpha(
+                            palette,
+                            compact: true,
+                          );
+
+                          return DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                stops: const [
+                                  0.0,
+                                  _desktopCanvasFadeStart,
+                                  _desktopCanvasSolidStart,
+                                  1.0,
+                                ],
+                                colors: [
+                                  solidColor.withValues(alpha: leftDimAlpha),
+                                  solidColor.withValues(alpha: leftDimAlpha),
+                                  solidColor,
+                                  solidColor,
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+              ),
           // The backdrop still fills behind the bars; the transport and
           // tabs stay clear of the status bar and the gesture pill. A
           // desktop page pads its own rows so the dock can run full-bleed.
-          Padding(
-            padding: compact
-                ? EdgeInsets.only(
-                    left: screenPadding,
-                    top: screenPadding + MediaQuery.viewPaddingOf(context).top,
-                    right: screenPadding,
-                    bottom:
-                        screenPadding +
-                        MediaQuery.viewPaddingOf(context).bottom,
-                  )
-                : EdgeInsets.only(
-                    top: screenPadding + MediaQuery.viewPaddingOf(context).top,
-                  ),
-            child: compact
-                ? NowPlayingMobile(
-                    track: track,
-                    signedIn: signedIn,
-                    libraryAvailable: libraryAvailable,
-                    hasQueue: hasQueue,
-                    sleepMode: sleepMode,
-                    sleepEndsAt: sleepEndsAt,
-                  )
-                : NowPlayingDesktop(
-                    track: track,
-                    signedIn: signedIn,
-                    libraryAvailable: libraryAvailable,
-                    hasQueue: hasQueue,
-                    sleepMode: sleepMode,
-                    sleepEndsAt: sleepEndsAt,
-                  ),
+          // Isolate foreground UI repaints (lyrics, hover, squiggle wave)
+          // from the live Canvas video layer underneath.
+          RepaintBoundary(
+            child: Padding(
+              padding: compact
+                  ? EdgeInsets.only(
+                      left: screenPadding,
+                      top:
+                          screenPadding + MediaQuery.viewPaddingOf(context).top,
+                      right: screenPadding,
+                      bottom:
+                          screenPadding +
+                          MediaQuery.viewPaddingOf(context).bottom,
+                    )
+                  : EdgeInsets.only(
+                      top:
+                          screenPadding + MediaQuery.viewPaddingOf(context).top,
+                    ),
+              child: compact
+                  ? NowPlayingMobile(
+                      track: track,
+                      signedIn: signedIn,
+                      libraryAvailable: libraryAvailable,
+                      hasQueue: hasQueue,
+                      sleepMode: sleepMode,
+                      sleepEndsAt: sleepEndsAt,
+                      hasCanvas: allowCanvas && _canvasReady,
+                    )
+                  : NowPlayingDesktop(
+                      track: track,
+                      signedIn: signedIn,
+                      libraryAvailable: libraryAvailable,
+                      hasQueue: hasQueue,
+                      sleepMode: sleepMode,
+                      sleepEndsAt: sleepEndsAt,
+                      hasCanvas: allowCanvas && _canvasReady,
+                    ),
+            ),
           ),
         ],
       ),
     );
-
-    if (!compact) {
-      page = ClipRRect(child: page);
-    }
 
     return CoverAccent(palette: palette, child: page);
   }
@@ -233,7 +548,12 @@ class NowPlayingScreen extends ConsumerWidget {
 class NowStage extends ConsumerStatefulWidget {
   /// Takes the track the stage identifies and the shared tab index it opens
   /// on.
-  const NowStage({super.key, required this.track, required this.tab});
+  const NowStage({
+    super.key,
+    required this.track,
+    required this.tab,
+    this.hasCanvas = false,
+  });
 
   /// The track whose cover and credits the left column shows.
   final Track track;
@@ -241,15 +561,15 @@ class NowStage extends ConsumerStatefulWidget {
   /// The shared tab index (0 Up next, 1 Lyrics, 2 Info).
   final int tab;
 
+  /// Whether a seamless Spotify Canvas video is currently visible in the
+  /// left-side backdrop.
+  final bool hasCanvas;
+
   @override
   ConsumerState<NowStage> createState() => _NowStageState();
 }
 
 class _NowStageState extends ConsumerState<NowStage> {
-  /// The lyrics list's scroll state, owned above the pane so switching to
-  /// another tab (which unmounts the list) keeps the reader's place.
-  final _LyricsScroll _lyrics = _LyricsScroll();
-
   @override
   void initState() {
     super.initState();
@@ -284,7 +604,13 @@ class _NowStageState extends ConsumerState<NowStage> {
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Expanded(flex: 4, child: _StageIdentity(track: widget.track)),
+            Expanded(
+              flex: 4,
+              child: _StageIdentity(
+                track: widget.track,
+                hasCanvas: widget.hasCanvas,
+              ),
+            ),
             const SizedBox(width: 56),
             Expanded(
               flex: 5,
@@ -303,10 +629,9 @@ class _NowStageState extends ConsumerState<NowStage> {
                       child: KeyedSubtree(
                         key: ValueKey(widget.tab),
                         child: switch (widget.tab) {
-                          // The strip in the header is the only way between
-                          // panes, so the lyrics list always follows
-                          // playback.
-                          1 => _DesktopLyricsPane(ctrl: _lyrics.ctrl),
+                          // Each switch into the lyrics pane mounts a fresh
+                          // list so it always opens fixed on the active line.
+                          1 => const _DesktopLyricsPane(),
                           2 => _InfoTab(theme: Theme.of(context)),
                           _ => const _UpNextTab(),
                         },
@@ -319,96 +644,37 @@ class _NowStageState extends ConsumerState<NowStage> {
       ),
     );
   }
-
-  @override
-  void dispose() {
-    _lyrics.dispose();
-    super.dispose();
-  }
 }
 
-/// Desktop Lyrics pane: the synced lyrics, with their scroll edges softened
-/// by a vertical gradient mask. The provider switch is in the header, beside
-/// the fullscreen button.
-///
-/// The mask follows the scroll position: an edge only fades once there is
-/// something scrolled past it. At the top of a song the first line sits at
-/// the edge with nothing above it, and dimming it read as a rendering bug.
-class _DesktopLyricsPane extends StatelessWidget {
-  const _DesktopLyricsPane({required this.ctrl});
+/// Desktop Lyrics pane: owns its own [ScrollController] so rapid tab swaps
+/// inside [MotionSwap] never share a controller across outgoing and incoming
+/// panes, and every return to Lyrics opens fixed on the active line.
+class _DesktopLyricsPane extends StatefulWidget {
+  const _DesktopLyricsPane();
 
-  final ScrollController ctrl;
+  @override
+  State<_DesktopLyricsPane> createState() => _DesktopLyricsPaneState();
+}
+
+class _DesktopLyricsPaneState extends State<_DesktopLyricsPane> {
+  final ScrollController _ctrl = ScrollController();
 
   @override
   Widget build(BuildContext context) {
-    // Rebuilds with the scroll: the mask's ends depend on where the list is.
-    return ListenableBuilder(
-      listenable: ctrl,
-      builder: (context, child) {
-        final position = ctrl.hasClients ? ctrl.position : null;
-
-        return ShaderMask(
-          shaderCallback: (bounds) => lyricsEdgeMask(
-            offset: position?.pixels ?? 0,
-            maxScrollExtent: position?.maxScrollExtent ?? 0,
-            height: bounds.height,
-          ).createShader(bounds),
-          blendMode: BlendMode.dstIn,
-          child: child,
-        );
-      },
-      child: _LyricsBody(
-        ctrl: ctrl,
-        large: false,
-        textAlign: TextAlign.start,
-        animateInitialArrival: false,
-      ),
+    return _LyricsBody(
+      ctrl: _ctrl,
+      large: false,
+      textAlign: TextAlign.start,
+      animateInitialArrival: false,
+      fadeEdges: true,
     );
   }
-}
 
-/// How far past an edge the list has to be scrolled before that edge is
-/// fully faded, and the width of the fade band itself.
-const double lyricsFadeDistance = 40.0;
-
-/// The most of a pane one fade band may take (half of it), so a very short
-/// pane still keeps an opaque middle.
-const double _maxEdgeBand = 0.5;
-
-/// The lyrics list's edge mask for a list of [height] at [offset] within
-/// [maxScrollExtent].
-///
-/// An edge only fades once there is something scrolled past it: at the start
-/// of a song the first line sits at the top with nothing above it, and
-/// dimming it read as a rendering bug. Same at the end of the list.
-///
-/// The band is a fixed [lyricsFadeDistance] pixels rather than a share of
-/// the pane, so a short window and a tall one soften their edges by the
-/// same amount.
-LinearGradient lyricsEdgeMask({
-  required double offset,
-  required double maxScrollExtent,
-  required double height,
-}) {
-  double progress(double moved) => (moved / lyricsFadeDistance).clamp(0.0, 1.0);
-  final top = progress(offset);
-  final bottom = progress(maxScrollExtent - offset);
-  final gone = Colors.black.withValues(alpha: 0);
-  final band = height <= 0
-      ? 0.0
-      : (lyricsFadeDistance / height).clamp(0.0, _maxEdgeBand);
-
-  return LinearGradient(
-    begin: Alignment.topCenter,
-    end: Alignment.bottomCenter,
-    colors: [
-      Color.lerp(Colors.black, gone, top) ?? Colors.black,
-      Colors.black,
-      Colors.black,
-      Color.lerp(Colors.black, gone, bottom) ?? Colors.black,
-    ],
-    stops: [0, band, 1 - band, 1],
-  );
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
 }
 
 /// Lyrics provider control: the provider that answered for this track,
@@ -422,6 +688,7 @@ class LyricsProviderButton extends ConsumerWidget {
     required this.state,
     this.height = 40,
     this.tonal = true,
+    this.overCanvas = false,
   });
 
   /// The app state whose lyric provider the label names, and which the
@@ -437,53 +704,95 @@ class LyricsProviderButton extends ConsumerWidget {
   /// alone is enough.
   final bool tonal;
 
+  /// Whether to match the smoked dark glass chrome worn by desktop header
+  /// buttons while a Canvas video is visible.
+  final bool overCanvas;
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final provider = ref.watch(
-      lyricsStateProvider.select((s) => s.lyricsProvider),
-    );
-    final scheme = Theme.of(context).colorScheme;
-
-    return Tooltip(
-      message: 'Lyrics providers',
-      child: SizedBox(
-        height: height,
-        child: TextButton.icon(
-          onPressed: () => showLyricsProvidersDialog(context, state: state),
-          icon: const Icon(Icons.tune_rounded, size: 18),
-          // A tonal pill rather than a bare label: borderless icon+text
-          // floats unanchored beside the filled circles, and the header's
-          // controls have to read as one set of buttons. The phone's sheet
-          // asks for the bare label instead, with no pill around it.
-          label: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 140),
-            child: Text(
-              provider?.label ?? 'Lyrics',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-          style: TextButton.styleFrom(
-            foregroundColor: scheme.onSurfaceVariant,
-            backgroundColor: tonal ? nowPlayingGlass() : Colors.transparent,
-            side: tonal ? nowPlayingGlassEdge() : BorderSide.none,
-            padding: EdgeInsets.symmetric(horizontal: tonal ? 16 : 8),
-            minimumSize: Size.zero,
-            shape: const StadiumBorder(),
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          ),
+    final lyrics = ref.watch(
+      lyricsStateProvider.select(
+        (s) => (
+          provider: s.lyricsProvider,
+          done: s.lyricsProvidersDone,
+          total: s.lyricsProvidersTotal,
         ),
       ),
+    );
+    final scheme = Theme.of(context).colorScheme;
+    final fetching = lyrics.total > 0 && lyrics.done < lyrics.total;
+    final icon = fetching
+        ? M3ECircularProgressIndicator(
+            value: lyrics.done == 0 ? null : lyrics.done / lyrics.total,
+            size: _lyricsProgressSize,
+            strokeWidth: _lyricsProgressStroke,
+            gapSize: _lyricsProgressGap,
+            color: scheme.primary,
+            backgroundColor: scheme.onSurfaceVariant.withValues(
+              alpha: _lyricsProgressTrackAlpha,
+            ),
+          )
+        : const Icon(Icons.tune_rounded, size: 18);
+
+    final button = SizedBox(
+      height: height,
+      child: TextButton.icon(
+        onPressed: () => showLyricsProvidersDialog(context, state: state),
+        icon: icon,
+        // A tonal pill rather than a bare label: borderless icon+text
+        // floats unanchored beside the filled circles, and the header's
+        // controls have to read as one set of buttons. The phone's sheet
+        // asks for the bare label instead, with no pill around it.
+        label: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 140),
+          child: Text(
+            lyrics.provider?.label ?? 'Lyrics',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+        style: TextButton.styleFrom(
+          foregroundColor: overCanvas ? Colors.white : scheme.onSurfaceVariant,
+          backgroundColor: tonal
+              ? nowPlayingGlass(overCanvas: overCanvas)
+              : Colors.transparent,
+          side: tonal
+              ? nowPlayingGlassEdge(overCanvas: overCanvas)
+              : BorderSide.none,
+          padding: EdgeInsets.symmetric(horizontal: tonal ? 16 : 8),
+          minimumSize: Size.zero,
+          shape: const StadiumBorder(),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+      ),
+    );
+
+    return Tooltip(
+      message: fetching
+          ? 'Lyrics providers (${lyrics.done}/${lyrics.total} checked)'
+          : 'Lyrics providers',
+      child: button,
     );
   }
 }
 
+/// Geometry for the mini progress ring inside [LyricsProviderButton].
+const double _lyricsProgressSize = 18;
+const double _lyricsProgressStroke = 2.4;
+const double _lyricsProgressGap = 2.0;
+const double _lyricsProgressTrackAlpha = 0.25;
+
 /// The left column of the stage: the cover, then the title with the artist
 /// and album on one line under it, locked to the cover's exact width.
+///
+/// When a seamless Spotify Canvas is visible in the left backdrop on desktop,
+/// the static square cover fades out so the looping video shines through
+/// cleanly above the title, artists and album.
 class _StageIdentity extends ConsumerWidget {
-  const _StageIdentity({required this.track});
+  const _StageIdentity({required this.track, this.hasCanvas = false});
 
   final Track track;
+  final bool hasCanvas;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -491,12 +800,20 @@ class _StageIdentity extends ConsumerWidget {
     final state = ref.read(appStateProvider.notifier);
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final overCanvas = hasCanvas;
+    final titleColor = overCanvas ? Colors.white : scheme.onSurface;
+    final secondaryColor = overCanvas
+        ? Colors.white.withValues(alpha: _canvasArtistOpacity)
+        : scheme.onSurface.withValues(alpha: _artistLineOpacity);
+    final mutedColor = overCanvas
+        ? Colors.white.withValues(alpha: _canvasAlbumOpacity)
+        : scheme.onSurfaceVariant.withValues(alpha: _releaseLineOpacity);
     final artistStyle = theme.textTheme.bodyMedium?.copyWith(
       fontSize: _artistLineSize,
       fontWeight: FontWeight.w400,
       height: _artistLineHeight,
       letterSpacing: 0,
-      color: scheme.onSurface.withValues(alpha: _artistLineOpacity),
+      color: secondaryColor,
     );
 
     void openArtist(ArtistRef artist) {
@@ -527,7 +844,7 @@ class _StageIdentity extends ConsumerWidget {
       if (track.explicit)
         Padding(
           padding: const EdgeInsets.only(right: 6),
-          child: Icon(Icons.explicit, size: 15, color: scheme.onSurfaceVariant),
+          child: Icon(Icons.explicit, size: 15, color: mutedColor),
         ),
       for (var i = 0; i < track.artists.length; i++) ...[
         _LinkText(
@@ -543,7 +860,7 @@ class _StageIdentity extends ConsumerWidget {
       fontWeight: FontWeight.w400,
       height: _releaseLineHeight,
       letterSpacing: _releaseLineTracking,
-      color: scheme.onSurfaceVariant.withValues(alpha: _releaseLineOpacity),
+      color: mutedColor,
     );
     final album = track.album;
     // A single's "album" is the single itself: printing the title a second
@@ -566,95 +883,99 @@ class _StageIdentity extends ConsumerWidget {
         return Center(
           child: SizedBox(
             width: art,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                RepaintBoundary(
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      borderRadius: const BorderRadius.all(
-                        Radius.circular(playerRadius),
-                      ),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.36),
-                          blurRadius: 32,
-                          offset: const Offset(0, 14),
+            child: AnimatedOpacity(
+              opacity: overCanvas ? 0 : 1,
+              duration: const Duration(milliseconds: 360),
+              curve: Curves.easeOut,
+              child: IgnorePointer(
+                ignoring: overCanvas,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    RepaintBoundary(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          borderRadius: const BorderRadius.all(
+                            Radius.circular(playerRadius),
+                          ),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withValues(alpha: 0.36),
+                              blurRadius: 32,
+                              offset: const Offset(0, 14),
+                            ),
+                          ],
                         ),
-                      ],
-                    ),
-                    child: ArtworkImage(
-                      track.displayArtwork,
-                      size: art,
-                      radius: playerRadius,
-                      iconSize: art / 4,
-                      // Same square art the lists show: its bytes are already
-                      // on disk, so opening the player never re-downloads it.
-                      squareCoverKey: track.videoId,
-                    ),
-                  ),
-                ),
-                const SizedBox(height: _coverToIdentityGap),
-                // The identity cross-fades with the track, in step with the
-                // cover and the palette: switching songs is one transition,
-                // not three pops.
-                AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 280),
-                  switchInCurve: Curves.easeOut,
-                  switchOutCurve: Curves.easeIn,
-                  child: Column(
-                    key: ValueKey(track.videoId),
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      // Every line stays one line: the column is as wide as
-                      // the cover, so a wrapped title would push the block
-                      // off the vertical centre it shares with the artwork.
-                      // A line that runs past the edge fades instead.
-                      _FadingLine(
-                        child: Text(
-                          track.title,
-                          style: nowPlayingTitleStyle(context),
-                          maxLines: 1,
+                        child: ArtworkImage(
+                          track.displayArtwork,
+                          size: art,
+                          radius: playerRadius,
+                          iconSize: art / 4,
+                          // Same square art the lists show: its bytes are already
+                          // on disk, so opening the player never re-downloads it.
+                          squareCoverKey: track.videoId,
                         ),
                       ),
-                      if (credits.isNotEmpty) ...[
-                        const SizedBox(height: _titleToArtistGap),
-                        _FadingLine(
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: credits,
+                    ),
+                    const SizedBox(height: _coverToIdentityGap),
+                    // The identity cross-fades with the track, in step with the
+                    // cover and the palette: switching songs is one transition,
+                    // not three pops.
+                    AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 280),
+                      switchInCurve: Curves.easeOut,
+                      switchOutCurve: Curves.easeIn,
+                      child: Column(
+                        key: ValueKey(track.videoId),
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          _FadingLine(
+                            child: Text(
+                              track.title,
+                              style: nowPlayingTitleStyle(
+                                context,
+                              ).copyWith(color: titleColor),
+                              maxLines: 1,
+                            ),
                           ),
-                        ),
-                      ],
-                      if (showAlbum) ...[
-                        const SizedBox(height: _artistToAlbumGap),
-                        _FadingLine(
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                Icons.album_outlined,
-                                size: _albumLineIconSize,
-                                color: scheme.onSurfaceVariant.withValues(
-                                  alpha: _albumIconOpacity,
-                                ),
+                          if (credits.isNotEmpty) ...[
+                            const SizedBox(height: _titleToArtistGap),
+                            _FadingLine(
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: credits,
                               ),
-                              const SizedBox(width: _albumLineIconGap),
-                              _LinkText(
-                                album.name,
-                                style: albumStyle,
-                                onTap: openAlbum,
+                            ),
+                          ],
+                          if (showAlbum) ...[
+                            const SizedBox(height: _artistToAlbumGap),
+                            _FadingLine(
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.album_outlined,
+                                    size: _albumLineIconSize,
+                                    color: mutedColor,
+                                  ),
+                                  const SizedBox(width: _albumLineIconGap),
+                                  _LinkText(
+                                    album.name,
+                                    style: albumStyle,
+                                    onTap: openAlbum,
+                                  ),
+                                ],
                               ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
-              ],
+              ),
             ),
           ),
         );
@@ -935,6 +1256,7 @@ class TransportProgress extends StatelessWidget {
     this.widthFactor = 0.9,
     this.thumbHeight = 48,
     this.labelHorizontalPadding = 0,
+    this.overCanvas = false,
   });
 
   /// The app state whose player position and duration the slider and the
@@ -950,6 +1272,9 @@ class TransportProgress extends StatelessWidget {
 
   /// Inset of the time labels from the row's edges, in logical pixels.
   final double labelHorizontalPadding;
+
+  /// Whether the slider sits over a live Canvas video (boosts label contrast).
+  final bool overCanvas;
 
   @override
   Widget build(BuildContext context) {
@@ -971,7 +1296,9 @@ class TransportProgress extends StatelessWidget {
         wrap(
           Padding(
             padding: EdgeInsets.symmetric(horizontal: labelHorizontalPadding),
-            child: const RepaintBoundary(child: _TimeLabels()),
+            child: RepaintBoundary(
+              child: _TimeLabels(overCanvas: overCanvas),
+            ),
           ),
         ),
       ],
@@ -983,24 +1310,27 @@ class TransportProgress extends StatelessWidget {
 /// so the 2Hz text change re-records only these two labels instead of
 /// the whole transport column layer.
 class _TimeLabels extends ConsumerWidget {
-  const _TimeLabels();
+  const _TimeLabels({required this.overCanvas});
+
+  final bool overCanvas;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final positionMs = ref.watch(playerPositionProvider);
     final durationMs = ref.read(playerStateProvider).durationMs;
+    final baseStyle = Theme.of(context).textTheme.bodySmall;
+    final style = overCanvas
+        ? baseStyle?.copyWith(
+            color: Colors.white.withValues(alpha: _canvasSecondaryAlpha),
+            shadows: nowPlayingCanvasShadows,
+          )
+        : baseStyle;
 
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        Text(
-          formatClock(positionMs),
-          style: Theme.of(context).textTheme.bodySmall,
-        ),
-        Text(
-          formatClock(durationMs),
-          style: Theme.of(context).textTheme.bodySmall,
-        ),
+        Text(formatClock(positionMs), style: style),
+        Text(formatClock(durationMs), style: style),
       ],
     );
   }
@@ -1034,25 +1364,6 @@ class TabsColumn extends ConsumerWidget {
   }
 }
 
-/// The lyrics list's scroll state, shared by the tab strip and the
-/// page it shows.
-class _LyricsScroll {
-  _LyricsScroll() {
-    ctrl.addListener(_remember);
-  }
-
-  /// The list's scroll controller.
-  final ScrollController ctrl = ScrollController();
-
-  /// Where the reader left the lyrics.
-  double offset = 0;
-
-  void dispose() => ctrl.dispose();
-  void _remember() {
-    if (ctrl.hasClients) offset = ctrl.offset;
-  }
-}
-
 class _TabsContent extends ConsumerStatefulWidget {
   const _TabsContent({this.onNavigate, this.initialTab});
 
@@ -1065,7 +1376,7 @@ class _TabsContent extends ConsumerStatefulWidget {
 
 class _TabsContentState extends ConsumerState<_TabsContent>
     with TickerProviderStateMixin {
-  final _LyricsScroll _lyrics = _LyricsScroll();
+  final ScrollController _lyricsScroll = ScrollController();
   late final TabController _tabController;
 
   @override
@@ -1106,7 +1417,7 @@ class _TabsContentState extends ConsumerState<_TabsContent>
               // Lyrics), so disable swipe-to-remove on rows; removal stays in
               // each row's ⋮ menu.
               const _UpNextTab(allowSwipeRemove: false),
-              _LyricsTab(lyrics: _lyrics, tabController: _tabController),
+              _LyricsTab(ctrl: _lyricsScroll, tabController: _tabController),
               _InfoTab(theme: Theme.of(context), onNavigate: widget.onNavigate),
             ],
           ),
@@ -1118,7 +1429,7 @@ class _TabsContentState extends ConsumerState<_TabsContent>
   @override
   void dispose() {
     _tabController.dispose();
-    _lyrics.dispose();
+    _lyricsScroll.dispose();
     super.dispose();
   }
 }
@@ -1140,6 +1451,15 @@ enum NowMenuAction {
 
   /// Flips gapless playback from wherever it stands.
   seamlessPlayback,
+
+  /// Flips Spotify Canvas video backdrops on or off immediately.
+  spotifyCanvas,
+
+  /// Opens the song card modal for the current track.
+  songInfo,
+
+  /// Starts a radio station seeded from the current track.
+  startRadio,
 }
 
 /// Runs a title-row menu action for the current [track].
@@ -1172,7 +1492,151 @@ Future<void> handleNowMenu(
     case NowMenuAction.seamlessPlayback:
       state.config.seamlessPlayback = !state.config.seamlessPlayback;
       state.refreshConfig();
+    case NowMenuAction.spotifyCanvas:
+      state.config.spotifyCanvasEnabled = !state.config.spotifyCanvasEnabled;
+      state.refreshConfig();
+    case NowMenuAction.songInfo:
+      if (context.mounted) unawaited(showSongCard(context, track));
+    case NowMenuAction.startRadio:
+      final result = await state.startRadio(track);
+      if (!context.mounted) return;
+      reportAppMessage(
+        context,
+        result.loaded
+            ? 'Radio started (${result.queued} queued)'
+            : "Couldn't start radio — check your connection.",
+        kind: result.loaded ? AppMessageKind.success : AppMessageKind.failure,
+      );
   }
+}
+
+/// Builds the shared Now Playing overflow menu items so desktop and mobile
+/// always offer the exact same complete set of actions.
+List<Widget> nowMenuItems(
+  BuildContext context, {
+  required AppState state,
+  required Track track,
+  required bool signedIn,
+  required bool libraryAvailable,
+  required bool hasQueue,
+  required bool seamless,
+  required bool spotifyConnected,
+  required bool spotifyCanvasEnabled,
+  required SleepTimerMode sleepMode,
+  required int? sleepEndsAt,
+}) {
+  final download = downloadEntry(state, track);
+
+  return [
+    M3EMenuItemButton(
+      leadingIcon: const Icon(Icons.radio_rounded),
+      onPressed: Haptics.tapThen(
+        () =>
+            unawaited(handleNowMenu(context, NowMenuAction.startRadio, track)),
+      ),
+      child: const Text('Start radio'),
+    ),
+    if (signedIn && libraryAvailable)
+      M3EMenuItemButton(
+        leadingIcon: const Icon(Icons.playlist_add_rounded),
+        onPressed: () => unawaited(state.openPlaylistDialog(track)),
+        child: const Text('Add to playlist'),
+      ),
+    if (download case final entry?)
+      M3EMenuItemButton(
+        leadingIcon: Icon(entry.icon),
+        onPressed: Haptics.tapThen(entry.onTap),
+        child: Text(entry.label, overflow: TextOverflow.ellipsis),
+      ),
+    if (hasQueue)
+      M3EMenuItemButton(
+        leadingIcon: const Icon(Icons.delete_sweep_outlined),
+        onPressed: () => unawaited(
+          handleNowMenu(context, NowMenuAction.clearUpNext, track),
+        ),
+        child: const Text('Clear up next'),
+      ),
+    M3EMenuItemButton(
+      leadingIcon: Icon(
+        seamless
+            ? Icons.check_box_rounded
+            : Icons.check_box_outline_blank_rounded,
+      ),
+      onPressed: () {
+        Haptics.toggle(!seamless);
+        unawaited(
+          handleNowMenu(context, NowMenuAction.seamlessPlayback, track),
+        );
+      },
+      child: const Text('Seamless playback'),
+    ),
+    if (spotifyConnected)
+      M3EMenuItemButton(
+        leadingIcon: Icon(
+          spotifyCanvasEnabled
+              ? Icons.check_box_rounded
+              : Icons.check_box_outline_blank_rounded,
+        ),
+        onPressed: () {
+          Haptics.toggle(!spotifyCanvasEnabled);
+          unawaited(
+            handleNowMenu(context, NowMenuAction.spotifyCanvas, track),
+          );
+        },
+        child: const Text('Spotify Canvas'),
+      ),
+    M3EMenuItemButton(
+      leadingIcon: Icon(
+        sleepMode != SleepTimerMode.off
+            ? Icons.bedtime_rounded
+            : Icons.bedtime_outlined,
+      ),
+      onPressed: () => unawaited(
+        handleNowMenu(context, NowMenuAction.sleepTimer, track),
+      ),
+      child: Text(
+        sleepMenuLabel(sleepMode, sleepEndsAt),
+        overflow: TextOverflow.ellipsis,
+      ),
+    ),
+    M3EMenuItemButton(
+      leadingIcon: const Icon(Icons.open_in_new_rounded),
+      onPressed: Haptics.tapThen(
+        () => unawaited(
+          handleNowMenu(context, NowMenuAction.openYoutube, track),
+        ),
+      ),
+      child: const Text('Open in YouTube'),
+    ),
+    if (shareEntryAvailable())
+      M3EMenuItemButton(
+        leadingIcon: const Icon(Icons.share_rounded),
+        onPressed: Haptics.tapThen(
+          () => unawaited(
+            shareOrCopy(
+              context,
+              shareTextForTrack(track, template: shareTemplateOf(context)),
+              subject: track.title,
+            ),
+          ),
+        ),
+        child: const Text('Share'),
+      ),
+    M3EMenuItemButton(
+      leadingIcon: const Icon(Icons.link_rounded),
+      onPressed: Haptics.tapThen(
+        () => unawaited(handleNowMenu(context, NowMenuAction.shareLink, track)),
+      ),
+      child: const Text('Copy link'),
+    ),
+    M3EMenuItemButton(
+      leadingIcon: const Icon(Icons.info_outline_rounded),
+      onPressed: () => unawaited(
+        handleNowMenu(context, NowMenuAction.songInfo, track),
+      ),
+      child: const Text('Song info'),
+    ),
+  ];
 }
 
 /// Menu label for the sleep timer entry.
@@ -1597,9 +2061,9 @@ void _removeQueueTrack(
 }
 
 class _LyricsTab extends ConsumerWidget {
-  const _LyricsTab({required this.lyrics, required this.tabController});
+  const _LyricsTab({required this.ctrl, required this.tabController});
 
-  final _LyricsScroll lyrics;
+  final ScrollController ctrl;
   final TabController tabController;
 
   @override
@@ -1633,7 +2097,7 @@ class _LyricsTab extends ConsumerWidget {
         ),
         Expanded(
           child: _LyricsBody(
-            ctrl: lyrics.ctrl,
+            ctrl: ctrl,
             large: false,
             tabIndex: _LyricsBody.lyricsTabIndex,
             tabController: tabController,
@@ -1654,6 +2118,7 @@ class _LyricsBody extends ConsumerWidget {
     this.tabController,
     this.textAlign = TextAlign.center,
     this.animateInitialArrival = true,
+    this.fadeEdges = false,
   });
 
   static const int lyricsTabIndex = 1;
@@ -1664,6 +2129,7 @@ class _LyricsBody extends ConsumerWidget {
   final TabController? tabController;
   final TextAlign textAlign;
   final bool animateInitialArrival;
+  final bool fadeEdges;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -1688,6 +2154,7 @@ class _LyricsBody extends ConsumerWidget {
           visibleTabIndex: tabIndex,
           tabController: tabController,
           animateInitialArrival: animateInitialArrival,
+          fadeEdges: fadeEdges,
         ),
       );
     }
@@ -1714,6 +2181,7 @@ class _LyricsBody extends ConsumerWidget {
       visibleTabIndex: tabIndex,
       tabController: tabController,
       animateInitialArrival: animateInitialArrival,
+      fadeEdges: fadeEdges,
     );
   }
 }

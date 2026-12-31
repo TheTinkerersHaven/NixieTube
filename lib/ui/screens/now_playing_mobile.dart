@@ -18,8 +18,6 @@ import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/artwork_image.dart';
 import 'package:nixietube/ui/widgets/haptic_dialog.dart';
 import 'package:nixietube/ui/widgets/more_menu_button.dart';
-import 'package:nixietube/ui/widgets/share_action.dart';
-import 'package:nixietube/ui/widgets/track_row.dart';
 
 /// Mobile full-screen view for Now Playing.
 class NowPlayingMobile extends ConsumerStatefulWidget {
@@ -33,6 +31,7 @@ class NowPlayingMobile extends ConsumerStatefulWidget {
     required this.hasQueue,
     required this.sleepMode,
     required this.sleepEndsAt,
+    this.hasCanvas = false,
   });
 
   /// The track on screen: its cover, title, credits and menu.
@@ -56,6 +55,10 @@ class NowPlayingMobile extends ConsumerStatefulWidget {
   /// When the sleep timer pauses playback, in epoch milliseconds; null
   /// unless `sleepMode` is a fixed duration.
   final int? sleepEndsAt;
+
+  /// Whether a full-bleed Spotify Canvas video is currently visible behind
+  /// the stage, in which case the static square cover fades out.
+  final bool hasCanvas;
 
   @override
   ConsumerState<NowPlayingMobile> createState() => _NowPlayingMobileState();
@@ -86,6 +89,8 @@ const _swipeHapticConfig = M3EHapticConfig(
 /// the artwork, so the budget has to grow with the font.
 const _deckBaseDp = 316.0;
 const _deckPerScaleDp = 160.0;
+const _canvasSecondaryInkAlpha = 0.88;
+const _canvasHeaderButtonSize = 40.0;
 
 /// Height the fixed control deck (title, credits, transport, sheet pill)
 /// needs under the artwork at the current text scale.
@@ -260,93 +265,56 @@ class _NowPlayingMobileState extends ConsumerState<NowPlayingMobile> {
     AppState state,
     Track track,
   ) {
-    final download = downloadEntry(state, track);
+    final config = ref.read(configStateProvider);
 
-    return [
-      M3EMenuItemButton(
-        leadingIcon: const Icon(Icons.link_rounded),
-        onPressed: Haptics.tapThen(
-          () =>
-              unawaited(handleNowMenu(context, NowMenuAction.shareLink, track)),
-        ),
-        child: const Text('Copy link'),
-      ),
-      if (shareEntryAvailable())
-        M3EMenuItemButton(
-          leadingIcon: const Icon(Icons.share_rounded),
-          onPressed: Haptics.tapThen(
-            () => unawaited(
-              shareOrCopy(
-                context,
-                shareTextForTrack(track, template: shareTemplateOf(context)),
-                subject: track.title,
-              ),
-            ),
-          ),
-          child: const Text('Share'),
-        ),
-      M3EMenuItemButton(
-        leadingIcon: const Icon(Icons.open_in_new_rounded),
-        onPressed: Haptics.tapThen(
-          () => unawaited(
-            handleNowMenu(context, NowMenuAction.openYoutube, track),
-          ),
-        ),
-        child: const Text('Open in YouTube'),
-      ),
-      if (widget.signedIn && widget.libraryAvailable)
-        M3EMenuItemButton(
-          leadingIcon: const Icon(Icons.playlist_add_rounded),
-          onPressed: () => unawaited(state.openPlaylistDialog(track)),
-          child: const Text('Add to playlist'),
-        ),
-      if (download case final entry?)
-        M3EMenuItemButton(
-          leadingIcon: Icon(entry.icon),
-          onPressed: Haptics.tapThen(entry.onTap),
-          child: Text(entry.label, overflow: TextOverflow.ellipsis),
-        ),
-      if (widget.hasQueue)
-        M3EMenuItemButton(
-          leadingIcon: const Icon(Icons.delete_sweep_outlined),
-          onPressed: () => unawaited(
-            handleNowMenu(context, NowMenuAction.clearUpNext, track),
-          ),
-          child: const Text('Clear up next'),
-        ),
-      M3EMenuItemButton(
-        leadingIcon: Icon(
-          widget.sleepMode != SleepTimerMode.off
-              ? Icons.bedtime_rounded
-              : Icons.bedtime_outlined,
-        ),
-        onPressed: () => unawaited(
-          handleNowMenu(context, NowMenuAction.sleepTimer, track),
-        ),
-        child: Text(
-          sleepMenuLabel(widget.sleepMode, widget.sleepEndsAt),
-          overflow: TextOverflow.ellipsis,
-        ),
-      ),
-    ];
+    return nowMenuItems(
+      context,
+      state: state,
+      track: track,
+      signedIn: widget.signedIn,
+      libraryAvailable: widget.libraryAvailable,
+      hasQueue: widget.hasQueue,
+      seamless: config.seamlessPlayback,
+      spotifyConnected: config.spotifyConnected,
+      spotifyCanvasEnabled: config.spotifyCanvasEnabled,
+      sleepMode: widget.sleepMode,
+      sleepEndsAt: widget.sleepEndsAt,
+    );
   }
 
   /// The title row's overflow menu. Its entries are rebuilt from the
   /// download state, so reopening it after a download finishes says where
   /// the track stands now.
-  Widget _menuAnchor(BuildContext context, AppState state, Track track) =>
-      MoreMenuButton(
-        menuStyle: const M3EMenuStyle(maxWidth: 320),
-        triggerStyle: IconButton.styleFrom(
-          foregroundColor: Theme.of(context).colorScheme.onSurfaceVariant,
-          visualDensity: VisualDensity.compact,
-        ),
-        sheetTitle: track.title,
-        sheetSubtitle: track.artistNames(),
-        sheetArtworkUrl: track.displayArtwork,
-        sheetSquareCoverKey: track.videoId,
-        menuChildren: _buildMenuItems(context, state, track),
-      );
+  Widget _menuAnchor(BuildContext context, AppState state, Track track) {
+    final overCanvas = widget.hasCanvas;
+    final button = MoreMenuButton(
+      menuStyle: const M3EMenuStyle(maxWidth: 320),
+      triggerStyle: IconButton.styleFrom(
+        foregroundColor: overCanvas
+            ? Colors.white
+            : Theme.of(context).colorScheme.onSurfaceVariant,
+        backgroundColor: overCanvas
+            ? nowPlayingGlass(overCanvas: true)
+            : Colors.transparent,
+        side: overCanvas ? nowPlayingGlassEdge(overCanvas: true) : null,
+        fixedSize: const Size.square(_canvasHeaderButtonSize),
+        minimumSize: const Size.square(_canvasHeaderButtonSize),
+        padding: EdgeInsets.zero,
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        shape: const CircleBorder(),
+      ),
+      sheetTitle: track.title,
+      sheetSubtitle: track.artistNames(),
+      sheetArtworkUrl: track.displayArtwork,
+      sheetSquareCoverKey: track.videoId,
+      menuChildren: _buildMenuItems(context, state, track),
+    );
+
+    return SizedBox.square(
+      dimension: _canvasHeaderButtonSize,
+      child: overCanvas ? NowPlayingFrostedGlass(child: button) : button,
+    );
+  }
 
   @override
   void didChangeDependencies() {
@@ -378,9 +346,32 @@ class _NowPlayingMobileState extends ConsumerState<NowPlayingMobile> {
     final repeatOff = player.repeat == RepeatMode.off;
     final hasDuration = player.durationMs > 0;
 
+    final overCanvas = widget.hasCanvas;
     final sourceName = player.queueSourceName;
-    final actionPillBg = nowPlayingGlass();
-    final actionLayerBg = nowPlayingGlassLayer();
+    final actionPillBg = nowPlayingGlass(overCanvas: overCanvas);
+    final actionLayerBg = nowPlayingGlassLayer(overCanvas: overCanvas);
+    final glassEdge = nowPlayingGlassEdge(overCanvas: overCanvas);
+    final primaryInk = overCanvas ? Colors.white : scheme.onSurface;
+    final secondaryInk = overCanvas
+        ? Colors.white.withValues(alpha: _canvasSecondaryInkAlpha)
+        : scheme.onSurfaceVariant;
+    final shadows = overCanvas ? nowPlayingCanvasShadows : null;
+
+    final closeButton = IconButton(
+      icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 26),
+      tooltip: 'Close',
+      style: IconButton.styleFrom(
+        foregroundColor: overCanvas ? Colors.white : scheme.onSurface,
+        backgroundColor: overCanvas ? actionPillBg : Colors.transparent,
+        side: overCanvas ? glassEdge : null,
+        fixedSize: const Size.square(_canvasHeaderButtonSize),
+        minimumSize: const Size.square(_canvasHeaderButtonSize),
+        padding: EdgeInsets.zero,
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        shape: const CircleBorder(),
+      ),
+      onPressed: Haptics.tapThen(state.closeNow),
+    );
 
     return GestureDetector(
       behavior: HitTestBehavior.translucent,
@@ -394,11 +385,11 @@ class _NowPlayingMobileState extends ConsumerState<NowPlayingMobile> {
           // overflow on right.
           Row(
             children: [
-              IconButton(
-                visualDensity: VisualDensity.compact,
-                icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 26),
-                tooltip: 'Close',
-                onPressed: Haptics.tapThen(state.closeNow),
+              SizedBox.square(
+                dimension: _canvasHeaderButtonSize,
+                child: overCanvas
+                    ? NowPlayingFrostedGlass(child: closeButton)
+                    : closeButton,
               ),
               Expanded(
                 child: Column(
@@ -409,8 +400,9 @@ class _NowPlayingMobileState extends ConsumerState<NowPlayingMobile> {
                       maxLines: 1,
                       textAlign: TextAlign.center,
                       style: text.labelMedium?.copyWith(
-                        color: scheme.onSurfaceVariant,
+                        color: secondaryInk,
                         letterSpacing: 1.1,
+                        shadows: shadows,
                       ),
                     ),
                     const SizedBox(height: 1),
@@ -420,7 +412,9 @@ class _NowPlayingMobileState extends ConsumerState<NowPlayingMobile> {
                       overflow: TextOverflow.ellipsis,
                       textAlign: TextAlign.center,
                       style: text.titleSmall?.copyWith(
+                        color: primaryInk,
                         fontWeight: FontWeight.w700,
+                        shadows: shadows,
                       ),
                     ),
                   ],
@@ -454,13 +448,18 @@ class _NowPlayingMobileState extends ConsumerState<NowPlayingMobile> {
                 final artSize = math.min(maxArtByWidth, maxArtByHeight);
 
                 final artwork = Center(
-                  child: RepaintBoundary(
-                    child: ArtworkImage(
-                      track.displayArtwork,
-                      size: artSize,
-                      radius: playerRadius,
-                      iconSize: artSize / 4,
-                      squareCoverKey: track.videoId,
+                  child: AnimatedOpacity(
+                    opacity: widget.hasCanvas ? 0.0 : 1.0,
+                    duration: const Duration(milliseconds: 300),
+                    curve: Curves.easeOutCubic,
+                    child: RepaintBoundary(
+                      child: ArtworkImage(
+                        track.displayArtwork,
+                        size: artSize,
+                        radius: playerRadius,
+                        iconSize: artSize / 4,
+                        squareCoverKey: track.videoId,
+                      ),
                     ),
                   ),
                 );
@@ -485,8 +484,10 @@ class _NowPlayingMobileState extends ConsumerState<NowPlayingMobile> {
                                   maxLines: 2,
                                   overflow: TextOverflow.ellipsis,
                                   style: text.headlineSmall?.copyWith(
+                                    color: primaryInk,
                                     fontWeight: FontWeight.w700,
                                     height: 1.15,
+                                    shadows: shadows,
                                     fontVariations: const [
                                       FontVariation('ROND', 50),
                                       FontVariation('wdth', 105),
@@ -507,7 +508,8 @@ class _NowPlayingMobileState extends ConsumerState<NowPlayingMobile> {
                                           child: Icon(
                                             Icons.explicit,
                                             size: 15,
-                                            color: scheme.onSurfaceVariant,
+                                            color: secondaryInk,
+                                            shadows: shadows,
                                           ),
                                         ),
                                       for (
@@ -528,7 +530,8 @@ class _NowPlayingMobileState extends ConsumerState<NowPlayingMobile> {
                                           child: Text(
                                             track.artists[i].name,
                                             style: text.bodyMedium?.copyWith(
-                                              color: scheme.onSurfaceVariant,
+                                              color: secondaryInk,
+                                              shadows: shadows,
                                             ),
                                           ),
                                         ),
@@ -536,7 +539,8 @@ class _NowPlayingMobileState extends ConsumerState<NowPlayingMobile> {
                                           Text(
                                             ' • ',
                                             style: text.bodyMedium?.copyWith(
-                                              color: scheme.onSurfaceVariant,
+                                              color: secondaryInk,
+                                              shadows: shadows,
                                             ),
                                           ),
                                       ],
@@ -548,105 +552,109 @@ class _NowPlayingMobileState extends ConsumerState<NowPlayingMobile> {
                           ),
                           if (widget.signedIn) ...[
                             const SizedBox(width: 4),
-                            Container(
-                              height: 44,
-                              padding: const EdgeInsets.all(4),
-                              decoration: BoxDecoration(
-                                color: actionPillBg,
-                                borderRadius: const BorderRadius.all(
-                                  Radius.circular(999),
+                            NowPlayingFrostedGlass(
+                              enabled: overCanvas,
+                              child: Container(
+                                height: 44,
+                                padding: const EdgeInsets.all(4),
+                                decoration: BoxDecoration(
+                                  color: actionPillBg,
+                                  borderRadius: const BorderRadius.all(
+                                    Radius.circular(999),
+                                  ),
+                                  border: Border.fromBorderSide(glassEdge),
                                 ),
-                                border: Border.fromBorderSide(
-                                  nowPlayingGlassEdge(),
-                                ),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  IconButton(
-                                    visualDensity: VisualDensity.compact,
-                                    icon:
-                                        _pendingRating == RatingStatus.like &&
-                                            _pendingVideoId == track.videoId
-                                        ? const SizedBox(
-                                            width: 18,
-                                            height: 18,
-                                            child: M3ELoadingIndicator(),
-                                          )
-                                        : Icon(
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    IconButton(
+                                      visualDensity: VisualDensity.compact,
+                                      icon:
+                                          _pendingRating == RatingStatus.like &&
+                                              _pendingVideoId == track.videoId
+                                          ? const SizedBox(
+                                              width: 18,
+                                              height: 18,
+                                              child: M3ELoadingIndicator(),
+                                            )
+                                          : Icon(
+                                              track.rating == RatingStatus.like
+                                                  ? Icons.thumb_up_rounded
+                                                  : Icons.thumb_up_outlined,
+                                              size: 20,
+                                            ),
+                                      tooltip: track.rating == RatingStatus.like
+                                          ? 'Remove like'
+                                          : 'Like',
+                                      style: IconButton.styleFrom(
+                                        foregroundColor:
                                             track.rating == RatingStatus.like
-                                                ? Icons.thumb_up_rounded
-                                                : Icons.thumb_up_outlined,
-                                            size: 20,
-                                          ),
-                                    tooltip: track.rating == RatingStatus.like
-                                        ? 'Remove like'
-                                        : 'Like',
-                                    style: IconButton.styleFrom(
-                                      foregroundColor:
-                                          track.rating == RatingStatus.like
-                                          ? scheme.primary
-                                          : scheme.onSurface,
-                                      fixedSize: const Size(36, 36),
+                                            ? scheme.primary
+                                            : scheme.onSurface,
+                                        fixedSize: const Size(36, 36),
+                                      ),
+                                      onPressed: _pendingRating != null
+                                          ? null
+                                          : () {
+                                              final next =
+                                                  track.rating ==
+                                                      RatingStatus.like
+                                                  ? RatingStatus.indifferent
+                                                  : RatingStatus.like;
+                                              Haptics.toggle(
+                                                next !=
+                                                    RatingStatus.indifferent,
+                                              );
+                                              unawaited(_rate(next));
+                                            },
                                     ),
-                                    onPressed: _pendingRating != null
-                                        ? null
-                                        : () {
-                                            final next =
-                                                track.rating ==
-                                                    RatingStatus.like
-                                                ? RatingStatus.indifferent
-                                                : RatingStatus.like;
-                                            Haptics.toggle(
-                                              next != RatingStatus.indifferent,
-                                            );
-                                            unawaited(_rate(next));
-                                          },
-                                  ),
-                                  const SizedBox(width: 4),
-                                  IconButton(
-                                    visualDensity: VisualDensity.compact,
-                                    icon:
-                                        _pendingRating ==
-                                                RatingStatus.dislike &&
-                                            _pendingVideoId == track.videoId
-                                        ? const SizedBox(
-                                            width: 18,
-                                            height: 18,
-                                            child: M3ELoadingIndicator(),
-                                          )
-                                        : Icon(
-                                            track.rating == RatingStatus.dislike
-                                                ? Icons.thumb_down_rounded
-                                                : Icons.thumb_down_outlined,
-                                            size: 20,
-                                          ),
-                                    tooltip:
-                                        track.rating == RatingStatus.dislike
-                                        ? 'Remove dislike'
-                                        : 'Dislike',
-                                    style: IconButton.styleFrom(
-                                      foregroundColor:
+                                    const SizedBox(width: 4),
+                                    IconButton(
+                                      visualDensity: VisualDensity.compact,
+                                      icon:
+                                          _pendingRating ==
+                                                  RatingStatus.dislike &&
+                                              _pendingVideoId == track.videoId
+                                          ? const SizedBox(
+                                              width: 18,
+                                              height: 18,
+                                              child: M3ELoadingIndicator(),
+                                            )
+                                          : Icon(
+                                              track.rating ==
+                                                      RatingStatus.dislike
+                                                  ? Icons.thumb_down_rounded
+                                                  : Icons.thumb_down_outlined,
+                                              size: 20,
+                                            ),
+                                      tooltip:
                                           track.rating == RatingStatus.dislike
-                                          ? scheme.primary
-                                          : scheme.onSurface,
-                                      fixedSize: const Size(36, 36),
+                                          ? 'Remove dislike'
+                                          : 'Dislike',
+                                      style: IconButton.styleFrom(
+                                        foregroundColor:
+                                            track.rating == RatingStatus.dislike
+                                            ? scheme.primary
+                                            : scheme.onSurface,
+                                        fixedSize: const Size(36, 36),
+                                      ),
+                                      onPressed: _pendingRating != null
+                                          ? null
+                                          : () {
+                                              final next =
+                                                  track.rating ==
+                                                      RatingStatus.dislike
+                                                  ? RatingStatus.indifferent
+                                                  : RatingStatus.dislike;
+                                              Haptics.toggle(
+                                                next !=
+                                                    RatingStatus.indifferent,
+                                              );
+                                              unawaited(_rate(next));
+                                            },
                                     ),
-                                    onPressed: _pendingRating != null
-                                        ? null
-                                        : () {
-                                            final next =
-                                                track.rating ==
-                                                    RatingStatus.dislike
-                                                ? RatingStatus.indifferent
-                                                : RatingStatus.dislike;
-                                            Haptics.toggle(
-                                              next != RatingStatus.indifferent,
-                                            );
-                                            unawaited(_rate(next));
-                                          },
-                                  ),
-                                ],
+                                  ],
+                                ),
                               ),
                             ),
                           ],
@@ -661,6 +669,7 @@ class _NowPlayingMobileState extends ConsumerState<NowPlayingMobile> {
                         widthFactor: 1.0,
                         thumbHeight: 34,
                         labelHorizontalPadding: sideInset,
+                        overCanvas: overCanvas,
                       ),
                     const SizedBox(height: 12),
                     // Playback Controls Row
@@ -669,11 +678,9 @@ class _NowPlayingMobileState extends ConsumerState<NowPlayingMobile> {
                       children: [
                         IconButton(
                           visualDensity: VisualDensity.compact,
-                          icon: const Icon(Icons.shuffle_rounded),
+                          icon: Icon(Icons.shuffle_rounded, shadows: shadows),
                           tooltip: 'Shuffle',
-                          color: shuffle
-                              ? scheme.primary
-                              : scheme.onSurfaceVariant,
+                          color: shuffle ? scheme.primary : secondaryInk,
                           onPressed: loading
                               ? null
                               : () {
@@ -682,14 +689,15 @@ class _NowPlayingMobileState extends ConsumerState<NowPlayingMobile> {
                                 },
                         ),
                         IconButton(
-                          icon: const Icon(
+                          icon: Icon(
                             Icons.skip_previous_rounded,
                             size: 40,
+                            shadows: shadows,
                           ),
                           tooltip: 'Previous',
                           style: IconButton.styleFrom(
                             minimumSize: const Size(56, 56),
-                            foregroundColor: scheme.onSurface,
+                            foregroundColor: primaryInk,
                           ),
                           onPressed: loading
                               ? null
@@ -732,11 +740,15 @@ class _NowPlayingMobileState extends ConsumerState<NowPlayingMobile> {
                             ),
                           ),
                         IconButton(
-                          icon: const Icon(Icons.skip_next_rounded, size: 40),
+                          icon: Icon(
+                            Icons.skip_next_rounded,
+                            size: 40,
+                            shadows: shadows,
+                          ),
                           tooltip: 'Next',
                           style: IconButton.styleFrom(
                             minimumSize: const Size(56, 56),
-                            foregroundColor: scheme.onSurface,
+                            foregroundColor: primaryInk,
                           ),
                           onPressed: loading
                               ? null
@@ -748,11 +760,10 @@ class _NowPlayingMobileState extends ConsumerState<NowPlayingMobile> {
                             repeatOne
                                 ? Icons.repeat_one_rounded
                                 : Icons.repeat_rounded,
+                            shadows: shadows,
                           ),
                           tooltip: 'Repeat',
-                          color: repeatOff
-                              ? scheme.onSurfaceVariant
-                              : scheme.primary,
+                          color: repeatOff ? secondaryInk : scheme.primary,
                           onPressed: loading
                               ? null
                               : Haptics.tapThen(
@@ -764,69 +775,81 @@ class _NowPlayingMobileState extends ConsumerState<NowPlayingMobile> {
                   ],
                 );
 
-                // The margin sits outside the pill's decoration, as the
-                // Padding it replaces did.
-                final bottomActions = Container(
-                  margin: const EdgeInsets.only(
+                // The padding sits outside the frosted clip so the backdrop
+                // blur hugs the pill's own rounded edge.
+                final bottomActions = Padding(
+                  padding: const EdgeInsets.only(
                     left: sideInset,
                     right: sideInset,
                     bottom: 4,
                   ),
-                  height: 52,
-                  padding: const EdgeInsets.all(4),
-                  decoration: BoxDecoration(
-                    color: actionPillBg,
-                    borderRadius: const BorderRadius.all(Radius.circular(999)),
-                    border: Border.fromBorderSide(nowPlayingGlassEdge()),
-                  ),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: FilledButton.tonalIcon(
-                          onPressed: () => _openSheet(context),
-                          style: FilledButton.styleFrom(
-                            backgroundColor: actionLayerBg,
-                            foregroundColor: scheme.onSurface,
-                            fixedSize: const Size.fromHeight(44),
-                            padding: EdgeInsets.zero,
-                            shape: const StadiumBorder(),
-                          ),
-                          icon: const Icon(Icons.queue_music_rounded, size: 18),
-                          label: const Text('Up next'),
+                  child: NowPlayingFrostedGlass(
+                    enabled: overCanvas,
+                    child: Container(
+                      height: 52,
+                      padding: const EdgeInsets.all(4),
+                      decoration: BoxDecoration(
+                        color: actionPillBg,
+                        borderRadius: const BorderRadius.all(
+                          Radius.circular(999),
                         ),
+                        border: Border.fromBorderSide(glassEdge),
                       ),
-                      const SizedBox(width: 4),
-                      Expanded(
-                        child: FilledButton.tonalIcon(
-                          onPressed: () => _openSheet(context, initialTab: 1),
-                          style: FilledButton.styleFrom(
-                            backgroundColor: actionLayerBg,
-                            foregroundColor: scheme.onSurface,
-                            fixedSize: const Size.fromHeight(44),
-                            padding: EdgeInsets.zero,
-                            shape: const StadiumBorder(),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: FilledButton.tonalIcon(
+                              onPressed: () => _openSheet(context),
+                              style: FilledButton.styleFrom(
+                                backgroundColor: actionLayerBg,
+                                foregroundColor: primaryInk,
+                                fixedSize: const Size.fromHeight(44),
+                                padding: EdgeInsets.zero,
+                                shape: const StadiumBorder(),
+                              ),
+                              icon: const Icon(
+                                Icons.queue_music_rounded,
+                                size: 18,
+                              ),
+                              label: const Text('Up next'),
+                            ),
                           ),
-                          icon: const Icon(Icons.lyrics_rounded, size: 18),
-                          label: const Text('Lyrics'),
-                        ),
+                          const SizedBox(width: 4),
+                          Expanded(
+                            child: FilledButton.tonalIcon(
+                              onPressed: () =>
+                                  _openSheet(context, initialTab: 1),
+                              style: FilledButton.styleFrom(
+                                backgroundColor: actionLayerBg,
+                                foregroundColor: primaryInk,
+                                fixedSize: const Size.fromHeight(44),
+                                padding: EdgeInsets.zero,
+                                shape: const StadiumBorder(),
+                              ),
+                              icon: const Icon(Icons.lyrics_rounded, size: 18),
+                              label: const Text('Lyrics'),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Center(
+                            child: IconButton(
+                              onPressed: () =>
+                                  _openSheet(context, initialTab: 2),
+                              tooltip: 'Info',
+                              style: IconButton.styleFrom(
+                                backgroundColor: actionLayerBg,
+                                foregroundColor: primaryInk,
+                                fixedSize: const Size(44, 44),
+                              ),
+                              icon: const Icon(
+                                Icons.info_outline_rounded,
+                                size: 18,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
-                      const SizedBox(width: 4),
-                      Center(
-                        child: IconButton(
-                          onPressed: () => _openSheet(context, initialTab: 2),
-                          tooltip: 'Info',
-                          style: IconButton.styleFrom(
-                            backgroundColor: actionLayerBg,
-                            foregroundColor: scheme.onSurface,
-                            fixedSize: const Size(44, 44),
-                          ),
-                          icon: const Icon(
-                            Icons.info_outline_rounded,
-                            size: 18,
-                          ),
-                        ),
-                      ),
-                    ],
+                    ),
                   ),
                 );
 
@@ -876,14 +899,10 @@ class _NowPlayingMobileState extends ConsumerState<NowPlayingMobile> {
     // a layout that has no sheets.
     final route = _sheetRoute;
     final navigator = _navigator;
-    if (route != null && navigator != null) {
+    if (route != null && navigator != null && route.isActive) {
       _sheetOpen = false;
       _sheetRoute = null;
-      if (route.isCurrent) {
-        navigator.pop();
-      } else if (route.isActive) {
-        navigator.removeRoute(route);
-      }
+      navigator.removeRoute(route);
     }
     super.dispose();
   }

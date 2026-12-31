@@ -57,25 +57,30 @@ class AppShellMobile extends StatelessWidget {
               MediaQuery.removePadding(
                 context: context,
                 removeTop: true,
-                child: NavigationBar(
-                  height: mobileNavHeight,
-                  maintainBottomViewPadding: true,
-                  selectedIndex: navIndex ?? 0,
-                  onDestinationSelected: (i) => onNavTap(context, i),
-                  destinations: const [
-                    NavigationDestination(
-                      icon: Icon(Icons.home_rounded),
-                      label: 'Home',
-                    ),
-                    NavigationDestination(
-                      icon: Icon(Icons.search_rounded),
-                      label: 'Search',
-                    ),
-                    NavigationDestination(
-                      icon: Icon(Icons.library_music_rounded),
-                      label: 'Library',
-                    ),
-                  ],
+                child: ClipRRect(
+                  borderRadius: const BorderRadius.vertical(
+                    top: Radius.circular(ExpressiveCorners.largeIncreased),
+                  ),
+                  child: NavigationBar(
+                    height: mobileNavHeight,
+                    maintainBottomViewPadding: true,
+                    selectedIndex: navIndex ?? 0,
+                    onDestinationSelected: (i) => onNavTap(context, i),
+                    destinations: const [
+                      NavigationDestination(
+                        icon: Icon(Icons.home_rounded),
+                        label: 'Home',
+                      ),
+                      NavigationDestination(
+                        icon: Icon(Icons.search_rounded),
+                        label: 'Search',
+                      ),
+                      NavigationDestination(
+                        icon: Icon(Icons.library_music_rounded),
+                        label: 'Library',
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ],

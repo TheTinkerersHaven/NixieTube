@@ -11,6 +11,7 @@ import 'package:nixietube/sys/platform_features.dart'
     show currentPlatform, isDesktop;
 import 'package:nixietube/ui/theme.dart' show isCompactLayout;
 import 'package:nixietube/ui/widgets/artwork_image.dart';
+import 'package:nixietube/ui/widgets/haptic_dialog.dart' show showHapticSheet;
 
 /// Top corner radius of the M3 modal action sheet.
 const double _sheetRadius = 28;
@@ -37,6 +38,9 @@ bool useMobileActionSheet(BuildContext context) =>
 /// Opens a Material 3 modal bottom sheet presenting [menuItems] (typically
 /// `M3EMenuItemButton`s built by the existing menu helpers) with an optional
 /// item header ([title], [subtitle], [artworkUrl]).
+///
+/// When the viewport widens into the desktop layout while the sheet is open,
+/// the sheet is dismissed immediately.
 Future<void> showActionSheet(
   BuildContext context, {
   required List<Widget> menuItems,
@@ -47,7 +51,7 @@ Future<void> showActionSheet(
   VoidCallback? onClose,
 }) {
   final scheme = Theme.of(context).colorScheme;
-  final opened = showModalBottomSheet<void>(
+  final opened = showHapticSheet<void>(
     context: context,
     useRootNavigator: true,
     isScrollControlled: true,
@@ -69,7 +73,7 @@ Future<void> showActionSheet(
   return opened.whenComplete(() => onClose?.call());
 }
 
-class _ActionSheetBody extends StatelessWidget {
+class _ActionSheetBody extends StatefulWidget {
   const _ActionSheetBody({
     required this.menuItems,
     this.title,
@@ -85,14 +89,46 @@ class _ActionSheetBody extends StatelessWidget {
   final String? squareCoverKey;
 
   @override
+  State<_ActionSheetBody> createState() => _ActionSheetBodyState();
+}
+
+class _ActionSheetBodyState extends State<_ActionSheetBody> {
+  ModalRoute<void>? _route;
+  NavigatorState? _navigator;
+  bool _dismissing = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _navigator = Navigator.of(context, rootNavigator: true);
+    _route = ModalRoute.of(context);
+    if (!useMobileActionSheet(context) && !_dismissing) {
+      _dismissing = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (useMobileActionSheet(context)) {
+          _dismissing = false;
+
+          return;
+        }
+        final route = _route;
+        final navigator = _navigator;
+        if (route != null && navigator != null && route.isActive) {
+          navigator.removeRoute(route);
+        }
+      });
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final text = theme.textTheme;
     final maxHeight =
         MediaQuery.sizeOf(context).height * _maxSheetHeightFraction;
-    final cleanTitle = title?.trim() ?? '';
-    final cleanSubtitle = subtitle?.trim() ?? '';
+    final cleanTitle = widget.title?.trim() ?? '';
+    final cleanSubtitle = widget.subtitle?.trim() ?? '';
     final hasHeader = cleanTitle.isNotEmpty || cleanSubtitle.isNotEmpty;
 
     return ConstrainedBox(
@@ -108,10 +144,11 @@ class _ActionSheetBody extends StatelessWidget {
                 padding: const EdgeInsets.only(left: 20, right: 20, bottom: 14),
                 child: Row(
                   children: [
-                    if (artworkUrl != null || squareCoverKey != null) ...[
+                    if (widget.artworkUrl != null ||
+                        widget.squareCoverKey != null) ...[
                       ArtworkImage(
-                        artworkUrl,
-                        squareCoverKey: squareCoverKey,
+                        widget.artworkUrl,
+                        squareCoverKey: widget.squareCoverKey,
                       ),
                       const SizedBox(width: 14),
                     ],
@@ -160,7 +197,8 @@ class _ActionSheetBody extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    for (final item in menuItems) _buildEntry(context, item),
+                    for (final item in widget.menuItems)
+                      _buildEntry(context, item),
                   ],
                 ),
               ),

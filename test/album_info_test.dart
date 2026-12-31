@@ -240,8 +240,8 @@ void main() {
 
     expect(find.text('A landmark record.'), findsOneWidget);
     expect(find.text('About'), findsOneWidget);
-    expect(find.text('Genres'), findsOneWidget);
-    expect(find.text('Electronic, Disco'), findsOneWidget);
+    expect(find.text('Electronic'), findsOneWidget);
+    expect(find.text('Disco'), findsOneWidget);
     // The facts are still single after the rebuild.
     expect(find.text('Year'), findsOneWidget);
     expect(find.text('Type'), findsOneWidget);

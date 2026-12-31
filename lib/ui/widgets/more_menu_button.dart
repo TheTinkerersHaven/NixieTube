@@ -12,6 +12,7 @@ import 'dart:async' show unawaited;
 import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/ui/widgets/action_sheet.dart';
+import 'package:nixietube/ui/widgets/track_menu_scope.dart';
 
 /// The app's standard ⋮: a transparent icon button with the neutral
 /// [Icons.more_vert_rounded] and a 'More actions' tooltip.
@@ -132,8 +133,30 @@ class _MoreMenuButtonState extends State<MoreMenuButton> {
         color: color,
         style: widget.triggerStyle,
         tooltip: widget.tooltip,
-        onPressed: () =>
-            controller.isOpen ? controller.close() : controller.open(),
+        onPressed: () {
+          final box = context.findRenderObject() as RenderBox?;
+          if (box != null && box.hasSize) {
+            final anchorBottomRight = box.localToGlobal(
+              Offset(box.size.width, box.size.height),
+            );
+            if (openRootContextMenu(
+              context,
+              items: widget.menuChildren,
+              globalPosition: anchorBottomRight,
+              style: widget.menuStyle,
+              onClose: widget.onClose,
+            )) {
+              widget.onOpen?.call();
+
+              return;
+            }
+          }
+          if (controller.isOpen) {
+            controller.close();
+          } else {
+            controller.open();
+          }
+        },
       ),
     );
   }

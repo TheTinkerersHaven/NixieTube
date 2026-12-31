@@ -1,4 +1,4 @@
-import 'dart:async' show Stream, unawaited;
+import 'dart:async' show Stream, Timer, unawaited;
 import 'dart:io' show Platform, exit;
 import 'dart:ui' show PlatformDispatcher;
 
@@ -40,6 +40,7 @@ import 'package:nixietube/ui/widgets/js_solver_host.dart';
 import 'package:nixietube/ui/widgets/player_dock.dart';
 import 'package:nixietube/ui/widgets/track_menu_scope.dart';
 import 'package:skeletonizer/skeletonizer.dart';
+import 'package:video_player_media_kit/video_player_media_kit.dart';
 
 /// Image cache ceilings, in megabytes: a desktop keeps more covers around
 /// than a phone needs.
@@ -51,6 +52,10 @@ const _audioBufferMb = 8;
 
 /// Radix of the hex ARGB the accent log prints.
 const _hexRadix = 16;
+
+/// Short settle delay before forcing a second frame after restoring a hidden
+/// Wayland window from the tray.
+const _waylandRestoreRedrawDelay = Duration(milliseconds: 80);
 
 /// Caps the in-memory image cache. `maximumSizeBytes` is the memory bound;
 /// `maximumSize` (entry count) is left at its default — setting it to a byte
@@ -144,6 +149,11 @@ void main(List<String> args) async {
   // registers the plugin, which is why it sits above ensureInitialized.
   JustAudioMediaKit.bufferSize = _audioBufferMb * 1024 * 1024;
   JustAudioMediaKit.ensureInitialized();
+  // Register media_kit as the Linux video_player backend for Spotify Canvas
+  // loops (Android uses ExoPlayer natively via video_player_android).
+  if (platform == AppPlatform.linux) {
+    VideoPlayerMediaKit.ensureInitialized(linux: true);
+  }
   // Opens the next entry of the two-track window while the current one
   // plays, so the handover at a track boundary is already buffered.
   JustAudioMediaKit.prefetchPlaylist = true;
@@ -289,6 +299,24 @@ void main(List<String> args) async {
       controller: player,
       onQuit: quitApp,
       scheme: state.displayScheme,
+      onVisibilityChanged: (visible) {
+        container
+            .read(desktopWindowVisibleProvider.notifier)
+            .setVisible(
+              visible,
+            );
+        if (visible) {
+          // On Wayland, restoring from tray can leave a black surface until
+          // a new frame is committed. Force one immediately and one slightly
+          // after mapping finishes.
+          WidgetsBinding.instance.scheduleForcedFrame();
+          Timer(_waylandRestoreRedrawDelay, () {
+            if (container.read(desktopWindowVisibleProvider)) {
+              WidgetsBinding.instance.scheduleForcedFrame();
+            }
+          });
+        }
+      },
     );
     unawaited(tray.start().catchError((_) {}));
   }

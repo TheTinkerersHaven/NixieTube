@@ -1,10 +1,7 @@
-// Album info dialog: the album's summary (YouTube Music's own, or
-// Wikipedia's when the page carries none), plus year, release type,
-// runtime, track count, artist and genres, with the release facts — date,
-// label, country — that MusicBrainz reports and Deezer fills in for a
-// release the community database has not catalogued. Opened from the album
-// page's ⋮ menu or the card right-click menu; same AlertDialog shell the
-// song-info panel uses.
+// Album info view: quick-stats strip (year, type, tracks/runtime), genre
+// chips, grouped release details (artist, release date, label, country), and
+// an editorial About card (YouTube Music's description or Wikipedia prose),
+// built from the shared M3 Expressive components in `song_info.dart`.
 
 import 'package:flutter/widgets.dart' as fm;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -15,26 +12,19 @@ import 'package:nixietube/sys/facts.dart';
 import 'package:nixietube/sys/musicbrainz.dart' show MusicBrainzRelease;
 import 'package:nixietube/ui/format.dart' show formatReleaseDate;
 import 'package:nixietube/ui/state/service_providers.dart';
+import 'package:nixietube/ui/widgets/haptic_dialog.dart';
+import 'package:nixietube/ui/widgets/song_info.dart';
 import 'package:silky_scroll/silky_scroll.dart';
 
-/// Padding around the loading shapes that stand in for the facts while the
-/// sources answer.
-const _loadingPadding = 8.0;
-
-/// How large the loading shapes are drawn.
-const _loadingSize = 36.0;
-
-/// Label for a [ReleaseKind], falling back to its enum name.
-String _kindLabel(ReleaseKind? kind) {
-  if (kind == null) return '';
-
-  return kind.label;
-}
-
-/// The length of the album's tracks, e.g. `2 hr 34 min` or `38 min`.
 /// Seconds in an hour: track lengths are stored in seconds.
 const _secondsPerHour = 3600;
+const _emptyIconSize = 36.0;
+const _emptyIconAlpha = 0.55;
 
+/// Label for a [ReleaseKind], or empty when unclassified.
+String _kindLabel(ReleaseKind? kind) => kind?.label ?? '';
+
+/// The length of the album's tracks, e.g. `2 hr 34 min` or `38 min`.
 String _totalRuntime(List<Track> tracks) {
   var total = 0;
   for (final t in tracks) {
@@ -50,8 +40,7 @@ String _totalRuntime(List<Track> tracks) {
   return '${minutes < 1 ? 1 : minutes} min';
 }
 
-/// The album info dialog's body: the summary and the release facts, looked up
-/// while it opens.
+/// The album info modal body: stats strip, genres, release details, and About.
 class AlbumInfoView extends ConsumerStatefulWidget {
   /// Creates the view for [album], with [artist] driving the lookups.
   const AlbumInfoView({
@@ -114,111 +103,6 @@ class _AlbumInfoViewState extends ConsumerState<AlbumInfoView> {
     _future = facts.albumFacts(artist, album, year: widget.album.year);
   }
 
-  Widget _row(
-    BuildContext context,
-    ThemeData theme,
-    String label,
-    String value,
-  ) => _infoRow(theme, label, value);
-
-  /// Renders the assembled rows. A spinner shows only when the album
-  /// carries nothing at all yet and the lookup is still running, so the
-  /// dialog is never blank-but-alive; once the facts render the panel is
-  /// complete and no overlay is needed.
-  Widget _buildBody(ThemeData theme, List<Widget> rows, bool loading) {
-    if (rows.isEmpty) {
-      if (loading) {
-        return Center(
-          child: M3ELoadingIndicator(
-            constraints: const BoxConstraints.tightFor(
-              width: _loadingSize,
-              height: _loadingSize,
-            ),
-            color: theme.colorScheme.onSurfaceVariant,
-          ),
-        );
-      }
-
-      return Center(
-        child: Text(
-          'No info available.',
-          style: theme.textTheme.bodyMedium?.copyWith(
-            color: theme.colorScheme.onSurfaceVariant,
-          ),
-        ),
-      );
-    }
-
-    return _list(theme, rows);
-  }
-
-  /// Year, release kind, track count and runtime; artist when the page
-  /// carried one.
-  void _appendFacts(AlbumDetail album, List<Widget> rows, ThemeData theme) {
-    final year = album.year.trim();
-    if (year.isNotEmpty) {
-      rows.add(_row(context, theme, 'Year', year));
-    }
-    final kind = _kindLabel(album.kind);
-    if (kind.isNotEmpty) {
-      rows.add(_row(context, theme, 'Type', kind));
-    }
-    final count = album.tracks.length;
-    if (count > 0) {
-      final runtime = _totalRuntime(album.tracks);
-      final value = runtime.isEmpty
-          ? '$count songs'
-          : '$count songs · $runtime';
-      rows.add(_row(context, theme, 'Tracks', value));
-    }
-    final artist = widget.artist?.name.trim() ?? '';
-    if (artist.isNotEmpty) {
-      rows.add(_row(context, theme, 'Artist', artist));
-    }
-  }
-
-  /// Adds the release facts (date, label, country, type) when a source knows
-  /// the release.
-  void _appendRelease(
-    List<Widget> rows,
-    ThemeData theme,
-    MusicBrainzRelease? release,
-  ) {
-    if (release == null) return;
-    final type = [
-      if (release.primaryType.isNotEmpty) release.primaryType,
-      ...release.secondaryTypes,
-    ].join(' · ');
-    if (release.date.isNotEmpty) {
-      rows.add(
-        _row(context, theme, 'Released', formatReleaseDate(release.date)),
-      );
-    }
-    if (release.label.isNotEmpty) {
-      rows.add(_row(context, theme, 'Label', release.label));
-    }
-    if (release.country.isNotEmpty) {
-      rows.add(_row(context, theme, 'Country', release.country));
-    }
-    // Only when YouTube Music didn't classify the release itself.
-    if (widget.album.kind == null && type.isNotEmpty) {
-      rows.add(_row(context, theme, 'Type', type));
-    }
-  }
-
-  Widget _list(ThemeData theme, List<Widget> rows) {
-    return fm.SelectableRegion(
-      selectionControls: emptyTextSelectionControls,
-      child: SilkyListView(
-        scrollSpeed: 1.5,
-        silkyScrollDuration: const Duration(milliseconds: 700),
-        animationCurve: Curves.easeOutQuart,
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        children: rows,
-      ),
-    );
-  }
-
   @override
   void didUpdateWidget(covariant AlbumInfoView oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -229,47 +113,235 @@ class _AlbumInfoViewState extends ConsumerState<AlbumInfoView> {
     if (oldArtist != newArtist || oldTitle != newTitle) _load();
   }
 
+  List<Widget> _buildStatTiles(ThemeData theme, AlbumDetail album) {
+    final tiles = <Widget>[];
+    final year = album.year.trim();
+    if (year.isNotEmpty) {
+      tiles.add(
+        Expanded(
+          child: InfoStatTile(
+            theme: theme,
+            icon: Icons.calendar_today_rounded,
+            label: 'Year',
+            value: year,
+          ),
+        ),
+      );
+    }
+    final kind = _kindLabel(album.kind);
+    if (kind.isNotEmpty) {
+      tiles.add(
+        Expanded(
+          child: InfoStatTile(
+            theme: theme,
+            icon: Icons.album_outlined,
+            label: 'Type',
+            value: kind,
+          ),
+        ),
+      );
+    }
+    final count = album.tracks.length;
+    if (count > 0) {
+      final runtime = _totalRuntime(album.tracks);
+      final value = runtime.isEmpty
+          ? '$count songs'
+          : '$count songs · $runtime';
+      tiles.add(
+        Expanded(
+          child: InfoStatTile(
+            theme: theme,
+            icon: Icons.queue_music_rounded,
+            label: 'Tracks',
+            value: value,
+          ),
+        ),
+      );
+    }
+
+    return tiles;
+  }
+
+  List<InfoDetailEntry> _buildDetails(
+    AlbumDetail album,
+    MusicBrainzRelease? release,
+  ) {
+    final entries = <InfoDetailEntry>[];
+    final artist = widget.artist?.name.trim() ?? '';
+    if (artist.isNotEmpty) {
+      entries.add((
+        icon: Icons.person_outline_rounded,
+        label: 'Artist',
+        value: artist,
+      ));
+    }
+    if (release != null) {
+      final type = [
+        if (release.primaryType.isNotEmpty) release.primaryType,
+        ...release.secondaryTypes,
+      ].join(' · ');
+      if (release.date.isNotEmpty) {
+        entries.add((
+          icon: Icons.event_rounded,
+          label: 'Released',
+          value: formatReleaseDate(release.date),
+        ));
+      }
+      if (release.label.isNotEmpty) {
+        entries.add((
+          icon: Icons.business_outlined,
+          label: 'Label',
+          value: release.label,
+        ));
+      }
+      if (release.country.isNotEmpty) {
+        entries.add((
+          icon: Icons.public_rounded,
+          label: 'Country',
+          value: release.country,
+        ));
+      }
+      // Only when YouTube Music didn't classify the release itself.
+      if (album.kind == null && type.isNotEmpty) {
+        entries.add((
+          icon: Icons.album_outlined,
+          label: 'Type',
+          value: type,
+        ));
+      }
+    }
+
+    return entries;
+  }
+
+  Widget _buildContent(
+    ThemeData theme, {
+    required AlbumDetail album,
+    required AlbumFacts facts,
+    required bool loading,
+  }) {
+    final ytDescription = album.description.trim();
+    final aboutText = ytDescription.isNotEmpty
+        ? ytDescription
+        : facts.about.trim();
+    final statTiles = _buildStatTiles(theme, album);
+    final details = _buildDetails(album, facts.release);
+    final hasAny =
+        statTiles.isNotEmpty ||
+        facts.genres.isNotEmpty ||
+        details.isNotEmpty ||
+        aboutText.isNotEmpty;
+
+    if (!hasAny) {
+      if (loading) {
+        return Center(
+          child: M3ELoadingIndicator(
+            constraints: const BoxConstraints.tightFor(
+              width: infoLoadingIndicatorSize,
+              height: infoLoadingIndicatorSize,
+            ),
+            color: theme.colorScheme.onSurfaceVariant,
+          ),
+        );
+      }
+
+      return Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.info_outline_rounded,
+              size: _emptyIconSize,
+              color: theme.colorScheme.onSurfaceVariant.withValues(
+                alpha: _emptyIconAlpha,
+              ),
+            ),
+            const SizedBox(height: 10),
+            Text(
+              'No info available.',
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final sections = <Widget>[];
+    if (statTiles.isNotEmpty) {
+      sections.add(
+        Row(
+          children: [
+            for (var i = 0; i < statTiles.length; i++) ...[
+              if (i > 0) const SizedBox(width: infoStatGap),
+              statTiles[i],
+            ],
+          ],
+        ),
+      );
+    }
+    if (facts.genres.isNotEmpty) {
+      if (sections.isNotEmpty) {
+        sections.add(const SizedBox(height: infoSectionGap));
+      }
+      sections.add(InfoGenreChips(theme: theme, genres: facts.genres));
+    }
+    if (details.isNotEmpty) {
+      if (sections.isNotEmpty) {
+        sections.add(const SizedBox(height: infoSectionGap));
+      }
+      sections.add(InfoDetailsCard(theme: theme, entries: details));
+    }
+    if (aboutText.isNotEmpty) {
+      if (sections.isNotEmpty) {
+        sections.add(const SizedBox(height: infoSectionGap));
+      }
+      sections.add(InfoAboutCard(theme: theme, text: aboutText));
+    }
+    if (loading) {
+      sections.add(
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: infoSectionGap),
+          child: Center(
+            child: M3ELoadingIndicator(
+              constraints: const BoxConstraints.tightFor(
+                width: infoLoadingIndicatorSize,
+                height: infoLoadingIndicatorSize,
+              ),
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ),
+      );
+    }
+
+    return fm.SelectableRegion(
+      selectionControls: emptyTextSelectionControls,
+      child: SilkyListView(
+        scrollSpeed: 1.5,
+        silkyScrollDuration: const Duration(milliseconds: 700),
+        animationCurve: Curves.easeOutQuart,
+        padding: const EdgeInsets.fromLTRB(4, 4, 4, 12),
+        children: sections,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = widget.theme ?? Theme.of(context);
     final album = widget.album;
-    final ytDescription = album.description.trim();
-
-    Widget buildAbout(String text) => Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'About',
-                style: theme.textTheme.titleSmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
-              ),
-              const SizedBox(height: 4),
-              Text(text, style: theme.textTheme.bodyMedium),
-            ],
-          ),
-        ),
-        Divider(color: theme.colorScheme.surfaceContainerHigh, height: 1),
-      ],
-    );
-
-    // ---------- About + facts ----------
-    // YouTube Music's own description when the page had one, otherwise the
-    // article a source found.
     final future = _future;
     final cached = _cached;
-    if (future == null && cached == null) {
-      final rows = <Widget>[
-        if (ytDescription.isNotEmpty) buildAbout(ytDescription),
-      ];
-      _appendFacts(album, rows, theme);
 
-      return _buildBody(theme, rows, false);
+    if (future == null && cached == null) {
+      return _buildContent(
+        theme,
+        album: album,
+        facts: const AlbumFacts(),
+        loading: false,
+      );
     }
 
     return FutureBuilder<AlbumFacts>(
@@ -280,75 +352,82 @@ class _AlbumInfoViewState extends ConsumerState<AlbumInfoView> {
         final loading =
             snapshot.connectionState == ConnectionState.waiting &&
             !snapshot.hasData;
-        // The rows are rebuilt here, from scratch, on every snapshot: the
-        // closure must never share a list with an earlier build, or the
-        // facts would be appended once per rebuild.
-        final rows = <Widget>[
-          if (ytDescription.isNotEmpty)
-            buildAbout(ytDescription)
-          else if (facts.about.isNotEmpty)
-            buildAbout(facts.about),
-          if (facts.genres.isNotEmpty)
-            _row(context, theme, 'Genres', facts.genres.join(', ')),
-        ];
-        _appendFacts(album, rows, theme);
-        _appendRelease(rows, theme, facts.release);
-        if (loading) {
-          // The page's own facts are already up; the rest follows.
-          rows.add(
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: _loadingPadding),
-              child: Center(
-                child: M3ELoadingIndicator(
-                  constraints: const BoxConstraints.tightFor(
-                    width: _loadingSize,
-                    height: _loadingSize,
-                  ),
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
-              ),
-            ),
-          );
-        }
 
-        return _buildBody(theme, rows, false);
+        return _buildContent(
+          theme,
+          album: album,
+          facts: facts,
+          loading: loading,
+        );
       },
     );
   }
 }
 
-/// One fact row: small label over a selectable value, separated by a rule.
-Widget _infoRow(ThemeData theme, String label, String value) {
-  final scheme = theme.colorScheme;
+/// Shows [album]'s info inside the shared M3 Expressive modal dialog shell.
+Future<void> showAlbumInfoDialog(
+  BuildContext context, {
+  required AlbumDetail album,
+  String? fallbackTitle,
+  ThemeData? theme,
+}) {
+  final effectiveTheme = theme ?? Theme.of(context);
+  final scheme = effectiveTheme.colorScheme;
+  final title = album.title.isNotEmpty
+      ? album.title
+      : (fallbackTitle ?? 'Album info');
 
-  return Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            fm.SelectableRegion(
-              selectionControls: emptyTextSelectionControls,
-              child: Text(
-                label,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: scheme.onSurfaceVariant,
+  return showHapticDialog<void>(
+    context: context,
+    builder: (dialogContext) => Dialog(
+      backgroundColor: scheme.surfaceContainerLow,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.all(Radius.circular(infoHeroRadius)),
+      ),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxWidth: 460,
+          maxHeight: MediaQuery.sizeOf(dialogContext).height * 0.82,
+        ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: effectiveTheme.textTheme.titleLarge?.copyWith(
+                        color: scheme.onSurface,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  IconButton(
+                    tooltip: 'Close',
+                    onPressed: () => Navigator.of(dialogContext).pop(),
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+                ],
+              ),
+              const SizedBox(height: infoSectionGap),
+              Flexible(
+                child: AlbumInfoView(
+                  album: album,
+                  artist: album.artist,
+                  theme: effectiveTheme,
                 ),
               ),
-            ),
-            const SizedBox(height: 2),
-            Text(
-              value.isEmpty ? 'Unknown' : value,
-              style: theme.textTheme.bodyLarge?.copyWith(
-                color: scheme.onSurface,
-              ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
-      Divider(color: scheme.surfaceContainerHigh, height: 1),
-    ],
+    ),
   );
 }

@@ -312,7 +312,12 @@ class AppState extends Notifier<AppSnapshot> {
       trackGapMs: config.trackGapMs,
       audioAttenuationDb: config.audioAttenuationDb,
       loudnessNormalization: config.loudnessNormalization,
+      normalizationLevel: config.normalizationLevel,
       showArtistLogos: config.showArtistLogos,
+      spotifyCanvasEnabled: config.spotifyCanvasEnabled,
+      spotifyConnected: config.spotifySpDc.trim().isNotEmpty,
+      spotifyCanvasHash: config.spotifyCanvasHash,
+      spotifyRemoteConfigUrl: config.spotifyRemoteConfigUrl,
       haptics: config.haptics,
       highContrast: config.highContrast,
       reducedMotion: config.reducedMotion,
@@ -409,6 +414,8 @@ class AppState extends Notifier<AppSnapshot> {
     lyrics: _lyrics,
     lyricsLoading: _lyricsLoading,
     lyricsProvider: _lyricsProvider,
+    lyricsProvidersDone: _lyricsProvidersDone,
+    lyricsProvidersTotal: _lyricsProvidersTotal,
   );
 
   PlaylistDialogSnapshot _playlistDialogSnapshot() => (
@@ -878,6 +885,11 @@ class AppState extends Notifier<AppSnapshot> {
   /// immediately and never flash a skeleton). Drives the shimmering
   /// placeholder lines.
   bool _lyricsLoading = false;
+
+  /// How many lyrics providers in the current lookup chain have answered, and
+  /// how many are enabled in total (both 0 when no chain is running).
+  int _lyricsProvidersDone = 0;
+  int _lyricsProvidersTotal = 0;
 
   /// Fences concurrent chains (track skips, a reorder mid-fetch): only the
   /// latest one may publish its result.
@@ -3045,6 +3057,23 @@ class AppState extends Notifier<AppSnapshot> {
     unawaited(_loadLyrics(key));
   }
 
+  /// Clears the in-memory lyrics cache and reloads lyrics for the current
+  /// track (if any). Debug-only: Settings → Debug → "Clear lyrics cache".
+  void clearLyricsCache() {
+    _lyricsCache.clear();
+    final key = _player.state.current?.videoId;
+    if (key == null || key.isEmpty) {
+      _safeNotify();
+
+      return;
+    }
+    _lyrics = [];
+    _lyricsProvider = null;
+    _resetLyricsChoices();
+    _safeNotify();
+    unawaited(_loadLyrics(key));
+  }
+
   /// True while [collectLyricsOffers] is still waiting on [source].
   bool lyricsAsking(LyricsSource source) => _lyricsAsking.contains(source);
 
@@ -4499,6 +4528,8 @@ class AppState extends Notifier<AppSnapshot> {
     if (cached != null) {
       // The cache holds the chain's own winner: restoring it keeps
       // "Automatic" able to put the choice back after a pin.
+      _lyricsProvidersDone = 0;
+      _lyricsProvidersTotal = 0;
       _lyricsAutoSource = cached.source;
       _publishLyrics(cached.lines, cached.source);
 
@@ -4508,22 +4539,30 @@ class AppState extends Notifier<AppSnapshot> {
     // words are there with no network and are not asked for again.
     final saved = _savedLyrics(key);
     if (saved != null) {
+      _lyricsProvidersDone = 0;
+      _lyricsProvidersTotal = 0;
       _lyricsAutoSource = saved.source;
       _publishLyrics(saved.lines, saved.source);
 
       return;
     }
+    final activeProviders = [
+      for (final source in lyricsProviders)
+        if (_lyricFetchers.containsKey(source)) source,
+    ];
     _lyricsLoading = true;
+    _lyricsProvidersDone = 0;
+    _lyricsProvidersTotal = activeProviders.length;
     _safeNotify();
-    final providers = lyricsProviders;
     ({LyricsSource source, List<LyricLine> lines})? best;
     var bestRank = -1;
-    for (final source in providers) {
+    for (final source in activeProviders) {
       final track = _player.state.current;
       if (gen != _lyricsGen || track == null || track.videoId != key) return;
       final fetch = _lyricFetchers[source];
       if (fetch == null) continue;
       var lines = const <LyricLine>[];
+      var failed = false;
       try {
         // Above the 30 s each provider request allows, not below it: a slow
         // but working lookup must finish, or the tab shows the empty state
@@ -4531,9 +4570,15 @@ class AppState extends Notifier<AppSnapshot> {
         lines = await fetch(track).timeout(const Duration(seconds: 35));
       } on Object catch (_) {
         // A provider that fails is a miss for this track; the chain goes on.
+        failed = true;
+      }
+      if (gen != _lyricsGen) return;
+      if (_player.state.current?.videoId != key) return;
+      _lyricsProvidersDone++;
+      if (failed || lines.isEmpty) {
+        _safeNotify();
         continue;
       }
-      if (lines.isEmpty) continue;
       // Providers that stamp a voice per line often leave it unnamed; the
       // track's credits can name it for the ordinary duet.
       lines = inSongOrder(
@@ -4545,12 +4590,17 @@ class AppState extends Notifier<AppSnapshot> {
       );
       _lyricsOffers[source] = LyricsOffer(lines: lines);
       final rank = _lyricsRank(lines);
-      if (rank <= bestRank) continue;
+      if (rank <= bestRank) {
+        _safeNotify();
+        continue;
+      }
       best = (source: source, lines: lines);
       bestRank = rank;
       _lyricsAutoSource = source;
-      if (gen != _lyricsGen) return;
-      if (_player.state.current?.videoId != key) return;
+      if (rank >= _lyricsTopRank) {
+        _lyricsProvidersDone = 0;
+        _lyricsProvidersTotal = 0;
+      }
       // Show the improvement at once: a line-synced answer is already
       // useful while the providers below it are still being asked for a
       // word-synced cut of the same song.
@@ -4561,6 +4611,8 @@ class AppState extends Notifier<AppSnapshot> {
     if (_player.state.current?.videoId != key) return;
     final winner = best;
     _lyricsAsking.clear();
+    _lyricsProvidersDone = 0;
+    _lyricsProvidersTotal = 0;
     if (winner == null) {
       _lyrics = const [];
       _lyricsProvider = null;
@@ -4570,6 +4622,7 @@ class AppState extends Notifier<AppSnapshot> {
       return;
     }
     _cacheLyrics(key, winner.lines, winner.source);
+    _safeNotify();
   }
 
   /// Forgets the per-song choice and what was learned about it, so the next
@@ -4579,6 +4632,8 @@ class AppState extends Notifier<AppSnapshot> {
     _lyricsAsking.clear();
     _lyricsAutoSource = null;
     _lyricsPinned = null;
+    _lyricsProvidersDone = 0;
+    _lyricsProvidersTotal = 0;
   }
 
   /// Publishes [lines] as the tab's lyrics, ending the loading phase.

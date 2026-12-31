@@ -11,6 +11,7 @@ import 'package:m3e_core/m3e_core.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:nixietube/core/artwork/artwork_store.dart';
 import 'package:nixietube/core/innertube/inner_tube.dart';
+import 'package:nixietube/core/player/loudness.dart' show NormalizationLevel;
 import 'package:nixietube/core/player/player_controller.dart';
 import 'package:nixietube/sys/discord.dart';
 import 'package:nixietube/sys/lastfm.dart';
@@ -41,7 +42,7 @@ void main() {
   late Directory dir;
   late SysConfig config;
 
-  Future<AppState> pumpPlayback(WidgetTester tester) async {
+  Future<AppState> pumpCategory(WidgetTester tester, String category) async {
     final tube = InnerTube();
     addTearDown(tube.close);
     config = SysConfig(configPath: '${dir.path}/config.properties');
@@ -53,6 +54,7 @@ void main() {
       // its constructor on, so the config has to exist first.
       attenuationDb: () => config.audioAttenuationDb.toDouble(),
       normalizeLoudness: () => config.loudnessNormalization,
+      normalizationLevel: () => config.normalizationLevel,
     );
     addTearDown(player.dispose);
     final art = ArtworkStore(cacheDirPath: '${dir.path}/art');
@@ -82,10 +84,13 @@ void main() {
         child: const MaterialApp(home: Scaffold(body: SettingsScreen())),
       ),
     );
-    await openSettingsCategory(tester, 'Playback');
+    await openSettingsCategory(tester, category);
 
     return state;
   }
+
+  Future<AppState> pumpPlayback(WidgetTester tester) =>
+      pumpCategory(tester, 'Playback');
 
   /// The slider belonging to the row titled [title].
   Finder sliderOf(String title) => find.descendant(
@@ -163,23 +168,37 @@ void main() {
     expect(state.player.engineVolume, _fullyTrimmedEngineVolume);
   });
 
-  testWidgets('normalization is a toggle that survives a reload', (
-    tester,
-  ) async {
-    final state = await pumpPlayback(tester);
-    await show(tester, 'Volume normalization');
+  testWidgets(
+    'normalization is a toggle with 3-way target that survives reload',
+    (
+      tester,
+    ) async {
+      final state = await pumpPlayback(tester);
+      await show(tester, 'Volume normalization');
 
-    expect(state.config.loudnessNormalization, isFalse);
-    expect(find.textContaining('mastered at, so'), findsOneWidget);
+      expect(state.config.loudnessNormalization, isFalse);
+      expect(find.textContaining('original loudness'), findsOneWidget);
+      expect(find.text('Normalization level'), findsNothing);
 
-    await tester.tap(switchOf('Volume normalization'));
-    await tester.pumpAndSettle();
+      await tester.tap(switchOf('Volume normalization'));
+      await tester.pumpAndSettle();
 
-    expect(state.config.loudnessNormalization, isTrue);
-    final reloaded = SysConfig(configPath: '${dir.path}/config.properties');
-    expect(reloaded.loudnessNormalization, isTrue);
-    expect(find.textContaining("YouTube's reference level"), findsOneWidget);
-  });
+      expect(state.config.loudnessNormalization, isTrue);
+      expect(state.config.normalizationLevel, NormalizationLevel.loud);
+      expect(find.text('Normalization level'), findsOneWidget);
+      expect(find.textContaining('−11 LUFS'), findsOneWidget);
+
+      await show(tester, 'Normalization level');
+      await tester.tapAt(tester.getCenter(find.text('Loud')));
+      await tester.pumpAndSettle();
+      await tester.tapAt(tester.getCenter(find.text('Normal')));
+      await tester.pumpAndSettle();
+
+      final reloaded = SysConfig(configPath: '${dir.path}/config.properties');
+      expect(reloaded.loudnessNormalization, isTrue);
+      expect(reloaded.normalizationLevel, NormalizationLevel.normal);
+    },
+  );
 
   testWidgets('the cache sliders go away with the cache', (tester) async {
     await pumpPlayback(tester);

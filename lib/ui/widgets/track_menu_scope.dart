@@ -18,10 +18,25 @@ import 'package:nixietube/ui/theme.dart';
 import 'package:nixietube/ui/widgets/action_sheet.dart';
 import 'package:nixietube/ui/widgets/track_row.dart';
 
-/// Tracks the currently open track menu.
+/// Exact vertical offset cancelling `M3EMenuTokens.anchorGap` (8.0) so a
+/// cursor-anchored menu opens directly at the pointer pixel rather than
+/// floating 8 dp away.
+const Offset cursorMenuAlignmentOffset = Offset(0, -8);
+
+/// Tracks the currently open track/context menu and optionally hosts one
+/// root-overlay [M3EMenuAnchor] at window origin `(0, 0)` so menus opened
+/// from inside nested navigators (such as the desktop page area beside the
+/// rail) always land at the exact cursor position.
 class TrackMenuCoordinator extends ChangeNotifier {
   M3EMenuController? _active;
   M3EMenuController? _previous;
+  VoidCallback? _rootOpen;
+  VoidCallback? _rootClose;
+  List<Widget> _rootItems = const [];
+  M3EMenuStyle? _rootStyle;
+  Offset? _rootPosition;
+  VoidCallback? _rootOnClose;
+  bool _hasRootAnchor = false;
 
   /// Controllers whose anchor is currently mounted. A target drops its
   /// anchor while another menu is active, so opening has to wait for the
@@ -30,6 +45,65 @@ class TrackMenuCoordinator extends ChangeNotifier {
 
   /// The controller of the menu that is open, or null when none is.
   M3EMenuController? get active => _active;
+
+  /// Whether a root-overlay anchor is mounted in the window stack.
+  bool get hasRootAnchor => _hasRootAnchor;
+
+  /// Current menu items for the root-overlay anchor.
+  List<Widget> get rootItems => _rootItems;
+
+  /// Current menu style for the root-overlay anchor.
+  M3EMenuStyle? get rootStyle => _rootStyle;
+
+  /// Current global cursor/button offset for the root-overlay anchor.
+  Offset? get rootPosition => _rootPosition;
+
+  /// Registers the root-overlay anchor callbacks (called by
+  /// [TrackMenuRootAnchor]).
+  void attachRoot({
+    required VoidCallback onOpen,
+    required VoidCallback onClose,
+  }) {
+    _rootOpen = onOpen;
+    _rootClose = onClose;
+    _hasRootAnchor = true;
+  }
+
+  /// Detaches the root-overlay anchor when unmounted.
+  void detachRoot() {
+    _rootOpen = null;
+    _rootClose = null;
+    _hasRootAnchor = false;
+  }
+
+  /// Opens a menu on the root overlay at [globalPosition], closing any other
+  /// open menu first.
+  void openRoot({
+    required List<Widget> items,
+    required Offset globalPosition,
+    M3EMenuStyle? style,
+    VoidCallback? onClose,
+  }) {
+    if (_active != null) {
+      _previous = _active;
+      _active = null;
+      notifyListeners();
+    }
+    _rootOnClose?.call();
+    _rootItems = items;
+    _rootStyle = style;
+    _rootPosition = globalPosition;
+    _rootOnClose = onClose;
+    _rootOpen?.call();
+  }
+
+  /// Notifies the coordinator that the root-overlay menu closed.
+  void notifyRootClosed() {
+    final cb = _rootOnClose;
+    _rootOnClose = null;
+    _rootPosition = null;
+    cb?.call();
+  }
 
   /// True when [controller]'s anchor should be removed: it is the menu
   /// that was just replaced, and its overlay has to go at once.
@@ -53,6 +127,7 @@ class TrackMenuCoordinator extends ChangeNotifier {
   /// jump, because [M3EMenuController.close] clears the anchor position
   /// that the overlay was laid out from.
   void open(M3EMenuController controller, {Offset? position}) {
+    _rootClose?.call();
     final previous = _active;
     if (!identical(previous, controller)) {
       _previous = previous;
@@ -71,6 +146,17 @@ class TrackMenuCoordinator extends ChangeNotifier {
       if (!_mounted.contains(controller)) return;
       controller.open(position: position);
     });
+  }
+
+  /// Closes any open menu (root overlay or local anchor).
+  void closeActive() {
+    _rootClose?.call();
+    final active = _active;
+    if (active != null) {
+      _previous = active;
+      _active = null;
+      notifyListeners();
+    }
   }
 
   /// Forgets [controller] when its menu closes.
@@ -116,6 +202,112 @@ void openTrackMenu(
     controller.open(position: position);
   } else {
     coordinator.open(controller, position: position);
+  }
+}
+
+/// Opens [items] on the root overlay at [globalPosition] when
+/// [TrackMenuRootAnchor] is mounted (exact cursor placement even inside nested
+/// navigators). Returns false when no root anchor is present so bare widget
+/// tests can fall back to their local [M3EMenuAnchor].
+bool openRootContextMenu(
+  BuildContext context, {
+  required List<Widget> items,
+  required Offset globalPosition,
+  M3EMenuStyle? style,
+  VoidCallback? onClose,
+}) {
+  final coordinator = TrackMenuScope.maybeOf(context);
+  if (coordinator == null || !coordinator.hasRootAnchor) return false;
+  coordinator.openRoot(
+    items: items,
+    globalPosition: globalPosition,
+    style: style,
+    onClose: onClose,
+  );
+
+  return true;
+}
+
+/// Single window-root menu anchor positioned at `(0, 0)` so every right-click
+/// and overflow menu renders in true window coordinates on the root overlay.
+class TrackMenuRootAnchor extends StatefulWidget {
+  /// Mounts inside the top-level window [Stack] (above nested navigators).
+  const TrackMenuRootAnchor({super.key});
+
+  @override
+  State<TrackMenuRootAnchor> createState() => _TrackMenuRootAnchorState();
+}
+
+class _TrackMenuRootAnchorState extends State<TrackMenuRootAnchor> {
+  final M3EMenuController _controller = M3EMenuController();
+  TrackMenuCoordinator? _coordinator;
+  Size? _lastWindowSize;
+
+  void _openFromCoordinator() {
+    if (!mounted) return;
+    final pos = _coordinator?.rootPosition;
+    setState(() {});
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _controller.open(position: pos);
+    });
+  }
+
+  void _closeFromCoordinator() {
+    if (_controller.isOpen) _controller.close();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final next = TrackMenuScope.maybeOf(context);
+    if (!identical(next, _coordinator)) {
+      _coordinator?.detachRoot();
+      _coordinator = next;
+      _coordinator?.attachRoot(
+        onOpen: _openFromCoordinator,
+        onClose: _closeFromCoordinator,
+      );
+    }
+    final size = MediaQuery.sizeOf(context);
+    if (_lastWindowSize != null && _lastWindowSize != size) {
+      if (_controller.isOpen || _coordinator?.active != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          _coordinator?.closeActive();
+          if (_controller.isOpen) _controller.close();
+        });
+      }
+    }
+    _lastWindowSize = size;
+  }
+
+  @override
+  void dispose() {
+    _coordinator?.detachRoot();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final coordinator = _coordinator;
+
+    return Positioned(
+      left: 0,
+      top: 0,
+      width: 0,
+      height: 0,
+      child: M3EMenuAnchor(
+        controller: _controller,
+        style: coordinator?.rootStyle,
+        alignmentOffset: cursorMenuAlignmentOffset,
+        menuChildren: coordinator?.rootItems ?? const [],
+        onClose: () => _coordinator?.notifyRootClosed(),
+        consumeOutsideTaps: false,
+        builder: (_, _, _) => const SizedBox.shrink(),
+      ),
+    );
   }
 }
 
@@ -270,6 +462,18 @@ class _TrackMenuTargetState extends State<TrackMenuTarget>
     Widget wrap(Widget child) => GestureDetector(
       onSecondaryTapDown: (details) {
         Haptics.contextClick();
+        final items = trackMenuItems(
+          context,
+          widget.track,
+          showPlaylists: widget.showPlaylists,
+        );
+        if (openRootContextMenu(
+          context,
+          items: items,
+          globalPosition: details.globalPosition,
+        )) {
+          return;
+        }
         openTrackMenu(
           context,
           menuController,
@@ -285,6 +489,7 @@ class _TrackMenuTargetState extends State<TrackMenuTarget>
     return wrap(
       M3EMenuAnchor(
         controller: menuController,
+        alignmentOffset: cursorMenuAlignmentOffset,
         menuChildren: trackMenuItems(
           context,
           widget.track,

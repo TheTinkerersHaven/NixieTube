@@ -19,6 +19,65 @@ static void first_frame_cb(MyApplication* self, FlView* view) {
   gtk_widget_show(gtk_widget_get_toplevel(GTK_WIDGET(view)));
 }
 
+struct NudgeState {
+  GtkWidget* view;
+  int phase;
+};
+
+static void nudge_state_free(gpointer data) {
+  NudgeState* state = static_cast<NudgeState*>(data);
+  g_object_unref(state->view);
+  g_free(state);
+}
+
+static gboolean nudge_view_cb(gpointer data) {
+  NudgeState* state = static_cast<NudgeState*>(data);
+  if (!gtk_widget_get_mapped(state->view)) {
+    return G_SOURCE_REMOVE;
+  }
+  if (state->phase == 0) {
+    GtkAllocation alloc;
+    gtk_widget_get_allocation(state->view, &alloc);
+    if (alloc.width > 1 && alloc.height > 1) {
+      // Nudge FlView's allocation by -1px directly (never resizing the outer
+      // GtkWindow) so Wayland/EGL rebuilds the swapchain instead of keeping a
+      // black surface until the user manually resizes the window.
+      GtkAllocation nudged = alloc;
+      nudged.width -= 1;
+      gtk_widget_size_allocate(state->view, &nudged);
+      state->phase = 1;
+      return G_SOURCE_CONTINUE;
+    }
+    gtk_widget_queue_draw(state->view);
+    return G_SOURCE_REMOVE;
+  }
+  // Restore the parent GtkWindow's true current size and force a redraw.
+  gtk_widget_queue_resize(state->view);
+  gtk_widget_queue_draw(state->view);
+  return G_SOURCE_REMOVE;
+}
+
+static void window_unmap_cb(GtkWidget* /*window*/, gpointer user_data) {
+  gboolean* was_unmapped = static_cast<gboolean*>(user_data);
+  *was_unmapped = TRUE;
+}
+
+// Tracked with GTK's core "unmap"/"map" signals (not "map-event", which GTK3
+// does not reliably emit when re-mapping a hidden Wayland surface).
+static void window_map_cb(GtkWidget* window, gpointer user_data) {
+  gboolean* was_unmapped =
+      static_cast<gboolean*>(g_object_get_data(G_OBJECT(window), "was_unmapped"));
+  if (was_unmapped == nullptr || !*was_unmapped) {
+    return;
+  }
+  *was_unmapped = FALSE;
+  NudgeState* state = g_new0(NudgeState, 1);
+  state->view = GTK_WIDGET(g_object_ref(user_data));
+  state->phase = 0;
+  g_timeout_add_full(G_PRIORITY_DEFAULT_IDLE, 32, nudge_view_cb, state,
+                     nudge_state_free);
+}
+
 // Implements GApplication::activate.
 static void my_application_activate(GApplication* application) {
   MyApplication* self = MY_APPLICATION(application);
@@ -75,6 +134,11 @@ static void my_application_activate(GApplication* application) {
   // Requires the view to be realized so we can start rendering.
   g_signal_connect_swapped(view, "first-frame", G_CALLBACK(first_frame_cb),
                            self);
+  gboolean* was_unmapped = g_new0(gboolean, 1);
+  g_object_set_data_full(G_OBJECT(window), "was_unmapped", was_unmapped,
+                         g_free);
+  g_signal_connect(window, "unmap", G_CALLBACK(window_unmap_cb), was_unmapped);
+  g_signal_connect(window, "map", G_CALLBACK(window_map_cb), view);
   gtk_widget_realize(GTK_WIDGET(view));
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));

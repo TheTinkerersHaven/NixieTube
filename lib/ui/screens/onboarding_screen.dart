@@ -702,7 +702,8 @@ class _PersonalizeStep extends ConsumerWidget {
           ),
           _Toggle(
             title: 'Volume normalization',
-            body: "Matches track loudness to YouTube's reference level.",
+            body:
+                'Balances loud and quiet songs without making music too quiet.',
             value: snapshot.loudnessNormalization,
             onChanged: (v) {
               config.loudnessNormalization = v;

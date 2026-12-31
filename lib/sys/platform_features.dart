@@ -195,18 +195,35 @@ bool engineVolumeIsCubic(AppPlatform platform) => switch (platform) {
   _ => false,
 };
 
-/// The most a host's player can be asked for, as a percentage of full-scale
-/// amplitude.
+/// The most positive boost (in dB above unity) the host's audio engine can
+/// apply safely for loudness normalization.
 ///
-/// A boost below unity always has room; lifting a quietly mastered track
-/// needs somewhere above it. mpv takes its `volume` property up to
-/// `volume-max`, 130 by default, and that property is the cube of the
-/// amplitude — so the desktop can reach `1.3³`, about 219 % of full scale, or
-/// +6.8 dB. A phone's linear player stops at unity, and there the boost has
-/// nowhere to go.
-int engineVolumeCeiling(AppPlatform platform) =>
-    engineVolumeIsCubic(platform) ? _mpvAmplitudeCeilingPercent : 100;
+/// - Desktop (Linux/Windows via mpv): `volume-max` is 130 on a cubic curve,
+///   so `20 * log10(1.3^3) ≈ +6.8 dB`.
+/// - Android: `just_audio`'s `AndroidLoudnessEnhancer` provides native
+///   positive gain with AOSP's built-in peak-protection limiter; capped at
+///   `+6.0 dB` to stay transparent without audible pumping.
+/// - iOS / macOS / other: linear player stops at unity (`0.0 dB`).
+double engineMaxBoostDb(AppPlatform platform) => switch (platform) {
+  AppPlatform.linux || AppPlatform.windows => _mpvMaxBoostDb,
+  AppPlatform.android => _androidMaxBoostDb,
+  _ => 0.0,
+};
 
-/// mpv's default `volume-max` of 130, as an amplitude percentage:
-/// `(130/100)³` = 2.197, floored so the request never rounds past the clamp.
+/// The most a host's player can be asked for, as a percentage of full-scale
+/// amplitude (`100` = unity).
+int engineVolumeCeiling(AppPlatform platform) => switch (platform) {
+  AppPlatform.linux || AppPlatform.windows => _mpvAmplitudeCeilingPercent,
+  AppPlatform.android => _androidAmplitudeCeilingPercent,
+  _ => 100,
+};
+
+/// mpv's default `volume-max` of 130, as an amplitude percentage
+/// (`(130/100)^3 ≈ 2.197`) and in decibels (`20 * log10(2.197) ≈ 6.8 dB`).
 const int _mpvAmplitudeCeilingPercent = 219;
+const double _mpvMaxBoostDb = 6.8;
+
+/// Android `LoudnessEnhancer` boost cap: `+6.0 dB` (`10^(6/20) ≈ 1.995`,
+/// floored to `199%`).
+const int _androidAmplitudeCeilingPercent = 199;
+const double _androidMaxBoostDb = 6.0;
